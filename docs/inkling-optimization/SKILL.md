@@ -2302,3 +2302,24 @@ directly, but the engineering pattern transfers:
 - Kaggle queued runs execute whatever source version is current at start
   (observed: queued v5 ran v7 pushed while queued) - and a queued+failed run
   keeps a batch GPU slot occupied for ~10+min before freeing it.
+
+## Engram graft: local fp16 tables COMPLETE + hit-rate gate on real traffic (2026-11-29)
+
+- `~/dageno-modelbench/engram-tables-fp16/`: all 16 layer-1 tables rebuilt
+  locally via HTTP range streaming (MS source through Clash tunnel, ~86 min,
+  25.7GB fp16). Verified: every file (rows,96) f16, 100% non-zero head+tail;
+  `fp16_manifest.json` rewritten to list all 16 (early tables were downloaded
+  before the .done-marker fix and had been skipped from the manifest).
+- End-to-end lookup verified: donor tokenize -> id2cid -> per-head ngram hash
+  -> memmap rows -> [T,1536] fp32 embeddings, sane stats on real text.
+- `hy4-tokenizer.json` at /tmp (modelscope pull, 120k+832 vocab).
+- Hit-rate gate on 600 REAL on-policy trajectories (distill-sq10 collect_ids):
+  donor bigram unique 69%, repeated-row mass 41.8%, top-1000 rows cover 18.8%;
+  trigram unique 93%, repeated mass 11.3%, top-1000 cover 5.6%. Consistent
+  with the earlier prompt-pool estimate (54%/25% incl. JSON-heavy prompts).
+  Verdict unchanged: graft is a capability play; hot-row RAM cache should be
+  sized for ~1-2k bigram rows (tiny) - prefetch, not cache, is the real cover.
+- Kaggle engram-graft v5 died instantly (kernel pushed as notebook type;
+  nbconvert rejected kernel.py). Fixed source saved as v8 (QUICK_SAVE);
+  re-push pending batch GPU slot (errored run's slot reservation lingers ~1h;
+  dspark still holds the other slot with 0 bytes of log after 10h).
