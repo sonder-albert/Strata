@@ -2078,3 +2078,34 @@ foreground, not detached.
 M6 unreachable via ssh 192.168.64.2 (timeout) - npz key names beyond
 taps/tokens/src must be verified against dflash2_train.py on M6 when reachable;
 taps+tokens are the load-bearing keys either way.
+
+## #879 root cause found & fixed (2026-11-29, commit 6bfbd49)
+
+Symptom: ~half of production requests on :8392 died "nonfinite" before the first
+token, persistent across reset_slot; synthetic harnesses (BGEN/GENERATE only)
+never reproduced.
+
+Root cause: `forward_batch_cand` fuses unembed+topk when nrows is 5..16 (S6
+unembed): `runner.forward_batch` then runs `ink_unembed_topk_sk6_mm8` + the merge
+tree, which NEVER writes `bd_tk_fin`. Only the legacy `run_topk` pass1 writes it
+(memset 1 + atomic AND-0 on a non-finite g%67==0 logit). So `cand.finite[k]`
+read whatever the buffer held - garbage or a poisoned 0 from an earlier real
+NaN - and the verify loop finished the request "nonfinite" and dropped the
+slot's state, exactly matching the storm. Trigger needed n_want in 5..16 with
+non-greedy sampling (or merged verify on cand rows): server.py chat traffic,
+not the synthetic single-slot greedy harness.
+
+Also fixed: `forward_batch_argmax` (greedy verify path) had NO finite check at
+all - a NaN row would emit key 0 (id -1 clamped to 0) silently. Same in-kernel
+flag now applies; out_ids[r]=-1 marks the row, both verify loops treat amax<0
+as "nonfinite" (same contract as cand.finite==0 / !finite_logits).
+
+Implementation notes:
+- bd_tk_fin moved to unconditional init (MB ints); ensure_topk no longer owns it.
+- fin is memset to 1 per forward in-runner, right before the fused/argmax
+  dispatches, and each kernel ANDs 0 on a non-finite checked logit
+  (g%67==0, v!=v || abs(v)==INFINITY - the exact host predicate).
+- argmax nrows>4 non-fused falls back to scanning the materialized b_logits row.
+- Verified live: 8 concurrent temp-0.9 requests (n_lg=5+ fused cand path) all
+  complete; zero "nonfinite" after restart. First-token nonfinite requests in
+  server.py now genuinely mean bad math, not a flag-read bug.
