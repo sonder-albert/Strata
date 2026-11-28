@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -572,6 +573,27 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
     ServeInput in;
     in.start();
 
+    // Trajectory capture (INK_TRAJ_LOG=/path/file.jsonl): on every request finish, append one JSONL line
+    // with the full prompt/gen token ids, sampling opts, timings and draft stats. Single-threaded append;
+    // used to harvest (prompt, trajectory) pairs for downstream adapt/distill training. Off by default.
+    const char* traj_path_env = std::getenv("INK_TRAJ_LOG");
+    std::ofstream traj_log;
+    if (traj_path_env && traj_path_env[0]) {
+        traj_log.open(traj_path_env, std::ios::out | std::ios::app);
+        if (traj_log) proto("INFO traj_log=%s", traj_path_env);
+        else proto("ERR traj_log open failed: %s", traj_path_env);
+    }
+    auto json_ids = [](const std::vector<int32_t>& v) -> std::string {
+        std::string s = "[";
+        s.reserve(v.size() * 7 + 2);
+        for (size_t i = 0; i < v.size(); i++) {
+            if (i) s += ',';
+            s += std::to_string(v[i]);
+        }
+        s += ']';
+        return s;
+    };
+
     auto is_stop_tok = [&](int32_t tok) -> bool {
         return tok == c.eos_token_id || tok == c.eot_token_id;
     };
@@ -599,6 +621,24 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 if (rq.drafts_offered > 0) snprintf(dstr, sizeof(dstr), " drafts=%d:%d", rq.drafts_offered, rq.drafts_accepted);
                 proto("BDONE %d %d %s %.1f read=%.1f%s", rq.slot, rq.generated, reason, dec_ms, rq.prompt_ms, dstr);
             }
+        }
+        if (traj_log) {
+            char hdr[512];
+            snprintf(hdr, sizeof(hdr),
+                     "{\"ts\":%.3f,\"req_id\":\"%s\",\"slot\":%d,\"reason\":\"%s\","
+                     "\"prompt_len\":%d,\"generated\":%d,\"prompt_ms\":%.1f,\"decode_ms\":%.1f,"
+                     "\"reused\":%d,\"drafts_offered\":%d,\"drafts_accepted\":%d,"
+                     "\"temp\":%.4f,\"top_p\":%.4f,\"top_k\":%d,\"min_p\":%.4f,\"rep\":%.4f,\"seed\":%llu,",
+                     now_s(), rq.req_id.c_str(), rq.slot, reason,
+                     rq.prompt_len, rq.generated, rq.prompt_ms, dec_ms,
+                     rq.reused_tokens, rq.drafts_offered, rq.drafts_accepted,
+                     (double)rq.s.temperature, (double)rq.s.top_p, rq.s.top_k, (double)rq.s.min_p,
+                     (double)rq.s.rep, (unsigned long long)rq.s.seed);
+            traj_log << hdr
+                     << "\"prompt_ids\":" << json_ids(rq.prompt_ids)
+                     << ",\"gen_ids\":" << json_ids(rq.gen_ids)
+                     << "}\n";
+            traj_log.flush();
         }
         rq.active = false;
     };
