@@ -2149,3 +2149,26 @@ Both plans clear the whole region strided-by-tid with atomic stores.
 Env gate unchanged: INK_MOE_FUSE=1, sk23-only layers (fused_ok). NOT yet
 GPU-validated (hardware wedged at design time) - A/B bit-exact + tok/s
 before any default-enable.
+
+## Architecture adaptation roadmap (user-prioritized, 2026-11-29)
+
+User order: (1) model-architecture mods + adapt (latentmoe, swa->dsa, yoco
+prefill, engram) -> collect prompt/trajectory data; (2) infra/inference
+rework: continuous-batching server > megakernel; (3) draft model alignment
+LAST. Local pipeline = ai infra only; >20GB training pipelines go to the
+Kaggle cloud (REST workaround: www.kaggle.com + Bearer, googleapis upload
+via 127.0.0.1:7897 proxy, sess.trust_env=False).
+
+Current state:
+- CB server + fused argmax/cand verify: DONE, live on :8392 (#879 fixed).
+- megakernel v2 (park/handoff): committed 3f117e5 + 27e1128, env-gated,
+  UNVALIDATED - GPU wedged by v1's spin, needs reboot to test.
+- nvfp4 Metal native: post-megakernel PR item (see nanoattention
+  inkling_fast.metal for native-format MoE decode).
+- dspark-distill kernel: run.py reassembles 4-part upload automatically;
+  dataset = canhun2026/inkling-sq10-distill-taps (tokens from blobs/upload
+  type=DATASET only - the legacy datasets/upload/file endpoint yields tokens
+  that fail create/new with "Path must be non-null", do NOT reuse them).
+- engram kernel (inkling-engram-graft): queued since ~14:53Z; status via
+  GET /api/v1/kernels/status?kernelSlug=X&userName=canhun2026.
+- muon everywhere; >20GB training stays on Kaggle.
