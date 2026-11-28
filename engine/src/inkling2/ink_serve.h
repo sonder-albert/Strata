@@ -878,10 +878,16 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         // stream keeps its drafter. Was opt-in; on a bandwidth-bound trunk the verify pass amortizes
         // like any batch row and concurrency without it drops every request to plain decode speed.
         // Measured on M1 Max 3-concurrent greedy: 14.3 -> 25 tok/s/request with byte-identical output.
+        // Multi-slot merged verify (section 2c below): default on. When enabled it replaces
+        // round-robin single-slot spec while n_active > 1 — one forward verifies every chain.
+        static const bool spec_batch = [] {
+            const char* e = std::getenv("INK_SPEC_BATCH");
+            return !e || e[0] != '0';
+        }();
         static const bool spec_multi = [] {
             const char* e = std::getenv("INK_SPEC_MULTI");
             return !e || e[0] != '0';
-        }();
+        }() && !spec_batch;
         auto spec_slot_ok = [&](int s) -> bool {
             return reqs[s].active && reqs[s].prefill_pos >= reqs[s].prompt_len &&
                    reqs[s].generated + 2 <= reqs[s].max_new &&
@@ -1130,7 +1136,6 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         // 2c. Multi-stream chain speculation: every decoding slot drafts independently,
         // then ONE merged forward_batch verifies all chains. Trunk weight streaming is
         // shared across slots - the core continuous-batching advantage, now with speculation.
-        static const bool spec_batch = std::getenv("INK_SPEC_BATCH") != nullptr;
         if (spec_batch && use_dspark && n_active > 1) {
             int n_pf = 0, n_dec = 0;
             for (int s = 0; s < P; ++s) {
@@ -1168,12 +1173,42 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                             ++row_count;
                         }
                     }
-                    logits_buf.resize(static_cast<size_t>(row_count) * V);
+                    // Verify on fused argmax when every drafted slot is greedy + penalty-free
+                    // (same path as single-slot verify): logits never materialize; 4B per row.
+                    // Otherwise candidate rows (1KB/row); full logits only as the last fallback.
+                    bool all_greedy = true;
+                    for (int s = 0; s < P; ++s) {
+                        if (nd_all[s] <= 0) continue;
+                        if (!reqs[s].s.greedy() || reqs[s].s.penalties()) { all_greedy = false; break; }
+                    }
+                    static const bool amax_off = std::getenv("STRATA_INK_NO_AMAX") != nullptr;
+                    bool use_amax = !amax_off && all_greedy && backend.supports_greedy_argmax();
+                    bool use_cand = !use_amax && cand_ok && all_greedy && backend.supports_candidates();
                     std::string ferr;
+                    CandRows cand;
+                    std::vector<int32_t> amax_ids;
                     const double spec_t0 = now_s();
-                    if (!backend.forward_batch(batch, logits_buf.data(), nullptr, ferr)) {
-                        proto("ERR fatal GPU error: %s", ferr.c_str());
-                        return 1;
+                    if (use_amax) {
+                        use_amax = backend.forward_batch_argmax(batch, amax_ids, ferr);
+                        if (!use_amax && !ferr.empty() && backend.last_failure_is_kv_growth()) {
+                            proto("ERR fatal GPU error: %s", ferr.c_str());
+                            return 1;
+                        }
+                        if (!use_amax) use_cand = cand_ok && all_greedy && backend.supports_candidates();
+                    }
+                    if (!use_amax && use_cand) {
+                        use_cand = backend.forward_batch_cand(batch, cand, ferr);
+                        if (!use_cand && cand.rows == 0 && !ferr.empty() && backend.last_failure_is_kv_growth()) {
+                            proto("ERR fatal GPU error: %s", ferr.c_str());
+                            return 1;
+                        }
+                    }
+                    if (!use_amax && !use_cand) {
+                        logits_buf.resize(static_cast<size_t>(row_count) * V);
+                        if (!backend.forward_batch(batch, logits_buf.data(), nullptr, ferr)) {
+                            proto("ERR fatal GPU error: %s", ferr.c_str());
+                            return 1;
+                        }
                     }
                     const double spec_ms = (now_s() - spec_t0) * 1000.0;
                     // verify per slot
@@ -1188,8 +1223,11 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                         bool done = false;
                         const char* fin = nullptr;
                         for (int i = 0; i <= nd; ++i) {
-                            float* lg = logits_buf.data() + static_cast<size_t>(row_off + i) * V;
-                            if (!finite_logits(lg, V)) {
+                            const int lr = row_off + i;
+                            float* lg = (use_amax || use_cand) ? nullptr
+                                        : logits_buf.data() + static_cast<size_t>(lr) * V;
+                            if (!use_amax && (use_cand ? cand.finite[static_cast<size_t>(lr)] == 0
+                                                       : !finite_logits(lg, V))) {
                                 rq.cached_prefix.clear();
                                 rq.prompt_ckpt_prefix.clear();
                                 rq.shared_prefix.clear();
@@ -1199,9 +1237,20 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                                 break;
                             }
                             bool draft_ok = false;
-                            int32_t tok = (i < nd)
-                                ? verify_draft_logits(lg, V, rq.s, rq.hist, rq.rng, draft_ids_all[s][i], draft_ok)
-                                : sample_logits(lg, V, rq.s, rq.hist, rq.rng);
+                            int32_t tok;
+                            if (use_amax) {
+                                tok = amax_ids[static_cast<size_t>(lr)];
+                                draft_ok = (i < nd) && (tok == draft_ids_all[s][i]);
+                            } else if (use_cand) {
+                                const float* cv = cand.val.data() + static_cast<size_t>(lr) * InkBackend::kInkCandidates;
+                                const int32_t* ci = cand.idx.data() + static_cast<size_t>(lr) * InkBackend::kInkCandidates;
+                                tok = sample_candidates(cv, ci, V, rq.s, rq.rng);
+                                draft_ok = (i < nd) && (tok == draft_ids_all[s][i]);
+                            } else {
+                                tok = (i < nd)
+                                    ? verify_draft_logits(lg, V, rq.s, rq.hist, rq.rng, draft_ids_all[s][i], draft_ok)
+                                    : sample_logits(lg, V, rq.s, rq.hist, rq.rng);
+                            }
                             rq.hist.push_back(tok);
                             rq.gen_ids.push_back(tok);
                             rq.cached_prefix.push_back(i == 0 ? rq.next_tok : draft_ids_all[s][i - 1]);
