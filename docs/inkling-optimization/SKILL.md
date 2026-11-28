@@ -2172,3 +2172,72 @@ Current state:
 - engram kernel (inkling-engram-graft): queued since ~14:53Z; status via
   GET /api/v1/kernels/status?kernelSlug=X&userName=canhun2026.
 - muon everywhere; >20GB training stays on Kaggle.
+
+## Architecture adaptation references v2 (2026-11-29, verified)
+
+**GLM-5.4 (arXiv 2611.25870, Nov 2026)** — direct sibling looped MoE, the
+closest public reference for our roadmap:
+- Structure: 78-layer net as 26L prelude + 28L loop block x2 + 24L coda.
+- Per-token gated residual writes at loop re-entry: initial pass writes a
+  fraction of candidate state, later passes widen the gate - effectively
+  loop-count-conditioned residual gating (same family as LCS + UpLoop below).
+- DSA indexer every 4 layers + downstream index reuse; loop pass 2 reuses
+  pass-1 attention index layout -> confirms DSA-on-loop is production-proven.
+- For Inkling: our adapt candidates map to gate-on-residual (adapter-scale,
+  near-identity init) and DSA-index reuse across the 3 passes (IndexerShare
+  already exists - the port is index-REUSE across loop visits, not new DSA).
+
+**Loop-count schedules (arXiv 2611.29704, GLM-5.4-derived Qwen3-4B)** —
+trained once, served at any loop count; learned residual gates per pass and
+KEEPS ONLY THE LAST LOOP'S KV (KV cache stays 1x regardless of loop count).
+The KV-only-last-pass trick needs attention wiring + adapt training, but it
+is THE structural answer to loop-model KV growth in the CB server.
+
+**UpLoop (arXiv 2603.24024, post-training)** — converts a PRE-TRAINED model
+to per-layer adaptive looping by gating attn/MLP residual branches on loops
+>=2, keeps sampled latent states per token (skip-or-apply). This is the
+template for grafting loop-gates onto Inkling WITHOUT pretraining: gates on
+the residual branch, adapter-scale training only. Qwen3-4B proof point.
+
+**DeepSeek V4.1-Flash (ced-architecture) YoCo-equivalent** — confirmed
+decoder-only: HALVED encoder does prefill with decoder-only context mask
+(encoder KV = full decoder KV, ~half cache); decoder prefill reuses it;
+64KB shared KV/compressor pool. OpenAI/NVIDIA FP4 recipe. For Inkling the
+portable idea is NOT YOCO conversion (full pretrain) but: prefill could run
+fewer loop passes IF decode attention reads only the final-pass KV - that's
+exactly the LCS last-loop-KV discipline, so one adapt-training program
+(loop-gate + last-KV) unlocks BOTH prefill pass-skip and KV compression.
+
+**LatentMoE (arXiv 2602.21113 Nemotron-NV-150B-A20B, 2602.23511
+Ring-mini-3.0, 2604.10266 LlamaT-7B)** — routed computation at ~1/8 hidden
+dim; ~+80% MFU on MoE. For Inkling the serving-side math: expert bytes per
+top-8 visit shrink ~2x -> halves the measured ~15ms/row verify marginal.
+Conversion recipe remains shared SVD down/up + rank-allocation (REAP) +
+short alignment finetune; community proofs at 7B-150B scale now exist.
+
+**Engram donor + training data** — Hy4-flash remains the only 3-in-1 donor
+(DSA indexer + latent experts + engram tables). For the Kaggle pipeline:
+Hy4 tokenizer via HF mirror w/ modelscope fallback (already coded);
+fineweb/wikitext data pipeline in build_train_data.py; engram tables from
+HF range requests w/ modelscope fallback (HF repo is gated 401 as of
+2026-11-28 - MS path is the reliable one).
+
+**DSA vs SWA verdict update** — user direction stands (swa->dsa frees kernel
+space) but at 4K ctx the port is index-reuse + existing IndexShare qsa
+tuning, not new sparse mechanism; indexer weights can transfer from Hy4
+donor for latent compatibility experiments only.
+
+## Kaggle pipeline status (2026-11-29 20:50Z)
+
+- inkling-engram-graft v5 pushed via `kaggle kernels push` CLI (REST
+  SaveKernel 400s with datasetDataSources; CLI 2.2.5 + KAGGLE_API_TOKEN
+  env works). v5 = /tmp-path build (bf16 ckpt 26GB + tables 31.6GB need
+  the 8TB overlay; /kaggle/working is 20GB).
+- inkling-dspark-distill v2: FIRST run errored with "reassembling 0 parts"
+  - kernel was pushed WITHOUT datasetDataSources so /kaggle/input was
+  empty. Re-pushed with dataset_sources in kernel-metadata.json via CLI.
+  GPU batch session cap = 2 concurrent: third push errors "Maximum batch
+  GPU session count of 2 reached" - serialize pushes.
+- Dataset list endpoint: /api/v1/datasets/list/<user>/<slug> returns the
+  part inventory; /api/v1/datasets/view shows files:[] (field is broken,
+  use list endpoint).
