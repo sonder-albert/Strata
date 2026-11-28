@@ -2241,3 +2241,33 @@ donor for latent compatibility experiments only.
 - Dataset list endpoint: /api/v1/datasets/list/<user>/<slug> returns the
   part inventory; /api/v1/datasets/view shows files:[] (field is broken,
   use list endpoint).
+
+## LatentMoE SVD probe on sq10.strata — DECISIVE NEGATIVE (2026-11-29)
+
+Dequantized 15 real expert bodies (layers 0/6/12/18/23 x experts 0/37/90)
+from sq10.strata via tools/squant/codecs.py decode_sk (gu rows interleaved
+even=gate/odd=up, dn = paired2 S_K [2304,1152] + 3584B tail pad, sq_xd_dn
+fp16 MACaQ scale folded in). Truncated-SVD reconstruction error vs rank:
+
+  dn/gu r=128: ~0.84 rel-err | r=256: ~0.71 | r=384: ~0.60
+
+Expert spectra are essentially FLAT (near-full-rank): factorization that
+preserves quality needs r>~700 of 1152, i.e. no compression. AND the bytes
+are already tiny: S2/S3_K expert = ~3.0MB vs an f16-rank-256 factorization
+at 5.3MB. Low-rank MoE compression is a dead end for THIS checkpoint - the
+knapsack allocator already spent rank where it mattered.
+
+Implication: latentmoe value can only come from TRAINING latent experts
+(1/8-dim routed MLPs, GLM-5.4/LatentMoE-style) as a new module - shared
+x->latent down-proj + small latent experts + up-proj graft - not from
+factoring existing experts. That is an adapt-training item (Kaggle, Muon)
+whose serving win is expert bytes ~3MB -> ~0.4-1MB per visit; ROI is real
+but capped by the already-low 3MB baseline. Rank below engram graft and
+loop-gate/last-KV adapt on the architecture roadmap.
+
+Priority order for adapt training (revised):
+  1. engram graft (running on Kaggle now; tables+adapter, no arch surgery)
+  2. loop-gate + last-pass-KV adapt (UpLoop-style; unlocks prefill skip +
+     1x KV + LCS multi-depth serving - biggest structural lever)
+  3. latent-expert graft (trained latent MLP module, not SVD)
+  4. DSA index reuse across loop passes (kernel-level, cheap, no training)
