@@ -132,7 +132,11 @@ def main():
     for ti, nrows in enumerate(row_counts):
         fname = f'layer{args.layer}_table{ti:02d}.f16.npy'
         fpath = os.path.join(args.out, fname)
-        if os.path.exists(fpath) and os.path.getsize(fpath) > nrows * DIM * 2:
+        done_marker = fpath + '.done'
+        # open_memmap creates the file at full size immediately, so size alone
+        # cannot tell a finished table from a crashed partial one - a .done
+        # marker written after flush is the only trustworthy resume signal.
+        if os.path.exists(done_marker) and os.path.exists(fpath) and os.path.getsize(fpath) > nrows * DIM * 2:
             log(f'table {ti} exists, skipping')
             row_start += nrows
             continue
@@ -162,6 +166,7 @@ def main():
         stream_range(url, start_byte, end_byte, consume)
         arr.flush()
         del arr
+        open(done_marker, 'w').write(f'{nrows}\n')
         manifest['tables'].append({'index': ti, 'rows': nrows, 'file': fname,
                                    'head': ti % 8, 'ngram_order': 2 if ti < 8 else 3})
         el = time.time() - t0
