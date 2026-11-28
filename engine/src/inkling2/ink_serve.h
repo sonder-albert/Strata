@@ -1022,7 +1022,8 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 const char* fin = nullptr;
                 for (int i = 0; i <= nd; ++i) {
                     float* lg = use_cand ? nullptr : logits_buf.data() + static_cast<size_t>(i) * V;
-                    if (!use_amax && (use_cand ? cand.finite[static_cast<size_t>(i)] == 0 : !finite_logits(lg, V))) {
+                    if (use_amax ? amax_ids[static_cast<size_t>(i)] < 0
+                                 : (use_cand ? cand.finite[static_cast<size_t>(i)] == 0 : !finite_logits(lg, V))) {
                         // Never leave poisoned KV/ShortConv prefix cached across retries (#879)!
                         rq.cached_prefix.clear();
                         rq.prompt_ckpt_prefix.clear();
@@ -1226,8 +1227,9 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                             const int lr = row_off + i;
                             float* lg = (use_amax || use_cand) ? nullptr
                                         : logits_buf.data() + static_cast<size_t>(lr) * V;
-                            if (!use_amax && (use_cand ? cand.finite[static_cast<size_t>(lr)] == 0
-                                                       : !finite_logits(lg, V))) {
+                            if (use_amax ? amax_ids[static_cast<size_t>(lr)] < 0
+                                        : (use_cand ? cand.finite[static_cast<size_t>(lr)] == 0
+                                                     : !finite_logits(lg, V))) {
                                 rq.cached_prefix.clear();
                                 rq.prompt_ckpt_prefix.clear();
                                 rq.shared_prefix.clear();

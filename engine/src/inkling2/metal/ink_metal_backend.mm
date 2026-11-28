@@ -474,6 +474,26 @@ public:
                 out_ids[(size_t)r] = (int32_t)(0xFFFFFFFFu - (uint32_t)(key & 0xFFFFFFFFull));
             }
         }
+        // #879: the dedicated argmax/fused-topk kernels now write per-row finite flags
+        // (same g%67==0 sampling the host check used). A poisoned row reports id -1 so the
+        // serve loop ends the request with "nonfinite" instead of emitting a garbage token.
+        const int* fin = (const int*)runner_.bd_tk_fin.ptr;
+        const bool fin_valid = fused ||
+            ((uti.fmt == ink_metal::FMT_Q8ROW || uti.fmt == ink_metal::FMT_BF16 || uti.fmt == ink_metal::FMT_S6)
+             && nrows <= 4);
+        if (fin_valid) {
+            for (int r = 0; r < nrows; ++r) if (fin[r] == 0) out_ids[(size_t)r] = -1;
+        } else {
+            // materialized-logits fallback (nrows > 4 non-fused): check the rows in b_logits
+            const float* lg = (const float*)runner_.b_logits.ptr;
+            const int V = mod_.man.c.vocab_unpadded;
+            for (int r = 0; r < nrows; ++r) {
+                const float* row = lg + (size_t)r * V;
+                for (int g = 0; g < V; g += 67) {
+                    if (!std::isfinite(row[g])) { out_ids[(size_t)r] = -1; break; }
+                }
+            }
+        }
         return true;
     }
 

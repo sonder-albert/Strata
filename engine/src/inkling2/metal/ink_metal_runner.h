@@ -611,6 +611,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         b_logits    = cx->alloc((size_t)std::min(max_batch, 64) * c.vocab_padded * 4);
         b_argmax    = cx->alloc(MB * 4);
         b_argmax_p  = cx->alloc(MB * 4);
+        bd_tk_fin   = cx->alloc((size_t)MB * 4);   // per-logits-row finite flags for the fused unembed paths (#879)
         b_ee_norm   = cx->alloc(MB * D * 4);
         bd_part_val = cx->alloc(16ul * 16384ul * 4);
         bd_part_idx = cx->alloc(16ul * 16384ul * 4);
@@ -1133,9 +1134,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         mtl::Buffer np1 = cx->alloc((size_t)c * 128 * 128 * 8);
         mtl::Buffer np2 = cx->alloc((size_t)c * 8 * 128 * 8);
         mtl::Buffer nout = cx->alloc((size_t)c * 128 * 8);
-        mtl::Buffer nfin = cx->alloc((size_t)c * 4);
-        if (!np1.ptr || !np2.ptr || !nout.ptr || !nfin.ptr) return false;
-        bd_tk_p1 = np1; bd_tk_p2 = np2; bd_tk_out = nout; bd_tk_fin = nfin;
+        if (!np1.ptr || !np2.ptr || !nout.ptr) return false;
+        bd_tk_p1 = np1; bd_tk_p2 = np2; bd_tk_out = nout;
         topk_rows_cap = c;
         return true;
     }
@@ -2370,13 +2370,14 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     const int V = c.vocab_unpadded;
                     const int rpt = (uti.fmt == FMT_S6) ? 16 : 32;
                     const int nparts = (V + rpt - 1) / rpt;
+                    std::memset(bd_tk_fin.ptr, 1, sizeof(int));   // one logits row: its finite flag
                     mtl::Dispatch du;
                     du.p = (uti.fmt == FMT_Q8ROW) ? &p_unemb_argmax_q8
                          : (uti.fmt == FMT_BF16)  ? &p_unemb_argmax_bf16 : &p_unemb_argmax_sk6;
                     du.grid[0] = (uint32_t)nparts; du.tg[0] = 256;
                     du.args = {mod->tw("model.llm.unembed.weight"), h_arg,
                                mtl::Arg::B(bd_part_val), mtl::Arg::B(bd_part_idx),
-                               mtl::Arg::V(V), mtl::Arg::V(D)};
+                               mtl::Arg::V(V), mtl::Arg::V(D), mtl::Arg::B(bd_tk_fin)};
                     ds.push_back(std::move(du));
                     mtl::Dispatch dr;
                     dr.p = &p_argmax_part; dr.grid[0] = 1; dr.tg[0] = 256;
@@ -2422,13 +2423,14 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     const int V = c.vocab_unpadded;
                     const int rpt = (uti.fmt == FMT_S6) ? 16 : 32;
                     const int nparts = (V + rpt - 1) / rpt;
+                    std::memset(bd_tk_fin.ptr, 1, sizeof(int));   // one logits row: its finite flag
                     mtl::Dispatch du;
                     du.p = (uti.fmt == FMT_Q8ROW) ? &p_unemb_argmax_q8
                          : (uti.fmt == FMT_BF16)  ? &p_unemb_argmax_bf16 : &p_unemb_argmax_sk6;
                     du.grid[0] = (uint32_t)nparts; du.tg[0] = 256;
                     du.args = {mod->tw("model.llm.unembed.weight"), mtl::Arg::B(h_src),
                                mtl::Arg::B(bd_part_val), mtl::Arg::B(bd_part_idx),
-                               mtl::Arg::V(V), mtl::Arg::V(D)};
+                               mtl::Arg::V(V), mtl::Arg::V(D), mtl::Arg::B(bd_tk_fin)};
                     ds.push_back(std::move(du));
                     mtl::Dispatch dr;
                     dr.p = &p_argmax_part; dr.grid[0] = 1; dr.tg[0] = 256;
@@ -2438,13 +2440,15 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 } else if (!logits_out && argmax_out && n_lg <= 4 && (uti.fmt == FMT_Q8ROW || uti.fmt == FMT_BF16 || uti.fmt == FMT_S6)) {
                     const int V = c.vocab_unpadded;
                     const int nparts = (V + 15) / 16;
+                    std::memset(bd_tk_fin.ptr, 1, (size_t)n_lg * sizeof(int));   // per-row finite flags
                     mtl::Dispatch du;
                     du.p = (uti.fmt == FMT_Q8ROW) ? &p_unemb_argmax_m_q8
                          : (uti.fmt == FMT_BF16)  ? &p_unemb_argmax_m_bf16 : &p_unemb_argmax_m_sk6;
                     du.grid[0] = (uint32_t)nparts; du.tg[0] = 256;
                     du.args = {mod->tw("model.llm.unembed.weight"), mtl::Arg::B(h_src),
                                mtl::Arg::B(bd_part_val), mtl::Arg::B(bd_part_idx),
-                               mtl::Arg::V(V), mtl::Arg::V(D), mtl::Arg::V(n_lg), mtl::Arg::V(nparts)};
+                               mtl::Arg::V(V), mtl::Arg::V(D), mtl::Arg::V(n_lg), mtl::Arg::V(nparts),
+                               mtl::Arg::B(bd_tk_fin)};
                     ds.push_back(std::move(du));
                     mtl::Dispatch dr;
                     dr.p = &p_argmax_part_m; dr.grid[0] = (uint32_t)n_lg; dr.tg[0] = 256;
@@ -2459,6 +2463,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     // [M,V] logits are never written - per-tile sorted top-128 keys go to bd_tk_part and the
                     // merge tree reduces them in-graph. Final keys land in bd_fk_out, one row per n_lg row.
                     if (!ensure_fused_topk()) { err = "no memory for fused topk scratch"; return false; }
+                    std::memset(bd_tk_fin.ptr, 1, (size_t)n_lg * sizeof(int));   // per-row finite flags (#879)
                     const int V = c.vocab_unpadded;
                     const int n_tiles = (V + 63) / 64;
                     for (int m0 = 0; m0 < n_lg; m0 += 8) {
@@ -2470,7 +2475,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         du.args = {mod->tw("model.llm.unembed.weight"),
                                    mtl::Arg::B(h_src, (size_t)m0 * D * 4),
                                    mtl::Arg::B(bd_tk_part),
-                                   mtl::Arg::V(V), mtl::Arg::V(D), mtl::Arg::V(mm), mtl::Arg::V(m0)};
+                                   mtl::Arg::V(V), mtl::Arg::V(D), mtl::Arg::V(mm), mtl::Arg::V(m0),
+                                   mtl::Arg::B(bd_tk_fin)};
                         ds.push_back(std::move(du));
                     }
                     // merge tree: n_tiles -> ceil(/16) -> ... -> 1, ping-ponging bd_fk_a/bd_fk_b, final copy to bd_fk_out

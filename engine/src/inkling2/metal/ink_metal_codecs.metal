@@ -627,6 +627,7 @@ kernel void ink_unembed_argmax_q8row(
     device int* part_i    [[buffer(3)]],
     constant int& N       [[buffer(4)]],
     constant int& K       [[buffer(5)]],
+    device int* fin       [[buffer(6)]],   // [1] per-row finite flag (host init 1); 0 iff a checked (g%67==0) logit is non-finite
     uint tg   [[threadgroup_position_in_grid]],
     uint tid  [[thread_index_in_threadgroup]]) {
     threadgroup float sh_v[8];
@@ -655,9 +656,23 @@ kernel void ink_unembed_argmax_q8row(
         }
         const float v0 = simd_sum(a0) * scales[row0];
         bv = v0; bi = row0;
+        if (row0 % 67 == 0 && lane == 0 && !(v0 == v0 && abs(v0) != INFINITY))
+            atomic_fetch_and_explicit((device atomic_int*)&fin[0], 0, memory_order_relaxed);
         if (h1) { const float v1 = simd_sum(a1) * scales[row0 + 1]; if (v1 > bv) { bv = v1; bi = row0 + 1; } }
+        if ((row0 + 1) % 67 == 0 && lane == 0 && h1) {
+            const float v1 = simd_sum(a1) * scales[row0 + 1];
+            if (!(v1 == v1 && abs(v1) != INFINITY)) atomic_fetch_and_explicit((device atomic_int*)&fin[0], 0, memory_order_relaxed);
+        }
         if (h2) { const float v2 = simd_sum(a2) * scales[row0 + 2]; if (v2 > bv) { bv = v2; bi = row0 + 2; } }
+        if ((row0 + 2) % 67 == 0 && lane == 0 && h2) {
+            const float v2 = simd_sum(a2) * scales[row0 + 2];
+            if (!(v2 == v2 && abs(v2) != INFINITY)) atomic_fetch_and_explicit((device atomic_int*)&fin[0], 0, memory_order_relaxed);
+        }
         if (h3) { const float v3 = simd_sum(a3) * scales[row0 + 3]; if (v3 > bv) { bv = v3; bi = row0 + 3; } }
+        if ((row0 + 3) % 67 == 0 && lane == 0 && h3) {
+            const float v3 = simd_sum(a3) * scales[row0 + 3];
+            if (!(v3 == v3 && abs(v3) != INFINITY)) atomic_fetch_and_explicit((device atomic_int*)&fin[0], 0, memory_order_relaxed);
+        }
     }
     if (lane == 0) { sh_v[sg] = bv; sh_i[sg] = bi; }
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -677,6 +692,7 @@ kernel void ink_unembed_argmax_bf16(
     device int* part_i     [[buffer(3)]],
     constant int& N        [[buffer(4)]],
     constant int& K        [[buffer(5)]],
+    device int* fin        [[buffer(6)]],   // [1] finite flag; 0 iff a checked (g%67==0) logit is non-finite
     uint tg   [[threadgroup_position_in_grid]],
     uint tid  [[thread_index_in_threadgroup]]) {
     threadgroup float sh_v[8];
@@ -702,9 +718,17 @@ kernel void ink_unembed_argmax_bf16(
             if (h3) a3 += dot(bf16x4_to_f32(w3p[k2]), x0) + dot(bf16x4_to_f32(w3p[k2 + 1]), x1);
         }
         bv = simd_sum(a0); bi = row0;
-        if (h1) { const float v1 = simd_sum(a1); if (v1 > bv) { bv = v1; bi = row0 + 1; } }
-        if (h2) { const float v2 = simd_sum(a2); if (v2 > bv) { bv = v2; bi = row0 + 2; } }
-        if (h3) { const float v3 = simd_sum(a3); if (v3 > bv) { bv = v3; bi = row0 + 3; } }
+        if (row0 % 67 == 0 && lane == 0 && !(bv == bv && abs(bv) != INFINITY))
+            atomic_fetch_and_explicit((device atomic_int*)&fin[0], 0, memory_order_relaxed);
+        if (h1) { const float v1 = simd_sum(a1); if (v1 > bv) { bv = v1; bi = row0 + 1; }
+                  if ((row0 + 1) % 67 == 0 && lane == 0 && !(v1 == v1 && abs(v1) != INFINITY))
+                      atomic_fetch_and_explicit((device atomic_int*)&fin[0], 0, memory_order_relaxed); }
+        if (h2) { const float v2 = simd_sum(a2); if (v2 > bv) { bv = v2; bi = row0 + 2; }
+                  if ((row0 + 2) % 67 == 0 && lane == 0 && !(v2 == v2 && abs(v2) != INFINITY))
+                      atomic_fetch_and_explicit((device atomic_int*)&fin[0], 0, memory_order_relaxed); }
+        if (h3) { const float v3 = simd_sum(a3); if (v3 > bv) { bv = v3; bi = row0 + 3; }
+                  if ((row0 + 3) % 67 == 0 && lane == 0 && !(v3 == v3 && abs(v3) != INFINITY))
+                      atomic_fetch_and_explicit((device atomic_int*)&fin[0], 0, memory_order_relaxed); }
     }
     if (lane == 0) { sh_v[sg] = bv; sh_i[sg] = bi; }
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -724,6 +748,7 @@ kernel void ink_unembed_argmax_sk6(
     device int* part_i    [[buffer(3)]],
     constant int& N       [[buffer(4)]],
     constant int& K       [[buffer(5)]],
+    device int* fin       [[buffer(6)]],   // [1] finite flag; 0 iff a checked (g%67==0) logit is non-finite
     uint tg   [[threadgroup_position_in_grid]],
     uint tid  [[thread_index_in_threadgroup]]) {
     threadgroup float sh_v[8];
@@ -757,7 +782,13 @@ kernel void ink_unembed_argmax_sk6(
             }
         }
         bv = simd_sum(a0); bi = row0;
+        if (row0 % 67 == 0 && lane == 0 && !(bv == bv && abs(bv) != INFINITY))
+            atomic_fetch_and_explicit((device atomic_int*)&fin[0], 0, memory_order_relaxed);
         if (h1) { const float v1 = simd_sum(a1); if (v1 > bv) { bv = v1; bi = row0 + 1; } }
+        if ((row0 + 1) % 67 == 0 && lane == 0 && h1) {
+            const float v1 = simd_sum(a1);
+            if (!(v1 == v1 && abs(v1) != INFINITY)) atomic_fetch_and_explicit((device atomic_int*)&fin[0], 0, memory_order_relaxed);
+        }
     }
     if (lane == 0) { sh_v[sg] = bv; sh_i[sg] = bi; }
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -807,6 +838,7 @@ kernel void ink_unembed_argmax_m_bf16(
     constant int& K        [[buffer(5)]],
     constant int& M        [[buffer(6)]],
     constant int& nparts   [[buffer(7)]],
+    device int* fin        [[buffer(8)]],   // [M] per-row finite flag; 0 iff a checked (g%67==0) logit is non-finite
     uint tg   [[threadgroup_position_in_grid]],
     uint tid  [[thread_index_in_threadgroup]]) {
     threadgroup float sh_v[8 * 8];
@@ -835,9 +867,13 @@ kernel void ink_unembed_argmax_m_bf16(
         for (int i = 0; i < mm; ++i) {
             float bv = h0 ? simd_sum(a0[i]) : -1e30f;
             int bi = row0;
+            if (h0 && row0 % 67 == 0 && lane == 0 && !(bv == bv && abs(bv) != INFINITY))
+                atomic_fetch_and_explicit((device atomic_int*)&fin[m0 + i], 0, memory_order_relaxed);
             if (h1) {
                 const float v1 = simd_sum(a1[i]);
                 if (v1 > bv) { bv = v1; bi = row0 + 1; }
+                if ((row0 + 1) % 67 == 0 && lane == 0 && !(v1 == v1 && abs(v1) != INFINITY))
+                    atomic_fetch_and_explicit((device atomic_int*)&fin[m0 + i], 0, memory_order_relaxed);
             }
             if (lane == 0) { sh_v[i * 8 + sg] = bv; sh_i[i * 8 + sg] = bi; }
         }
@@ -865,6 +901,7 @@ kernel void ink_unembed_argmax_m_q8row(
     constant int& K       [[buffer(5)]],
     constant int& M       [[buffer(6)]],
     constant int& nparts  [[buffer(7)]],
+    device int* fin       [[buffer(8)]],   // [M] per-row finite flag; 0 iff a checked (g%67==0) logit is non-finite
     uint tg   [[threadgroup_position_in_grid]],
     uint tid  [[thread_index_in_threadgroup]]) {
     threadgroup float sh_v[8 * 8];
@@ -897,9 +934,13 @@ kernel void ink_unembed_argmax_m_q8row(
         for (int i = 0; i < mm; ++i) {
             float bv = h0 ? (simd_sum(a0[i]) * sc0) : -1e30f;
             int bi = row0;
+            if (h0 && row0 % 67 == 0 && lane == 0 && !(bv == bv && abs(bv) != INFINITY))
+                atomic_fetch_and_explicit((device atomic_int*)&fin[m0 + i], 0, memory_order_relaxed);
             if (h1) {
                 const float v1 = simd_sum(a1[i]) * sc1;
                 if (v1 > bv) { bv = v1; bi = row0 + 1; }
+                if ((row0 + 1) % 67 == 0 && lane == 0 && !(v1 == v1 && abs(v1) != INFINITY))
+                    atomic_fetch_and_explicit((device atomic_int*)&fin[m0 + i], 0, memory_order_relaxed);
             }
             if (lane == 0) { sh_v[i * 8 + sg] = bv; sh_i[i * 8 + sg] = bi; }
         }
@@ -927,6 +968,7 @@ kernel void ink_unembed_argmax_m_sk6(
     constant int& K       [[buffer(5)]],
     constant int& M       [[buffer(6)]],
     constant int& nparts  [[buffer(7)]],
+    device int* fin       [[buffer(8)]],   // [M] per-row finite flag; 0 iff a checked (g%67==0) logit is non-finite
     uint tg   [[threadgroup_position_in_grid]],
     uint tid  [[thread_index_in_threadgroup]]) {
     threadgroup float sh_v[8 * 8];
@@ -967,9 +1009,13 @@ kernel void ink_unembed_argmax_m_sk6(
         for (int i = 0; i < mm; ++i) {
             float bv = h0 ? simd_sum(a0[i]) : -1e30f;
             int bi = row0;
+            if (h0 && row0 % 67 == 0 && lane == 0 && !(bv == bv && abs(bv) != INFINITY))
+                atomic_fetch_and_explicit((device atomic_int*)&fin[m0 + i], 0, memory_order_relaxed);
             if (h1) {
                 const float v1 = simd_sum(a1[i]);
                 if (v1 > bv) { bv = v1; bi = row0 + 1; }
+                if ((row0 + 1) % 67 == 0 && lane == 0 && !(v1 == v1 && abs(v1) != INFINITY))
+                    atomic_fetch_and_explicit((device atomic_int*)&fin[m0 + i], 0, memory_order_relaxed);
             }
             if (lane == 0) { sh_v[i * 8 + sg] = bv; sh_i[i * 8 + sg] = bi; }
         }
@@ -4815,6 +4861,7 @@ kernel void ink_unembed_topk_sk6_mm8(
     constant int& K       [[buffer(4)]],
     constant int& M       [[buffer(5)]],
     constant int& row0    [[buffer(6)]],
+    device int* fin       [[buffer(7)]],   // [M] per-row finite flag (host init 1); 0 iff a checked (g%67==0) logit is non-finite
     uint tg   [[threadgroup_position_in_grid]],
     uint tid  [[thread_index_in_threadgroup]],
     uint sg   [[simdgroup_index_in_threadgroup]],
@@ -4865,6 +4912,18 @@ kernel void ink_unembed_topk_sk6_mm8(
     const int gn_base = int(sg) * 8 + int((qid & 2u) * 2u + (lane & 1u) * 2u);
     if (gm < M && (n0 + gn_base) < N) s_cand[gm][gn_base] = tk_key_of(acc.thread_elements()[0], n0 + gn_base);
     if (gm < M && (n0 + gn_base + 1) < N) s_cand[gm][gn_base + 1] = tk_key_of(acc.thread_elements()[1], n0 + gn_base + 1);
+    // #879: the host's every-67th-logit finite check runs in-kernel here - this fused path never
+    // materializes logits, so without it cand.finite reads a stale buffer (spurious "nonfinite").
+    if (gm < M && (n0 + gn_base) < N && (n0 + gn_base) % 67 == 0) {
+        const float v = acc.thread_elements()[0];
+        if (!(v == v && abs(v) != INFINITY))
+            atomic_fetch_and_explicit((device atomic_int*)&fin[row0 + gm], 0, memory_order_relaxed);
+    }
+    if (gm < M && (n0 + gn_base + 1) < N && (n0 + gn_base + 1) % 67 == 0) {
+        const float v = acc.thread_elements()[1];
+        if (!(v == v && abs(v) != INFINITY))
+            atomic_fetch_and_explicit((device atomic_int*)&fin[row0 + gm], 0, memory_order_relaxed);
+    }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     // bitonic sort 128 keys in each row. warp w handles row (w & 7) but every warp must hit every barrier:
     // rows beyond M sort zeros, harmless. 8 warps x 32 lanes cover the 8 rows exactly.
