@@ -3396,7 +3396,9 @@ kernel void ink_moe_fused_sk23(
             // publish this tile's h_act writes device-wide, then count it; the TG posting
             // the 144th tile becomes the expert's closer and drains its parked dn tiles.
             threadgroup_barrier(mem_flags::mem_device);
-            if (tid == 0) s_cl = (atomic_fetch_add_explicit(&done[y], 1u, memory_order_relaxed) == 143u) ? 1u : 0u;
+            if (tid == 0) { atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst);
+                       s_cl = (atomic_fetch_add_explicit(&done[y], 1u, memory_order_relaxed) == 143u) ? 1u : 0u;
+                       atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst); }
             threadgroup_barrier(mem_flags::mem_threadgroup);
             if (s_cl == 0u) continue;
             for (;;) {   // closer: claim parked dn tiles of expert y until none remain
@@ -3407,9 +3409,11 @@ kernel void ink_moe_fused_sk23(
                         uint v = atomic_load_explicit(slot, memory_order_relaxed);
                         if (v == MOE_PARK_VALID) {
                             uint exp = MOE_PARK_VALID;
+                            atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst);
                             if (atomic_compare_exchange_weak_explicit(slot, &exp,
                                     MOE_PARK_VALID | MOE_PARK_CLAIM,
                                     memory_order_relaxed, memory_order_relaxed)) {
+                                atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst);
                                 found = s;
                                 break;
                             }
@@ -3435,17 +3439,25 @@ kernel void ink_moe_fused_sk23(
             const bool e_ok = (uexp[y] >= 0 && uexp[y] < 128);   // uniform load; skip bad experts outright
             if (tid == 0) {
                 uint run = e_ok ? 1u : 0u;
-                if (atomic_load_explicit(&done[y], memory_order_relaxed) < 144u) {
-                    // expert not finished: park this tile for the closer (slot == tx)
+                atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst);
+                if (e_ok && atomic_load_explicit(&done[y], memory_order_relaxed) < 144u) {
+                    // expert not finished: park this tile for the closer (slot == tx).
+                    // Seq_cst store the flag, then a +0 RMW on done[y]: if the RMW lands
+                    // before the closer's 144th add in the single SC total order, the closer's
+                    // SC-add is later in that order, so its drain WILL see
+                    // the flag. If it lands after (reads >=144) we self-claim via CAS.
                     device atomic_uint* slot = &done[MOE_PARK_BASE + uint(y) * 72u + uint(tx)];
                     atomic_store_explicit(slot, MOE_PARK_VALID, memory_order_relaxed);
+                    atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst);   // release the flag
                     atomic_fetch_add_explicit(&done[129], 1u, memory_order_relaxed);
-                    if (atomic_load_explicit(&done[y], memory_order_relaxed) >= 144u) {
+                    if (atomic_fetch_add_explicit(&done[y], 0u, memory_order_relaxed) >= 144u) {
                         // closer already ran (or is running): self-claim through the same CAS
                         uint exp = MOE_PARK_VALID;
+                        atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst);
                         run = atomic_compare_exchange_weak_explicit(slot, &exp,
                                 MOE_PARK_VALID | MOE_PARK_CLAIM,
                                 memory_order_relaxed, memory_order_relaxed) ? 1u : 0u;
+                        if (run) atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst);
                         if (run) atomic_fetch_add_explicit(&done[131], 1u, memory_order_relaxed);
                     } else {
                         run = 0u;   // closer will drain it
