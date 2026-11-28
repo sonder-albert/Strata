@@ -6,8 +6,10 @@ Budget-aware phases (kaggle GPU sessions cap at ~9-12h wall):
   3. fp16 engram tables: range-streamed from the HF mirror of Hy4-flash (31.6GB disk)
   4. Muon adapter training, backbone frozen in NF4 (fits T4 16GB, spreads over both)
 
-Resumable: every phase skips work whose artifact already exists in /kaggle/working,
-which persists across restarts as kernel output.
+Resumable: every phase skips work whose artifact already exists. Large artifacts
+(bf16 ckpt 26GB, fp16 tables 31.6GB) live in /tmp - the overlay has ~8TB while
+/kaggle/working is capped at 20GB. /tmp does NOT persist across restarts, so an
+interrupted run re-downloads/rebuilds those phases; small outputs stay in WORK.
 """
 import os, sys, time, json, shutil
 
@@ -21,8 +23,8 @@ def log(*a):
 
 
 def phase_checkpoint():
-    src_dir = f'{WORK}/hf-orig'
-    out_dir = f'{WORK}/ckpt-bf16'
+    src_dir = '/tmp/hf-orig'      # 9.75GB raw nvfp4 -> /tmp (8TB overlay)
+    out_dir = '/tmp/ckpt-bf16'    # 26GB bf16 -> /tmp; /kaggle/working is only 20G
     if os.path.exists(f'{out_dir}/model.safetensors'):
         log('bf16 checkpoint exists, reusing')
         return out_dir
@@ -52,7 +54,7 @@ def phase_checkpoint():
 
 
 def phase_tables():
-    out = f'{WORK}/tables-fp16'
+    out = '/tmp/tables-fp16'      # ~31.6GB fp16 tables -> /tmp (8TB overlay)
     if os.path.exists(f'{out}/fp16_manifest.json'):
         log('fp16 tables exist, reusing')
         return out
@@ -74,7 +76,7 @@ def main():
 
     log('== env probe ==')
     os.system('nvidia-smi | head -12')
-    os.system('df -h /kaggle/working | tail -1; free -g | head -2')
+    os.system('df -h /kaggle/working /tmp | tail -2; free -g | head -2')
 
     ckpt = phase_checkpoint()
     log(f'checkpoint phase: {(time.time()-t0)/60:.1f} min')
