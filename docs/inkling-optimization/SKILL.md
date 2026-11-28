@@ -2271,3 +2271,34 @@ Priority order for adapt training (revised):
      1x KV + LCS multi-depth serving - biggest structural lever)
   3. latent-expert graft (trained latent MLP module, not SVD)
   4. DSA index reuse across loop passes (kernel-level, cheap, no training)
+
+## llm.asm 02-baremetal-os transferable ideas (2026-11-29, user reference)
+
+x86 bare-metal Qwen3 OS (alesha-pro/llm.asm). x86-only, not Metal-applicable
+directly, but the engineering pattern transfers:
+- **Zero-copy weight binding**: model bytes bound as huge pages, never copied.
+  On UMA M1 Max we already get this via shared Metal storage mode; the parallel
+  is avoiding host->device staging for expert streaming (we mmap .strata
+  section 4 directly - keep it that way in the megakernel).
+- **fp16 scale dtype**: halving scale bytes vs fp32 scales. Our SF4 bodies use
+  1B E4M3/16w already - tighter than their fp16/32w.
+- **Fixed-width decode blocks with exact lane occupancy**: their fast path
+  requires power-of-2 divisions; our sf4_w13 144 = 9*16 exact-iter design is
+  the same principle. Reinforces: choose tile sizes that divide evenly.
+- Non-transferable: SMP spinlock scheduling, VGA/serial drivers, asmbin format.
+
+## Serving config: trajectory capture wired (2026-11-29)
+
+- `INK_TRAJ_LOG` env in `serve-out/cfg.json` -> traj.jsonl on next engine
+  respawn (engine-side hook in ink_serve.h `finish_req`, single-threaded
+  JSONL append: prompt_ids + gen_ids + sampling + draft stats per request).
+- `tools/traj_to_texts.py` decodes traj.jsonl -> train_texts.jsonl for the
+  Kaggle adapt trainers. This is the on-policy data-collection leg of the
+  user's arch->data->infra->draft ordering.
+- Kaggle push REST: `POST /api/v1/kernels/push` needs `slug: user/slug` form
+  (bare slug or id both 400); kernelType:'script' + kernelExecutionType:
+  'SAVE_AND_RUN_ALL' + machineShape:'NvidiaTeslaT4' for GPU script runs;
+  'QUICK_SAVE' bumps source without consuming a session slot.
+- Kaggle queued runs execute whatever source version is current at start
+  (observed: queued v5 ran v7 pushed while queued) - and a queued+failed run
+  keeps a batch GPU slot occupied for ~10+min before freeing it.
