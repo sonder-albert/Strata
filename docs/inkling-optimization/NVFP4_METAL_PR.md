@@ -1,0 +1,63 @@
+# NVFP4 native Metal support - PR plan for upstream Strata
+
+Status: BLOCKED on megakernel v2 validation (user gate: "把 megakernel 做完之后开一个 PR").
+GPU wedged 2026-11-29 ~01:30 local (v1 dn-spin deadlocked AGX); awaiting reboot.
+
+## What upstream has vs what this branch adds
+
+Upstream `main` supports NVFP4 routed experts on **NVIDIA only** (`docs/NVFP4.md`,
+`tools/nvfp4_convert.py` -> GGUF `block_nvfp4`, CUDA `nvfp4_decode_sm120.hpp`,
+AVX2/AVX512 CPU fallbacks). There is **no Metal path**: on Apple Silicon a pack
+with NVFP4 experts cannot run its experts on GPU at all.
+
+This branch (`inkling-metal-opt`, sonder-albert/Strata) adds Metal-native SF4
+execution that is byte-compatible with the NVFP4 encoding:
+
+- `engine/src/inkling2/metal/ink_metal_codecs.metal`
+  - `ink_linear_sf4_mv1` / `ink_linear_sf4_mv` dense GEMV (M=1 and M>=2 paths)
+  - `sf4_w13_chunk_s` / sf4 dn chunks in the MoE fused kernels
+  - `e4m3_to_f32` scale decode, `kE2M1` code LUT
+  - SF4 in fused attention projection kernel (`f64b798a1`)
+- `engine/src/inkling2/ink_gguf_loader.h`
+  - `repack_gguf_nvfp4_row_to_sf4`: **lossless** bit-exact repack of GGUF
+    `block_nvfp4` (64-val blocks, 4x UE4M3 scales, split-half nibbles) into the
+    canonical strata SF4 body `[16B hdr amax,denom][K/2 E2M1][K/16 E4M3]` -
+    zero requantization.
+- `terminal/tools/inkling_sf4_repack.py`: .strata pack-level SF4 rewriter
+  (trunk Q8_ROW -> SF4 dense bodies; embed stays Q8_ROW, unembed stays S6_K).
+- Validation assets: `test_metal_ckpt_contract.py`, P3 quality harness results
+  recorded in SKILL.md (sq10-nvfp4 pack: P3 6/7 identical to baseline).
+
+## Encoding equivalence (verified)
+
+| | strata SF4 body | native NVFP4 (checkpoint) | GGUF block_nvfp4 |
+|---|---|---|---|
+| codes | E2M1 nibbles, low=even col | same (low-nibble-first, checked vs MLX) | split-half nibbles -> repacked |
+| scale | 1 B E4M3 / 16 w | F8_E4M3 / 16 w | UE4M3 (sign cleared) |
+| outer | hdr amax/denom F32 | weight_amax[F32] / denom[F32] | block-local only |
+| dequant | code * e4m3(s) * amax/denom | e2m1 * e4m3(s) * amax/denom | same math |
+
+Kernels are therefore not new research: SF4 decode IS the nvfp4 decode pattern.
+
+## PR scope (proposed)
+
+1. SF4 dense + MoE matvec kernels in `ink_metal_codecs.metal` (already production-used).
+2. GGUF `block_nvfp4` -> SF4 lossless repack in the gguf loader (already used for
+   `is_nvfp4_to_sf4` auto-detect of Qwen nvfp4 packs).
+3. `inkling_sf4_repack.py` tool + doc page on serving NVFP4 checkpoints on Metal.
+4. Optional follow-up (NOT this PR): fused MoE megakernel (`INK_MOE_FUSE`),
+   which is the perf feature whose validation gates this PR.
+
+## Validation gate before opening
+
+- [ ] `INK_MOE_FUSE=1` A/B: bit-exact vs separate gu/dn on small prompts, then
+      tok/s at M>=2 (blocked: GPU wedged, awaiting reboot; watcher /tmp/gpu_watch.sh)
+- [ ] `#879` regression: fused topk finite flags (fix 6bfbd499a) included.
+- [ ] Smoke: sq10.strata + sq10-nvfp4.strata launch, P3 spot check.
+
+## Data points to cite in the PR
+
+- sq10-nvfp4.strata 12.1GB: P3 6/7 (same as q8 baseline), draft acceptance
+  0.94 vs 0.89 (training-native experts restore draft-target consistency).
+- sf4 mv1: 32 rows/TG, 1 block/lane/iter; mv: 16 rows/TG register GEMV.
+- MoE fused path: w13 144 iters (9*16, zero idle lanes), dn 36 iters.

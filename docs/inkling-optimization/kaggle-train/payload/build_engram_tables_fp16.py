@@ -137,11 +137,6 @@ def main():
             row_start += nrows
             continue
         # memmap the npy file: write header manually then memmap data
-        header = np.lib.format.header_data_from_array_1_0(
-            np.empty((nrows, DIM), dtype=np.float16))
-        arr = np.memmap(fpath, dtype=np.float16, mode='w+', shape=(nrows, DIM),
-                        offset=len(np.lib.format.dumps(np.empty(0))) - len(np.lib.format.dumps(np.empty(0))))
-        # simpler: use np.lib.format.open_memmap
         arr = np.lib.format.open_memmap(fpath, mode='w+', dtype=np.float16, shape=(nrows, DIM))
         start_byte = file_row0 + row_start * BYTES_PER_ROW_BF16
         end_byte = start_byte + nrows * BYTES_PER_ROW_BF16
