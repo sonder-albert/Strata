@@ -2109,3 +2109,43 @@ Implementation notes:
 - Verified live: 8 concurrent temp-0.9 requests (n_lg=5+ fused cand path) all
   complete; zero "nonfinite" after restart. First-token nonfinite requests in
   server.py now genuinely mean bad math, not a flag-read bug.
+
+## MoE megakernel (gu+dn one dispatch): v1 spin WEDGED THE GPU (2026-11-29)
+
+v1 design: 96 worker TGs claim tickets (144*nu gu then 72*nu dn); a dn tile
+spins on done[y] until the expert's 144 gu tiles post. Theoretically
+deadlock-free (claim order guarantees the needed gu tickets are already held
+by running workers). In practice on AGX/G13 the very first run left a
+command buffer that never completed; every later submission (even a trivial
+4KB fill from a fresh Metal device) queued behind it with status=scheduled
+forever, and the owning process sat in ?E for 40+ min blocked in channel
+teardown. No AGX restart fired (AGXRestartReport=0). Killing processes does
+NOT free the GPU. Only recovery: wait for driver recovery or reboot.
+CONCLUSION: any cross-threadgroup spin in a compute kernel is a production
+hazard on this stack - a bug or scheduler corner wedges the entire GPU, and
+every queued command buffer (including other processes') stalls behind it.
+
+Unproven-root-cause candidates for why v1 hung (inputs should have been
+sane: plan->fused ordering via d.barrier=true memoryBarrierWithScope in the
+same encoder; plan_m1 did zero done[]; binary was fresh):
+- memoryBarrierWithScope may order memory but not execution on some paths;
+  if fused ever ran ahead of plan, garbage meta -> huge n=ucnt[] inner loops
+  (OOB uexp reads yield arbitrary ucnt -> minutes-long tile) == wedge.
+- pure-mechanism probes (fuse_probe{,2,3,4}) also "hung", BUT all were
+  submitted AFTER the wedged buffer - they prove queue blockage, not a
+  mechanism bug. A serial-encoder probe with sane inputs was never fairly
+  tested on a healthy GPU.
+
+v2 (park/handoff, replaces spin): a dn worker that finds done[y]<144 stores
+park[y*72+tx]=VALID (slot == tx, unique) and moves on; the TG posting the
+144th gu tile of expert y is its CLOSER and drains all parked slots.
+Exactly-once via CAS VALID->VALID|CLAIMED. Lost-wakeup closed by the worker
+re-checking done[y] after storing its flag and self-claiming through the
+same CAS. ZERO cross-TG waits anywhere: worst case is wrong output, never a
+wedge. nu additionally clamped <=128 so tickets/indexing stay bounded on
+garbage meta. done[] layout: [0..127] counts, [128] ticket, [129..131]
+parked/drained/self stats, [288+] park[128*72]; b_moe_done = 9504*4 B.
+Both plans clear the whole region strided-by-tid with atomic stores.
+Env gate unchanged: INK_MOE_FUSE=1, sk23-only layers (fused_ok). NOT yet
+GPU-validated (hardware wedged at design time) - A/B bit-exact + tok/s
+before any default-enable.

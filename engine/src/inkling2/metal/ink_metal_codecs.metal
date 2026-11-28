@@ -2417,6 +2417,7 @@ kernel void ink_moe_plan(
     device int* pair_list      [[buffer(5)]],
     device uint* meta          [[buffer(6)]],
     device uint2* tiles        [[buffer(7)]],
+    device atomic_uint* done   [[buffer(8)]],   // fused-worker counters + park slots (zeroed here)
     uint e    [[thread_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]],
     uint sg   [[simdgroup_index_in_threadgroup]]) {
@@ -2453,6 +2454,8 @@ kernel void ink_moe_plan(
         meta[8] = 36u;  meta[9] = n_tiles; meta[10] = 1u; // mm tiles
         meta[11] = 36u; meta[12] = n_uniq; meta[13] = 1u; // 32-pair/TG (sf4 dn)
     }
+    for (uint i = e; i < 9504u; i += 128u)   // 132 counters + park[128*72] slots (#megakernel v2)
+        atomic_store_explicit(&done[i], 0u, memory_order_relaxed);
 }
 
 static inline float moe_sum16(float v) {
@@ -2902,25 +2905,25 @@ kernel void ink_moe_gu_sk23_mm_xstg(
 }
 
 // mm-specialized kernel variant of ink_moe_gu_sk23 (chunk loop unrolled, registers pinned)
-kernel void ink_moe_gu_sk23_mm(
-    device const uchar* sec4        [[buffer(0)]],
-    device const InkExpertDev* ex   [[buffer(1)]],
-    device const float* x_in        [[buffer(2)]],
-    device const int* uexp          [[buffer(3)]],
-    device const int* uoff          [[buffer(4)]],
-    device const int* ucnt          [[buffer(5)]],
-    device const int* pair_list     [[buffer(6)]],
-    device const uint* meta         [[buffer(7)]],
-    device float* h_act             [[buffer(8)]],
-    device const uchar* sec4_1      [[buffer(9)]],
-    device const uchar* sec4_2      [[buffer(10)]],
-    device const uchar* sec4_3      [[buffer(11)]],
-    uint2 tgp [[threadgroup_position_in_grid]],
-    uint tid  [[thread_index_in_threadgroup]]) {
-    const int y = int(tgp.y);
+// tile body shared by the standalone kernel and the fused gu+dn worker: y = expert slot (uexp index),
+// tx = tile column (tgp.x equivalent), tid = thread index inside the 256-thread group.
+static inline void ink_moe_gu_sk23_tile(
+    device const uchar* sec4,
+    device const InkExpertDev* ex,
+    device const float* x_in,
+    device const int* uexp,
+    device const int* uoff,
+    device const int* ucnt,
+    device const int* pair_list,
+    device const uint* meta,
+    device float* h_act,
+    device const uchar* sec4_1,
+    device const uchar* sec4_2,
+    device const uchar* sec4_3,
+    const int y, const int tx, const uint tid) {
     if (y >= int(meta[0])) return;
     const uint sg = tid >> 5, lane = tid & 31;
-    const int r = int(tgp.x) * 8 + int(sg);
+    const int r = tx * 8 + int(sg);
     if (r >= 1152) return;
     const int e = uexp[y], off = uoff[y], n = ucnt[y];
     const InkExpertDev ed = ex[e];
@@ -2993,6 +2996,26 @@ kernel void ink_moe_gu_sk23_mm(
         }
     }
 }
+
+kernel void ink_moe_gu_sk23_mm(
+    device const uchar* sec4        [[buffer(0)]],
+    device const InkExpertDev* ex   [[buffer(1)]],
+    device const float* x_in        [[buffer(2)]],
+    device const int* uexp          [[buffer(3)]],
+    device const int* uoff          [[buffer(4)]],
+    device const int* ucnt          [[buffer(5)]],
+    device const int* pair_list     [[buffer(6)]],
+    device const uint* meta         [[buffer(7)]],
+    device float* h_act             [[buffer(8)]],
+    device const uchar* sec4_1      [[buffer(9)]],
+    device const uchar* sec4_2      [[buffer(10)]],
+    device const uchar* sec4_3      [[buffer(11)]],
+    uint2 tgp [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    ink_moe_gu_sk23_tile(sec4, ex, x_in, uexp, uoff, ucnt, pair_list, meta, h_act,
+                       sec4_1, sec4_2, sec4_3, int(tgp.y), int(tgp.x), tid);
+}
+
 // Generic mixed-codec MoE gate/up + SITU (Apple M1/M2 G13/G14 GlobalISel-safe: pure uint indexing, single mm<=4 loop!)
 kernel void ink_moe_gu_situ(
     device const uchar* sec4        [[buffer(0)]],
@@ -3210,26 +3233,26 @@ static inline void sk_w2_2pair_coalesced_mm(
 }
 
 // mm-specialized variant of ink_moe_dn_sk23
-kernel void ink_moe_dn_sk23_mm(
-    device const uchar* sec4        [[buffer(0)]],
-    device const InkExpertDev* ex   [[buffer(1)]],
-    device const float* topk_w      [[buffer(2)]],
-    device const int* uexp          [[buffer(3)]],
-    device const int* uoff          [[buffer(4)]],
-    device const int* ucnt          [[buffer(5)]],
-    device const int* pair_list     [[buffer(6)]],
-    device const uint* meta         [[buffer(7)]],
-    device const float* h_act       [[buffer(8)]],
-    device float* y_pairs           [[buffer(9)]],
-    device const uchar* sec4_1      [[buffer(10)]],
-    device const uchar* sec4_2      [[buffer(11)]],
-    device const uchar* sec4_3      [[buffer(12)]],
-    uint2 tgp [[threadgroup_position_in_grid]],
-    uint tid  [[thread_index_in_threadgroup]]) {
-    const int yy = int(tgp.y);
+// tile body shared by the standalone kernel and the fused gu+dn worker: yy = expert slot,
+// tx = tile column (tgp.x equivalent), tid = thread index inside the 256-thread group.
+static inline void ink_moe_dn_sk23_tile(
+    device const uchar* sec4,
+    device const InkExpertDev* ex,
+    device const float* topk_w,
+    device const int* uexp,
+    device const int* uoff,
+    device const int* ucnt,
+    device const int* pair_list,
+    device const uint* meta,
+    device const float* h_act,
+    device float* y_pairs,
+    device const uchar* sec4_1,
+    device const uchar* sec4_2,
+    device const uchar* sec4_3,
+    const int yy, const int tx, const uint tid) {
     if (yy >= int(meta[0])) return;
     const uint sg = tid >> 5, lane = tid & 31;
-    const int rp0 = int(tgp.x) * 16 + int(sg) * 2;
+    const int rp0 = tx * 16 + int(sg) * 2;
     if (rp0 >= 1152) return;
 
     const int e = uexp[yy], off = uoff[yy], n = ucnt[yy];
@@ -3277,7 +3300,7 @@ kernel void ink_moe_dn_sk23_mm(
     // non-sk23 fallthrough: replicate original sf4 path unchanged
     {
         const uint hid = tid >> 4, lane16 = tid & 15u;
-        const int rp = int(tgp.x) * 16 + int(hid);
+        const int rp = tx * 16 + int(hid);
         for (int t0 = 0; t0 < n; t0 += 4) {
             const int mm = min(4, n - t0);
             uint pid[4];
@@ -3293,6 +3316,150 @@ kernel void ink_moe_dn_sk23_mm(
                 }
             }
         }
+    }
+}
+
+kernel void ink_moe_dn_sk23_mm(
+    device const uchar* sec4        [[buffer(0)]],
+    device const InkExpertDev* ex   [[buffer(1)]],
+    device const float* topk_w      [[buffer(2)]],
+    device const int* uexp          [[buffer(3)]],
+    device const int* uoff          [[buffer(4)]],
+    device const int* ucnt          [[buffer(5)]],
+    device const int* pair_list     [[buffer(6)]],
+    device const uint* meta         [[buffer(7)]],
+    device const float* h_act       [[buffer(8)]],
+    device float* y_pairs           [[buffer(9)]],
+    device const uchar* sec4_1      [[buffer(10)]],
+    device const uchar* sec4_2      [[buffer(11)]],
+    device const uchar* sec4_3      [[buffer(12)]],
+    uint2 tgp [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    ink_moe_dn_sk23_tile(sec4, ex, topk_w, uexp, uoff, ucnt, pair_list, meta, h_act, y_pairs,
+                         sec4_1, sec4_2, sec4_3, int(tgp.y), int(tgp.x), tid);
+}
+
+// MoE megakernel v2 (park/handoff): gu + dn of one layer-visit in ONE dispatch.
+// n_uniq*144 gu tickets are claimed first, then n_uniq*72 dn tickets, all via an atomic
+// ticket so no residency assumption is needed.  A dn tile needs expert y's full h_act row;
+// if done[y] < 144 when claimed, the worker PARKS it: the slot index IS the tile column
+// (park[y*72 + tx] <- VALID), and the worker moves on to the next ticket.  The TG that
+// posts the 144th gu tile of expert y becomes its CLOSER and drains every parked tile.
+// Exactly-once is a CAS VALID->CLAIMED per slot.  The parking worker rechecks done[y]
+// after storing its flag and self-claims through the same CAS, which closes the only
+// lost-wakeup race (closer scanned the slot before the flag landed).  NO cross-threadgroup
+// waits exist anywhere in this kernel: even a corrupt meta can produce wrong output but
+// cannot wedge the GPU.  (v1 spun on done[y]; on AGX that path wedged the whole channel.)
+//
+// done[] layout (zeroed by ink_moe_plan / ink_router_topk8_plan_m1):
+//   [0..127]   per-expert finished gu-tile counts
+//   [128]      ticket counter
+//   [129..131] stats: parked, drained, self-claimed
+//   [288+]     park[y*72 + tx]: 0 = empty, VALID = parked, CLAIMED|VALID = being run
+constant constexpr uint MOE_PARK_BASE = 288u;
+constant constexpr uint MOE_PARK_VALID = 0x80000000u;
+constant constexpr uint MOE_PARK_CLAIM = 0x40000000u;
+
+kernel void ink_moe_fused_sk23(
+    device const uchar* sec4        [[buffer(0)]],
+    device const InkExpertDev* ex   [[buffer(1)]],
+    device const float* x_in        [[buffer(2)]],
+    device const float* topk_w      [[buffer(3)]],
+    device const int* uexp          [[buffer(4)]],
+    device const int* uoff          [[buffer(5)]],
+    device const int* ucnt          [[buffer(6)]],
+    device const int* pair_list     [[buffer(7)]],
+    device const uint* meta         [[buffer(8)]],
+    device float* h_act             [[buffer(9)]],
+    device float* y_pairs           [[buffer(10)]],
+    device atomic_uint* done        [[buffer(11)]],
+    device const uchar* sec4_1      [[buffer(12)]],
+    device const uchar* sec4_2      [[buffer(13)]],
+    device const uchar* sec4_3      [[buffer(14)]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    threadgroup uint s_tk, s_dn, s_cl;
+    const uint nu = min(meta[0], 128u);   // clamp: ticket bound <= 27648, y < 128 always
+    for (;;) {
+        if (tid == 0) s_tk = atomic_fetch_add_explicit(&done[128], 1u, memory_order_relaxed);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        const uint tk = s_tk;
+        if (tk >= 216u * nu) return;
+        if (tk < 144u * nu) {
+            // gu tile: (expert slot y = tk/144, row-tile tx = tk%144)
+            const int y = int(tk / 144u);
+            const int tx = int(tk) - y * 144;
+            // garbage-uexp guard: skip the compute but STILL post done[y], so counting
+            // (and the closer) stay consistent; wrong output never becomes a wedge.
+            if (uexp[y] >= 0 && uexp[y] < 128)
+                ink_moe_gu_sk23_tile(sec4, ex, x_in, uexp, uoff, ucnt, pair_list, meta, h_act,
+                                     sec4_1, sec4_2, sec4_3, y, tx, tid);
+            // publish this tile's h_act writes device-wide, then count it; the TG posting
+            // the 144th tile becomes the expert's closer and drains its parked dn tiles.
+            threadgroup_barrier(mem_flags::mem_device);
+            if (tid == 0) s_cl = (atomic_fetch_add_explicit(&done[y], 1u, memory_order_relaxed) == 143u) ? 1u : 0u;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (s_cl == 0u) continue;
+            for (;;) {   // closer: claim parked dn tiles of expert y until none remain
+                if (tid == 0) {
+                    uint found = ~0u;
+                    for (uint s = 0; s < 72u; ++s) {
+                        device atomic_uint* slot = &done[MOE_PARK_BASE + uint(y) * 72u + s];
+                        uint v = atomic_load_explicit(slot, memory_order_relaxed);
+                        if (v == MOE_PARK_VALID) {
+                            uint exp = MOE_PARK_VALID;
+                            if (atomic_compare_exchange_weak_explicit(slot, &exp,
+                                    MOE_PARK_VALID | MOE_PARK_CLAIM,
+                                    memory_order_relaxed, memory_order_relaxed)) {
+                                found = s;
+                                break;
+                            }
+                        }
+                    }
+                    if (found != ~0u) atomic_fetch_add_explicit(&done[130], 1u, memory_order_relaxed);
+                    s_dn = found;
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+                const uint s = s_dn;
+                if (s == ~0u) break;
+                threadgroup_barrier(mem_flags::mem_device);   // parked writer released h_act view via its own fence
+                if (uexp[y] >= 0 && uexp[y] < 128)
+                    ink_moe_dn_sk23_tile(sec4, ex, topk_w, uexp, uoff, ucnt, pair_list, meta, h_act,
+                                         y_pairs, sec4_1, sec4_2, sec4_3, y, int(s), tid);
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+            }
+        } else {
+            // dn tile: (expert slot y = (tk-144*nu)/72, pair-tile tx = (tk-144*nu)%72)
+            const uint dt = tk - 144u * nu;
+            const int y = int(dt / 72u);
+            const int tx = int(dt) - y * 72;
+            const bool e_ok = (uexp[y] >= 0 && uexp[y] < 128);   // uniform load; skip bad experts outright
+            if (tid == 0) {
+                uint run = e_ok ? 1u : 0u;
+                if (atomic_load_explicit(&done[y], memory_order_relaxed) < 144u) {
+                    // expert not finished: park this tile for the closer (slot == tx)
+                    device atomic_uint* slot = &done[MOE_PARK_BASE + uint(y) * 72u + uint(tx)];
+                    atomic_store_explicit(slot, MOE_PARK_VALID, memory_order_relaxed);
+                    atomic_fetch_add_explicit(&done[129], 1u, memory_order_relaxed);
+                    if (atomic_load_explicit(&done[y], memory_order_relaxed) >= 144u) {
+                        // closer already ran (or is running): self-claim through the same CAS
+                        uint exp = MOE_PARK_VALID;
+                        run = atomic_compare_exchange_weak_explicit(slot, &exp,
+                                MOE_PARK_VALID | MOE_PARK_CLAIM,
+                                memory_order_relaxed, memory_order_relaxed) ? 1u : 0u;
+                        if (run) atomic_fetch_add_explicit(&done[131], 1u, memory_order_relaxed);
+                    } else {
+                        run = 0u;   // closer will drain it
+                    }
+                }
+                s_dn = run;
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (s_dn == 0u) continue;
+            threadgroup_barrier(mem_flags::mem_device);
+            ink_moe_dn_sk23_tile(sec4, ex, topk_w, uexp, uoff, ucnt, pair_list, meta, h_act,
+                                 y_pairs, sec4_1, sec4_2, sec4_3, y, tx, tid);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 }
 

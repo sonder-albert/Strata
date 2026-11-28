@@ -142,6 +142,7 @@ struct InkMetalRunner {
     mtl::Pipeline p_moe_gu_sf4, p_moe_dn_sf4, p_moe_gu_mx8, p_moe_dn_mx8;
     mtl::Pipeline p_moe_gu_sk2, p_moe_dn_sk2, p_moe_gu_sk3, p_moe_dn_sk3, p_moe_gu_sk4, p_moe_dn_sk4, p_moe_gu_sk5, p_moe_dn_sk5;
     mtl::Pipeline p_moe_gu_mm_sf4, p_moe_dn_mm_sf4, p_moe_gu_mm_mx8, p_moe_dn_mm_mx8, p_moe_gu_mm_gen, p_moe_dn_mm_gen;
+    mtl::Pipeline p_moe_fused;
     int layer_homog_gu[24]{};
     int layer_homog_dn[24]{};
     uint32_t layer_gu_mask[24]{};
@@ -227,6 +228,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
     mtl::Buffer b_topk_trace;            // [48, MB, top_k] per-visit expert ids when INK_TRACE_EXPERTS is set
     mtl::Buffer b_moe_uexp, b_moe_uoff, b_moe_ucnt, b_moe_pairs, b_moe_meta, b_moe_tiles;
     mtl::Buffer b_moe_h, b_moe_yp, b_moe_raw, b_moe_out;
+    mtl::Buffer b_moe_done;             // fused gu+dn worker counters (128 per-expert + ticket)
     mtl::Buffer b_h_out, b_h_norm, b_h_gather, b_logits, b_argmax, b_argmax_p, b_ee_norm;
     mtl::Buffer b_taps4;                   // [4, max_batch, 2304] for DSpark taps [5, 23, 41, 48]
 
@@ -329,6 +331,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         p_moe_gu_mm_gen = cx->pipeline(lib_codecs, "ink_moe_gu_mm_gen");
         p_moe_dn_mm_gen = cx->pipeline(lib_codecs, "ink_moe_dn_mm_gen");
         p_moe_red8      = cx->pipeline(lib_codecs, "ink_moe_reduce8");
+        p_moe_fused     = cx->pipeline(lib_codecs, "ink_moe_fused_sk23");
 
         // Detect homogeneous layers & per-layer codec bitmasks for zero-spill concurrent dispatch!
         const auto* ed_host = mod->expert_dev_buf.as<InkExpertDev>();
@@ -601,6 +604,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         b_moe_tiles = cx->alloc((MB * c.top_k / 32 + 256) * 8);
         b_moe_h     = cx->alloc(MB * c.top_k * c.inter * 4);
         b_moe_yp    = cx->alloc(MB * c.top_k * D * 4);
+        b_moe_done  = cx->alloc(9504 * 4);  // fused gu+dn v2: 132 counters + park[128*72] slots
         b_moe_raw   = cx->alloc(MB * D * 4);
         b_moe_out   = cx->alloc(MB * D * 4);
 
@@ -2028,7 +2032,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     d.args = {mtl::Arg::B(b_r_logits), mod->tw(p + ".mlp.gate.bias"),
                               mtl::Arg::B(b_topk_idx), mtl::Arg::B(b_topk_w),
                               mtl::Arg::B(b_moe_uexp), mtl::Arg::B(b_moe_uoff), mtl::Arg::B(b_moe_ucnt),
-                              mtl::Arg::B(b_moe_pairs), mtl::Arg::B(b_moe_meta), mtl::Arg::V(c.route_scale)};
+                              mtl::Arg::B(b_moe_pairs), mtl::Arg::B(b_moe_meta), mtl::Arg::V(c.route_scale),
+                              mtl::Arg::B(b_moe_done)};
                     ds.push_back(std::move(d));
                     if (trace_experts) {
                         mtl::Dispatch tc;
@@ -2051,7 +2056,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         d.p = &p_moe_plan; d.grid[0] = 1; d.tg[0] = 128;
                         d.args = {mtl::Arg::B(b_topk_idx), mtl::Arg::V(P),
                                   mtl::Arg::B(b_moe_uexp), mtl::Arg::B(b_moe_uoff), mtl::Arg::B(b_moe_ucnt),
-                                  mtl::Arg::B(b_moe_pairs), mtl::Arg::B(b_moe_meta), mtl::Arg::B(b_moe_tiles)};
+                                  mtl::Arg::B(b_moe_pairs), mtl::Arg::B(b_moe_meta), mtl::Arg::B(b_moe_tiles),
+                                  mtl::Arg::B(b_moe_done)};
                         ds.push_back(std::move(d));
                     }
                 }
@@ -2089,7 +2095,26 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     // Homogeneous layers use lean specialized kernels; SQ-10 mixed {S2,S3,SF4} uses ultra-lean sk23 (branchless 16-lane w2 + 3.25KB LUTs)!
                     constexpr uint32_t kSk23Mask = (1u << 2) | (1u << 3) | (1u << 15);
                     static const bool skip_moe = std::getenv("INK_SKIP_MOE") != nullptr;
-                    if (!skip_moe) {
+                    // MoE megakernel (INK_MOE_FUSE=1): gu + dn of this layer-visit in ONE dispatch.
+                    // dn tiles claim AFTER all gu tickets, spin only on done[e] of their own expert -
+                    // dn(e) needs only expert e's h_act, so dn(A) overlaps gu(B) instead of waiting
+                    // on the dispatch barrier. Ticket order makes the needed gu work provably running.
+                    static const bool fuse_moe = std::getenv("INK_MOE_FUSE") != nullptr
+                        && std::string(std::getenv("INK_MOE_FUSE")) != "0";
+                    const bool fused_ok = (layer_gu_mask[ip] & ~kSk23Mask) == 0
+                                       && (layer_dn_mask[ip] & ~kSk23Mask) == 0;
+                    if (!skip_moe && fuse_moe && fused_ok) {
+                        mtl::Dispatch d;
+                        d.p = &p_moe_fused; d.grid[0] = 96; d.tg[0] = 256;
+                        d.args = {mod->sec4_arg(0), mtl::Arg::B(mod->expert_dev_buf, ex_off), mtl::Arg::B(b_mlp_in),
+                                  mtl::Arg::B(b_topk_w),
+                                  mtl::Arg::B(b_moe_uexp), mtl::Arg::B(b_moe_uoff), mtl::Arg::B(b_moe_ucnt),
+                                  mtl::Arg::B(b_moe_pairs), mtl::Arg::B(b_moe_meta), mtl::Arg::B(b_moe_h), mtl::Arg::B(b_moe_yp),
+                                  mtl::Arg::B(b_moe_done),
+                                  mod->sec4_arg(1), mod->sec4_arg(2), mod->sec4_arg(3)};
+                        ds.push_back(std::move(d));
+                    }
+                    if (!skip_moe && !(fuse_moe && fused_ok)) {
                         mtl::Dispatch d;
                         static const bool use_lr_gu = std::getenv("INK_MOE_LR") != nullptr;
                         static const bool use_mm_gu = [] { const char* e = std::getenv("INK_MOE_MM"); return !(e && std::string(e) == "0"); }();
@@ -2121,7 +2146,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                                   mod->sec4_arg(1), mod->sec4_arg(2), mod->sec4_arg(3)};
                         ds.push_back(std::move(d));
                     }
-                    if (!skip_moe) {
+                    if (!skip_moe && !(fuse_moe && fused_ok)) {
                         mtl::Dispatch d;
                         if (layer_homog_dn[ip] == 15)      { d.p = &p_moe_dn_sf4;  d.ind_off = 11 * sizeof(uint32_t); }
                         else if (layer_homog_dn[ip] == 16) { d.p = &p_moe_dn_mx8;  d.ind_off = 5 * sizeof(uint32_t); }
@@ -2697,6 +2722,14 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             last_gpu_ms = gpu * 1e3;
         } else {
             last_gpu_ms = cx->run_graph(ds) * 1e3;
+        }
+        if (std::getenv("INK_FUSE_DEBUG")) {
+            const uint32_t* dd = b_moe_done.as<uint32_t>();
+            const uint32_t* mm = b_moe_meta.as<uint32_t>();
+            std::fprintf(stderr, "[FUSEDBG] meta0=%u ticket=%u parked=%u drained=%u self=%u done:",
+                         mm[0], dd[128], dd[129], dd[130], dd[131]);
+            for (int e = 0; e < 8; ++e) std::fprintf(stderr, " %u", dd[e]);
+            std::fprintf(stderr, "\n");
         }
         if (const char* pl = std::getenv("INK_PASSLOG")) {
             static FILE* fp = nullptr;

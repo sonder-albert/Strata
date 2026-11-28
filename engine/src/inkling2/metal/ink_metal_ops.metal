@@ -1069,6 +1069,7 @@ kernel void ink_router_topk8_plan_m1(
     device int* pair_list        [[buffer(7)]],
     device uint* meta            [[buffer(8)]],
     constant float& route_scale  [[buffer(9)]],
+    device atomic_uint* done     [[buffer(10)]],  // fused gu+dn worker counters + park slots (zeroed here)
     uint tid [[thread_index_in_threadgroup]]) {
     threadgroup float sh_prob[128];
     threadgroup float sh_score[128];
@@ -1100,6 +1101,8 @@ kernel void ink_router_topk8_plan_m1(
         meta[8] = 36u;  meta[9] = 8u; meta[10] = 1u;  // mm tiles / 32-pair/TG
         meta[11] = 36u; meta[12] = 8u; meta[13] = 1u; // 32-pair/TG (sf4 dn)
     }
+    for (uint i = tid; i < 9504u; i += 128u)   // 132 counters + park[128*72] slots (#megakernel v2)
+        atomic_store_explicit(&done[i], 0u, memory_order_relaxed);
 }
 
 // ============================================================================
