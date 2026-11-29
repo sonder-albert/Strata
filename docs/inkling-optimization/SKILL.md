@@ -1,11 +1,11 @@
 ---
 name: inkling-strata-optimization
-description: Optimize Dageno's Inkling-2-Mini SQ-10 local inference service on Apple Silicon. Use when tuning its Strata Metal endpoint, context, slots, structured extraction, cache behavior, or diagnosing its latency, memory, and correctness. Not for other models without a fresh benchmark.
+description: Optimize Inkling-2-Mini SQ-10 local inference on Apple Silicon (independent open-source project). Use when tuning the Strata Metal endpoint, context, slots, structured extraction, cache behavior, or diagnosing latency, memory, and correctness. Not for other models without a fresh benchmark.
 ---
 
 # Inkling Strata Optimization
 
-Dageno's serving service is Inkling-2-Mini SQ-10 through Strata Metal 0.1.67. Preserve these measured facts when tuning it, but remeasure after each engine or weight update.
+The serving target is Inkling-2-Mini SQ-10 through the Strata Metal engine. Preserve these measured facts when tuning it, but remeasure after each engine or weight update. (Project history: originally scoped inside a company context; since 2026-11-29 it is an independent open-source community effort with no company API dependency.)
 
 ## Measured service profile
 
