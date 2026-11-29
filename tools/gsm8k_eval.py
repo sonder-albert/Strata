@@ -135,7 +135,10 @@ def main():
         text = tok.decode(toks)
         pred = extract(text)
         total += 1
-        ok = (pred is not None and g is not None and abs((float(pred) if pred else 1e18) - float(g)) < 1e-4) if pred else False
+        try:
+            ok = bool(pred) and g is not None and abs(float(pred) - float(g)) < 1e-4
+        except (TypeError, ValueError):
+            ok = False
         if ok: correct += 1
         detail.append({'rid': rid, 'gold': g, 'pred': pred, 'ok': ok, 'ntok': len(toks)})
     acc = correct / max(1, total)
