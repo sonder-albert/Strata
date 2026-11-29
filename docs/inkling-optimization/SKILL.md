@@ -3905,3 +3905,12 @@ notebook 项目 10936391 当前跑在 normalSchedule（cost=0）：**112 核 / 4
 对照实验（不过 norm 直接投影）：tap0/1 掉到 0.0%、tap2 掉到 4.3%——norm 后数字已是乐观上界。管线本身有效（generated 位置 tap3 argmax 92.3% 复现引擎贪心）。
 
 **路线影响**：dflash2_train.py 训练路线不仅没有竞品，优先级反而提高——深度上没有免费冗余，self-spec 收益必须全部来自训练出的专用 draft 头；pass-skip/LoopCD 家族同理必须走 loop-gate 适配训练（与 wave20 prefill-1pass 正向锚点+Kaggle ctrlgate/loopgate 在训 kernel 闭环一致）。copy/n-gram merged-verify（CB server cut1 方向）与本判决正交，不受影响——它仍是零训练下的最大单项收益候选。
+
+### Wave 22 补充 2：权重静态勘察——跨 pass 注意力的原生结构确认（2026-11-30 00:50）
+
+hf-bf16 1116 tensors 键名/形状审计（纯 header 读取，不加载权重）：
+
+1. **跨 pass 查询投影原生存在**：`model.llm.middle_cycle_cross_pass_kv_queries` + `middle_cycle_cross_pass_queries` 两个顶层 tensor——跨 pass attention 不是隐式涌现，是显式设计。这直接解释了 decode 减 pass 全崩（wave20）：跨 pass 通道按全 pass 存在的拓扑训练，砍掉 pass 等于拆断显式通路；也解释了 prefill 跳 pass 不崩——prefill 的跨 pass 读取对象是 prompt 表示，decode 注意力被 sink/recency 稀释兜底。
+2. **每 core 层 4 组 bottleneck controller**（attn/k/v/mlp × down_weight[64,4608]+forget_weight[2304,64]+gain_weight[2304,64]）：per-dim gain/forget 门控，rank-64 瓶颈——这就是 GLM-5.4 damp-gate 的细粒度对应物，ctrlgate kernel 加性偏置的作用面确认。4608 输入维 = 双倍 hidden，说明 controller 读**跨 pass 拼接表示**——pass 间信息流不仅有 attention 还有门控前馈。
+3. **pass 间区分无显式 embedding**：无 pass_embedding/loop_embedding tensor——模型靠静态输入特征+跨 pass 表示区分 pass。含义：prefill/loop 位置编码类改造不需要照顾显式 pass id，但变 pass 数的泛化（3→4/5）可能外推失败——wave20 的 passes4-smoke 显示连贯但复读加剧，与此一致。
+4. **动态 shortconv**：core 层 k/v sconv 是 weight_proj[32,2304] 输入相关投影（非静态卷积核），而 head 层（0-5）是静态 weight[1024,1,4]——core 的 conv 状态对输入更敏感，SNAP conv 快照恢复（CB server cut 方向）的精度风险高于静态核预期。
