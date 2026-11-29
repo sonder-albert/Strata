@@ -798,6 +798,57 @@ public:
         return 1 + acc;
     }
 
+    // Copy-proposal verify: host supplied a linear chain of n_prop tokens (a
+    // suffix-match continuation). Verified inside ONE forward_batch pass with
+    // the same row arithmetic as dspark_spec_step_greedy's linear path (bit
+    // equality preserved by sharing it). Returns 1+accepted, 0 to fall back.
+    int copy_spec_step_greedy(
+        int slot,
+        int32_t anchor_tok,
+        int anchor_pos,
+        const int32_t* proposals, int n_prop,
+        int max_emit,
+        int32_t* out_emitted,
+        int* out_drafted,
+        std::string& err) override {
+        if (n_prop < 1 || max_emit < 2 || anchor_pos <= 0 ||
+            anchor_pos + n_prop + 1 >= runner_.max_ctx ||
+            slot < 0 || slot >= runner_.max_slots) {
+            return 0;
+        }
+        const int tm = std::min(1 + n_prop, max_emit);
+        if (tm < 2) return 0;
+        ink_metal::InkBatchStep st;
+        st.M = tm;
+        st.slot_ids.assign((size_t)tm, slot);
+        st.pos.resize((size_t)tm);
+        st.tok_ids.resize((size_t)tm);
+        st.tok_ids[0] = anchor_tok;
+        for (int i = 1; i < tm; ++i) st.tok_ids[i] = proposals[i - 1];
+        for (int i = 0; i < tm; ++i) st.pos[i] = anchor_pos + i;
+        st.capture_taps = true;
+        st.compute_logits = true;
+        st.record_verify_ring = true;
+        int32_t ver_ids[32]{};
+        if (!runner_.forward_batch(st, nullptr, ver_ids, err)) return -1;
+
+        int acc = 0;
+        const int rem = tm - 1;
+        while (acc < rem && ver_ids[acc] == st.tok_ids[acc + 1]) {
+            out_emitted[acc] = ver_ids[acc];
+            ++acc;
+        }
+        out_emitted[acc] = ver_ids[acc];
+        if (acc < rem) runner_.restore_verify_step(slot, acc);
+
+        last_ver_slot_ = slot;
+        last_ver_pos0_ = anchor_pos;
+        last_ver_m_ = tm;
+        last_tree_slot_ = -1;
+        if (out_drafted) *out_drafted = rem;
+        return 1 + acc;
+    }
+
     bool encode_image(const ImageRec& img, std::vector<float>& out_embeds, std::string& err) override {
         if (img.file.empty()) return false;
         if (!runner_.ensure_vision(err)) return false;

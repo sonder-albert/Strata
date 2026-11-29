@@ -175,6 +175,24 @@ public:
         return 0;
     }
 
+    // Optional fused greedy speculative step for COPY proposals (a linear
+    // chain of n_prop host-supplied tokens verified inside the same K-row
+    // pass as DSpark rows). Default: unsupported -> caller falls back.
+    virtual int copy_spec_step_greedy(
+        int slot,
+        int32_t anchor_tok,
+        int anchor_pos,
+        const int32_t* proposals, int n_prop,
+        int max_emit,
+        int32_t* out_emitted,
+        int* out_drafted,
+        std::string& err) {
+        (void)slot; (void)anchor_tok; (void)anchor_pos;
+        (void)proposals; (void)n_prop; (void)max_emit;
+        (void)out_emitted; (void)out_drafted; (void)err;
+        return 0;
+    }
+
     // Optional GPU Vision ViT encoder: returns true if encoded on device, false to fall back to CPU ViT.
     virtual bool encode_image(const ImageRec& img, std::vector<float>& out_embeds, std::string& err) {
         (void)img; (void)out_embeds; (void)err;

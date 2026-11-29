@@ -274,6 +274,40 @@ inline bool detect_repetition_loop(const std::vector<int32_t>& gen_ids) noexcept
     return false;
 }
 
+// Copy proposals (merged suffix-match drafts, megakernel-zoo pattern): if the
+// last `match` committed tokens also occurred earlier in this request's own
+// history, the continuation that followed is offered as a linear draft chain
+// inside the SAME GPU verify pass (one weight read) - not a separate drafter.
+// Host-side matcher only; the backend decides how to verify (default: no-op).
+// Returns the number of proposal tokens written into out[0..cap).
+inline int copy_proposals(const std::vector<int32_t>& gen_ids,
+                          int32_t* out, int cap,
+                          int match = 5, int prev_copy_full_accept = 0) noexcept {
+    const size_t n = gen_ids.size();
+    const int min_span = match + 1;                 // need a continuation of >=1 after the earlier occurrence
+    if (n < static_cast<size_t>(min_span)) return 0;
+    const int32_t* d = gen_ids.data();
+    for (int len = match; len >= 5; --len) {        // longest match first, then most recent
+        const size_t t0 = n - len;
+        for (size_t p = t0; p-- > 0;) {             // scan backward = most recent occurrence
+            if (p + len > t0) continue;             // overlap with the tail would self-match
+            if (d[p] != d[t0]) continue;
+            size_t k = 0;
+            while (k < static_cast<size_t>(len) && d[p + k] == d[t0 + k]) ++k;
+            if (k != static_cast<size_t>(len)) continue; // partial match here; try an earlier p
+            const size_t cont = p + len;
+            int m = static_cast<int>(n - cont);
+            const int bonus = prev_copy_full_accept ? 15 : 0;
+            const int lim = cap + bonus;
+            if (m > lim) m = lim;                   // cap (8) or 8+15 after a fully-accepted copy cycle
+            if (m <= 0) break;                      // earlier occurrence ends at n -> nothing to propose
+            for (int i = 0; i < m; ++i) out[i] = d[cont + i];
+            return m;
+        }
+    }
+    return 0;
+}
+
 struct ParsedGen {
     std::string cmd;      // GEN, BGEN, GENERATE
     int slot = 0;         // for BGEN <slot> ...
@@ -471,6 +505,10 @@ struct ActiveReq {
     double decode_t0 = 0.0;
     int drafts_offered = 0;
     int drafts_accepted = 0;
+    int drafts_offered_copy = 0;
+    int drafts_accepted_copy = 0;
+    int copy_full_accept = 0;                 // last copy cycle accepted all rows -> allow longer chain
+    bool copy_used = false;                   // this step used the copy path (for accounting)
     bool cancelled = false;
     bool admitted = false;
     bool slot_read = false;
@@ -628,10 +666,12 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                      "{\"ts\":%.3f,\"req_id\":\"%s\",\"slot\":%d,\"reason\":\"%s\","
                      "\"prompt_len\":%d,\"generated\":%d,\"prompt_ms\":%.1f,\"decode_ms\":%.1f,"
                      "\"reused\":%d,\"drafts_offered\":%d,\"drafts_accepted\":%d,"
+                     "\"drafts_offered_copy\":%d,\"drafts_accepted_copy\":%d,"
                      "\"temp\":%.4f,\"top_p\":%.4f,\"top_k\":%d,\"min_p\":%.4f,\"rep\":%.4f,\"seed\":%llu,",
                      now_s(), rq.req_id.c_str(), rq.slot, reason,
                      rq.prompt_len, rq.generated, rq.prompt_ms, dec_ms,
                      rq.reused_tokens, rq.drafts_offered, rq.drafts_accepted,
+                     rq.drafts_offered_copy, rq.drafts_accepted_copy,
                      (double)rq.s.temperature, (double)rq.s.top_p, rq.s.top_k, (double)rq.s.min_p,
                      (double)rq.s.rep, (unsigned long long)rq.s.seed);
             traj_log << hdr
@@ -658,6 +698,10 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         rq.slot_read = pg.slot_read;
         rq.drafts_offered = 0;
         rq.drafts_accepted = 0;
+        rq.drafts_offered_copy = 0;
+        rq.drafts_accepted_copy = 0;
+        rq.copy_full_accept = 0;
+        rq.copy_used = false;
         rq.t_start = now_s();
         rq.prompt_ms = 0.0;
         rq.decode_t0 = 0.0;
@@ -954,14 +998,38 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 std::string serr;
                 const int max_emit = rq.max_new - rq.generated;
                 const double gov_t0 = now_s();
-                const int n_emit = backend.dspark_spec_step_greedy(
-                    rq.slot, rq.next_tok, rq.cur_pos, max_emit, emitted, &drafted, serr);
+                int n_emit = 0;
+                static const bool copy_prop = [] {
+                    const char* e = std::getenv("INK_COPY_PROP");
+                    return e && e[0] == '1';
+                }();
+                if (copy_prop) {
+                    int32_t props[16]{};
+                    const int n_prop = copy_proposals(rq.gen_ids, props, 8, 5,
+                                                     rq.copy_full_accept);
+                    if (n_prop > 0) {
+                        n_emit = backend.copy_spec_step_greedy(
+                            rq.slot, rq.next_tok, rq.cur_pos,
+                            props, n_prop, max_emit, emitted, &drafted, serr);
+                        rq.copy_used = true;
+                    }
+                }
+                if (n_emit == 0) {
+                    rq.copy_used = false;
+                    n_emit = backend.dspark_spec_step_greedy(
+                        rq.slot, rq.next_tok, rq.cur_pos, max_emit, emitted, &drafted, serr);
+                }
                 if (n_emit < 0) {
                     proto("ERR fatal GPU error: %s", serr.c_str());
                     return 1;
                 }
                 if (n_emit > 0) {
                     rq.drafts_offered += drafted;
+                    if (rq.copy_used) {
+                        rq.drafts_offered_copy += drafted;
+                        rq.drafts_accepted_copy += (n_emit > 1 ? n_emit - 1 : 0);
+                        rq.copy_full_accept = (n_emit > 1 && n_emit - 1 == drafted) ? 1 : 0;
+                    }
                     if (spec_adapt) gov_step(rq, n_emit, (now_s() - gov_t0) * 1000.0);
                     int kept = 0;
                     bool done = false;
