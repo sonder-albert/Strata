@@ -3309,3 +3309,38 @@ we can adopt unbound experts with base trunk without further training.
 - llama.cpp master natively supports inkling2_loop (arch key verified in GGUF header).
 - Prime GGUF first download was corrupt (mixed downloader resume); clean re-download running.
 - Prime's first eval attempt was invalid too (server 503 for all 150 rows — server wasn't up).
+
+## Wave 13d — GGUF control landed: unbound weights are GOOD, degradation is implementation-side (2026-11-29 night)
+
+**Unbound GGUF on llama.cpp: GSM8K 57.3% (86/150), temp 0.6, seed 42, n=150, 24 min.**
+
+The comparison matrix now reads:
+
+| implementation | weights | expert quant | GSM8K |
+|---|---|---|---|
+| strata sq10 pack | base | S2/S3/SF4 mixed | **68.7%** |
+| llama.cpp GGUF | unbound | q4_K/q5/q8 requant | **57.3%** |
+| strata unbound pack | unbound | nvfp4 verbatim | **38.7%** |
+
+Interpretation:
+1. **Unbound's RL training works.** 57.3% with lossy q4_K experts is within ~11pp of the
+   base model's best number, and GGUF q4K is itself a lossy requant. The weights are good.
+   The "model is broken" hypothesis is DEAD.
+2. The -18.6pp gap between GGUF-unbound (57.3%) and strata-unbound (38.7%) is NOT explained
+   by weight quality or config (byte-identical configs verified). Suspects, in order:
+   a. **nvfp4 expert numerics in-context**: nvfp4 (4.25bit effective, e2m1+fp8 scales) is
+      harsher than q4_K on these expert distributions, AND the unbound RL may have pushed
+      expert weights into regimes where nvfp4 hurts more (larger dynamic range). GGUF's
+      requant to q4_K would then ironically be FRIENDLIER than the "lossless" nvfp4 copy.
+      Testable: x-baseT-unbE hybrid — if it craters, experts carry it.
+   b. **SF4 expert kernel bug at scale**: sq10 only routes a few SF4 experts in practice;
+      unbound is 100% SF4 everywhere. A subtle decode error (nibble order, scale indexing)
+      could hide at low usage. The static kernel read-through matched the format spec,
+      but a CPU reference decode comparison hasn't been done end-to-end.
+   c. Trunk/controller path differences (loop ctrl weights are F32-exact in both, so
+      this would have to be a VALUE difference the RL introduced that interacts badly
+      with strata's loop execution vs llama.cpp's — least likely).
+3. Whatever the answer, the bisect matrix (queue10) decides it in two 25-minute runs.
+
+Also notable: llama.cpp needed 24 min for 150 problems × gen 320 on M1 Max with Q4_K_M —
+that's llama.cpp's loop implementation speed reference for the strata comparison.
