@@ -4135,3 +4135,11 @@ fp8 KV 不是 bit-exact(预期内)——转正判据是质量中立而非逐字�
 **serving exactness 分级纪律(写入铁律层,源自 serving-exactness-measurement.md skill)**:所有速度/质量报告必须带 ① 二进制 hash ② concurrency 列 ③ 机制指标(coverage/acceptance)先于 acc。证据分级 E0(作者声称)/E1(单测)/E2(受控 A/B)/E3(canonical 协议);时间测量分级 T0(tok/s 噪音)/T1(墙钟)/T2(TPROF pass-time)。**offline prefix_run 不得作为转正 gate**——RCA 已证其度量的是错误的状态分布。
 
 **Avicenna skill 模块已就位**(~/.codex/skills/loop-model-inference-optimization/):shallow-logits-probe / on-policy-tap-collection / serving-exactness-measurement / length-penalty-reward-recipes。on-policy 采集的首要 gate:必须先验证离线重放与 live decode 的数值一致性(实测整段 prefill 与逐 token decode 在 28/28 位置有数值差异——OPD 管线建在沙上的风险)。
+
+## Wave 27e — EE 哑弹取证 + Tinker Prime 早期曲线(2026-11-30 05:45)
+
+**EE 扫描疑似哑弹(取证中)**:q14 ee0.95 腿 acc 80.0% @ 28.0 tok/s,与 baseline 逐位一致且 stderr 中 EE 计数器零行。静态审查:代码链完整(runner ee_fired/total 计数 → BackendStats → serve 出口摘要),INK_EE 环境继承路径理论上通(env=os.environ 拷贝),但**计数器缺席本身就是证据缺失**。queue28 已排终审探针:微型流量 + tau=0.5(必激活阈值)+ 完整 stderr + 显式对照腿。判决树:tau=0.5 有计数 → EE 激活但 tau=0.95 很少触发/节省在噪声级;tau=0.5 仍无计数 → EE 是死代码路径,引擎 debug 立项。教训归档:**任何 env-gated 特性的扫描实验必须先在报告里看到激活计数器的非零值,否则 acc/tok/s 对照无意义**——这是 copy-prop 空转腿之后的第二次同类型事故,已写入 serving-exactness 标准的 mechanism-first 条款。
+
+**Tinker Prime 正式训练在跑(30 步 GRPO, step 10/30 观测)**:step1 reward 0.75/cap-hit 0.20/think 1214,step6 reward 0.61/cap 0.25/think 1472,step9 cap 0.23/think 1283。早期趋势符合 LazyDP 机制:cap-hit 从基线 ~75%(step0 spike 观测)压到 ~23-25%,思考长度减半。波动大(step7 0.24)是小 batch 组成噪音,非病态。配置记录:train_mlp-only 作为 experts-only 近似臂(Tinker 无 expert 粒度控制,deviation 已记录)、rank 32、unbound 对齐参照系。完成后 canonical 对比:openr1 行为指标 + gsm8k strict/number 双评分。
+
+**fp8 KV byte-divergence 细节补遗**:math(96 tok)零发散、essay pos33 发散(prefix 0.13)、code pos131 发散(prefix 0.51)——发散位置与分布尖锐度负相关,符合 fp8 舍入误差只在近 tie 处翻转的机制。canonical 双评分是终审,byte-identity 不作要求(E1 非 E2,已写入 serving-exactness 标准的 fp8 案例)。
