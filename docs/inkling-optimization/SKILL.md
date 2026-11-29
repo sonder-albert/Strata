@@ -3666,3 +3666,18 @@ is precisely in the one dimension nobody tested: the default path staying identi
   `python3 ~/dageno-modelbench/colab/rebuild_all.py --smoke` (weights re-download ~4min).
 - Upstream PR candidate #3 ready: `patches/cuda-build-hostobjs.diff` (build_cuda.sh missing
   host AVX TUs + strata_quant layer + cublas link + -mavx2 baseline violation).
+
+## Wave 13n — fp8 KV leg: 65.3% at parallel-8 (quality-neutral + correct) (2026-11-29 20:10)
+
+fp8kv A/B first leg (fp8, n150, gen768, temp0.6 seed42, parallel 8): **acc 65.3%,
+mean ntok 303, zero at-cap, zero crashed, 59.5 tok/s** — matches the pre-fp8 baseline
+(64.7% gen320) within noise and confirms:
+1. fp8 KV cache is quality-neutral on gsm8k (attention KL ≤0.003 nats prediction holds end-to-end);
+2. the fp8 read path was never affected by the fp16 pointer bug (byte-scaled offsets);
+3. normal termination behavior is intact when the numerics are right — reinforcing that
+   the fp16-path collapse was the pointer bug, not the model.
+KV memory halved as designed (1216 MiB at 8 slots vs ~2432 fp16). Note: this leg ran on the
+pre-fix binary, which is VALID for fp8; the fp16 control leg now starting runs on the fixed
+binary — if it also lands ~65%, the fp16 fix is confirmed end-to-end.
+59.5 tok/s at parallel-8 (vs ~31 single) is the batch-amortization signature predicted by
+the CB-server analysis: expert streaming cost amortizes across rows.
