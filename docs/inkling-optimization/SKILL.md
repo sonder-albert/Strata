@@ -3843,3 +3843,21 @@ queue8 prefill-passes 取证完成。数字（全部 gen768/temp0.6/seed42/n=150
 
 **incoid DFlash2 权重验证完成**(989975616 bytes 全量）：81 tensors，键名与 dflash2-arch-spec.md 逆向规格完全对齐（fc/hidden_norm/conv/selector codebooks 全在）——若未来重启自有化训练，dflash2_train.py 的数据管线与这份权重的形状契约已验证兼容。
 
+## Wave 21 — 跨 pass KV 离线探针判决：index 复用进训练设计，KV 压缩先补测量（2026-11-30 00:15）
+
+完整报告 `research/crosspass-kv-probes-offline.md`（Cicero agent，纯 CPU，数据为既有 attn_tap bin 再分析）。
+
+**探针 3（唯一离线可行）锐利化判决**:
+1. SWA 层跨 pass 重合是 recency 的机械结果（excess 仅 +0.05/+0.12）——GLM 式复用对 SWA 无意义，窗口滑动的重算成本本来就被 cap 住
+2. **global 层重合是实打实的内容结构**(excess +0.46~+0.57,recency 只解释 0.22)——相邻 pass mass 保留 0.76-0.79,且随上下文变长价值上升(+0.52→+0.60)
+3. **索引不能跨整个 loop 坍缩**:pass2 用 pass0 索引丢 ~32% attention mass——LLA "final-loop reuse 被打败"在 Inkling 上的对应表现
+4. **head 专精撕裂**:L6 只有 h14/h0/h12 是真内容头(+0.30~+0.66),其余纯 recency;h0/h12 跨层一致。设计含义:head-selective 复用
+
+**边界警示**:测试流 ~308 token,SWA 1024 窗从未封顶——滑窗逐出 hazard 完全未测,长序列结论不可外推。
+
+**训练设计决策**:
+- A. GLM 式 index 复用(global 层、相邻 pass、head 全选)→ **进 Kaggle 下一轮训练设计**,但要训"pass b query 对 pass a 索引的容忍"(蒸馏/索引共享损失),不假设免费成立(24% mass 损失需补偿)
+- B. LLA 式 KV 压缩 → **保留方向,先补测量**:需 K/V/Q 直出采集(~150MB fp16,queue13 探针升级的输入),测 ΔK/ΔV energy@rank 之前不排训练日程
+
+**探针 1/2 离线不可行的原因已钉死**:tap kernel 只落盘归一化概率+sink mass,K 只入寄存器、V 从不读、Q 不落盘——queue13 的 INK_KV_DUMP 需要扩展为 K/V/Q 直出模式才能让这两个探针落地。
+
