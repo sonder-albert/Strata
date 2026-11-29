@@ -68,6 +68,15 @@ PROMPT_TMPL = (
 )
 
 def parse_letter(text):
+    # canonical: last standalone A-D letter in the tail after the final
+    # 'answer' keyword (nokeep protocol); fall back to legacy strict-head parse
+    tail = text[-200:]
+    m = re.search(r'answer[^A-D]{0,30}\b([A-D])\b', tail, re.I)
+    if m:
+        return m.group(1)
+    m2 = re.findall(r'\b([A-D])\b', tail)
+    if m2:
+        return m2[-1]
     m = re.match(r'\s*\(?([A-D])\b', text)
     if m:
         return m.group(1)
@@ -126,11 +135,28 @@ def main():
     ap.add_argument('--seed', type=int, default=1234)
     ap.add_argument('--shots', type=int, default=0)
     ap.add_argument('--out', default='')
+    ap.add_argument('--chat', type=float, default=0.0, metavar='EFFORT',
+                    help='render prompts via Inkling chat template with this effort level '
+                         '(canonical community-comparable protocol, e.g. --chat 0.9); 0 = raw legacy format')
+    ap.add_argument('--reasoning', action='store_true',
+                    help='canonical think-then-answer prompt form with reasoning-sized '
+                         'generation budget (gen default becomes 768); pairs with --chat')
     args = ap.parse_args()
 
     sys.path.insert(0, '/opt/anaconda3/envs/pytorch_venv/lib/python3.11/site-packages')
     from transformers import AutoTokenizer
     tok = AutoTokenizer.from_pretrained(TOKD)
+
+    chat_render = None
+    if args.chat > 0:
+        import inkling_template
+        def chat_render(q):
+            return (inkling_template.render([{'role': 'user', 'content': q}], args.chat)
+                    + inkling_template.MESSAGE_MODEL + inkling_template.CONTENT_THINKING)
+
+    gen = args.gen
+    if args.reasoning and gen == 8:
+        gen = 768
 
     rows = load_mmlu(args.n, args.seed) if args.bench == 'mmlu' else load_arc(args.n, args.seed)
     print('%s: %d questions' % (args.bench, len(rows)))
@@ -138,10 +164,19 @@ def main():
     jobs = []
     for i, r in enumerate(rows):
         body = fmt_q(r['q'], r['choices'])
-        ids = tok.encode(PROMPT_TMPL.format(qbody=body))
+        if args.reasoning:
+            qtext = ("The following is a multiple choice question about %s.\n\n%s"
+                     "Think it through, then end your reply with a final line of exactly "
+                     "the form \"Answer: X\"" % (r['subject'].replace('_', ' '), body))
+        else:
+            qtext = PROMPT_TMPL.format(qbody=body)
+        if chat_render is not None:
+            ids = tok.encode(chat_render(qtext))
+        else:
+            ids = tok.encode(qtext)
         jobs.append(('mc%d' % i, ids))
 
-    outs, elapsed = serve_batch(jobs, args.parallel, args.gen)
+    outs, elapsed = serve_batch(jobs, args.parallel, gen)
 
     correct = noparse = 0
     per_subject = {}
