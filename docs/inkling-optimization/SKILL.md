@@ -2680,3 +2680,14 @@ Manual extras worth running while GPU is fresh:
   `python3 engine/src/inkling2/test_shared_prefix.py engine/build/inkling-mock/src/inkling2/ink_prefix_mock`
 Serve binary: `engine/build/inkling-mac/src/inkling2/strata-inkling` (0.1.69,
 has all new flags). Kaggle queue: loopgate -> ctrlgate on slot-free.
+
+## Copy-prop GPU-free regression (2026-11-29, 27/27 PASS)
+
+ink_prefix_mock gains copy_spec_step_greedy (simulates proposal verify through
+the recurrent model, same accept/emit contract as ink_metal_backend.mm).
+test_shared_prefix CopyProp class: INK_COPY_PROP=1 vs off -> identical token
+streams on both plain and repeat-heavy prompts (the suffix matcher fires on
+gen_ids>=5 repeats; on solo GEN the spec path is the per-slot tree/draft
+calls, proposals route through copy_spec_step_greedy). Engine gained generic
+env_extra passthrough. Every serve.h feature now has a mock regression:
+prefix/ckpt/tail-role, merged verify + prefill exclusion, copy-prop, shutdown.

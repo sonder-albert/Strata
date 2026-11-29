@@ -81,6 +81,41 @@ public:
     }
     void rollback_slot(int s, int keep_len) override { position[s] = keep_len; }
 
+    // Serve-side copy-proposal verify (INK_COPY_PROP=1): the host matcher in ink_serve.h proposes a
+    // suffix repeat; the backend verifies it like dspark rows. Simulate with the same recurrent
+    // argmax model: proposals accepted while they equal the predicted argmax, then emit the
+    // next predicted token (same contract as ink_metal_backend.mm copy_spec_step_greedy).
+    int copy_spec_step_greedy(int slot, int32_t anchor_tok, int anchor_pos,
+                              const int32_t* proposals, int n_prop,
+                              int max_emit, int32_t* out_emitted,
+                              int* out_drafted, std::string&) override {
+        if (!dspark_enabled() || n_prop < 1 || max_emit < 2) return 0;
+        const int tm = std::min(1 + n_prop, max_emit);
+        uint64_t r = recurrent[slot];
+        int acc = 0;
+        int32_t chain_tok = anchor_tok;
+        for (int i = 0; i < tm; ++i) {
+            r = r * 131 + chain_tok;
+            const int32_t pred = 1 + static_cast<int32_t>(r % 62);
+            if (i < tm - 1) {
+                const int32_t prop = proposals[i];
+                if (prop == pred) {           // accepted: this proposal equals the argmax
+                    out_emitted[acc++] = pred;
+                    chain_tok = prop;
+                    continue;
+                }
+            }
+            out_emitted[acc] = pred;          // first divergence (or past the chain): emit argmax
+            chain_tok = pred;
+            break;
+        }
+        // commit the recurrent/global state for emitted tokens so later draft math matches
+        recurrent[slot] = r;
+        position[slot] = anchor_pos + acc + 1;
+        if (out_drafted) *out_drafted = tm - 1;
+        return acc + 1;
+    }
+
     bool forward_batch(const ink2::StepBatch& b, float* logits, ink2::TapCapture*, std::string&) override {
         int row = 0;
         for (int i = 0; i < b.n_tokens; ++i) {

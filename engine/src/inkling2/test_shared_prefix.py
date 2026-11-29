@@ -12,7 +12,7 @@ B = PREFIX + [31, 32, 33, 34]
 
 
 class Engine:
-    def __init__(self, no_checkpoint=False, tail_role=None, dspark=False):
+    def __init__(self, no_checkpoint=False, tail_role=None, dspark=False, env_extra=None):
         env = dict(os.environ)
         if no_checkpoint:
             env["INK_TEST_NO_CHECKPOINT"] = "1"
@@ -20,6 +20,8 @@ class Engine:
             env["INK_TEST_TAIL_ROLE"] = str(tail_role)
         if dspark:
             env["INK_TEST_DSPARK"] = "1"
+        if env_extra:
+            env.update(env_extra)
         self.p = subprocess.Popen([ENGINE], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   text=True, env=env)
         self.info = {}
@@ -308,6 +310,46 @@ class MergedVerify(unittest.TestCase):
         self.assertEqual(toks0, toks1)
         # The flag must not REDUCE accepted drafts; the default may legitimately be lower.
         self.assertGreaterEqual(drafts1[1], drafts0[1])
+
+
+class CopyProp(unittest.TestCase):
+    """INK_COPY_PROP=1 serve path: host suffix matcher -> copy_spec_step_greedy verify.
+    A suffix >=5 tokens long reappearing earlier in gen_ids triggers a proposal; the mock
+    backend verifies it through the recurrent model. Tokens must equal the no-flag stream."""
+
+    def _gen(self, env_extra, ids, n=24):
+        e = Engine(dspark=True, env_extra=env_extra)
+        try:
+            e.p.stdin.write(f"GEN {n} " + ",".join(map(str, ids)) + "\n")
+            e.p.stdin.flush()
+            toks, drafts_line = [], None
+            while True:
+                line = e.p.stdout.readline()
+                if not line:
+                    break
+                if line.startswith("T "):
+                    toks.append(int(line.split()[1]))
+                if line.startswith("DONE "):
+                    drafts_line = line
+                    break
+            return toks, drafts_line
+        finally:
+            e.close()
+
+    def test_copy_prop_and_plain_emit_identical_tokens(self):
+        ids = list(range(10, 26))
+        t_off, d_off = self._gen({}, ids)
+        t_on, d_on = self._gen({"INK_COPY_PROP": "1"}, ids)
+        self.assertEqual(t_off, t_on)
+
+    def test_repetitive_generation_produces_same_stream(self):
+        # a prompt that forces a periodic recurrent sequence: the mock model's argmax
+        # chain over these ids cycles; repeats in gen_ids let copy_proposals fire on
+        # the real serve path (the matcher is host-side in ink_serve.h).
+        ids = [7, 7, 7, 11, 11, 13, 7, 7, 7]
+        t_off, _ = self._gen({}, ids, n=40)
+        t_on, d_on = self._gen({"INK_COPY_PROP": "1"}, ids, n=40)
+        self.assertEqual(t_off, t_on)
 
 
 class TailLevel(unittest.TestCase):
