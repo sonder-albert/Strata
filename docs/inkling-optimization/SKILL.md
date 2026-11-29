@@ -2323,3 +2323,47 @@ directly, but the engineering pattern transfers:
   nbconvert rejected kernel.py). Fixed source saved as v8 (QUICK_SAVE);
   re-push pending batch GPU slot (errored run's slot reservation lingers ~1h;
   dspark still holds the other slot with 0 bytes of log after 10h).
+
+## megakernel-zoo: working Inkling-2-Mini megakernel engine, measured (2026-11-29)
+
+Source: github.com/dangxingyu/megakernel-zoo — engines/inkling-2-mini_{m5max,b200},
+runs-mac/fable-c-m5max-{1,2}, runs/s16,s18-mini-b200-c*. A track-C engine for THIS
+checkpoint exists on Apple Silicon (MLX + mx.fast.metal_kernel) and B200 (CUDA):
+~8.0-8.1 ms/token on M5 Max = 1.5-1.6x oMLX+DSpark; B200 1528us. All results under
+exact-bit gates (generate/http_tokens strict). Reference design for our fused work.
+
+**Revises the n-gram verdict**: copy/suffix-match proposals merged INTO the verify
+pass are the biggest spec win in both engines (natural 7.44->5.31ms with copies;
+DSpark-only control 8808/6847 vs 8096/5124). The earlier nanoattention dead-end was
+a separate-draft pipeline; the win needs merged-verify (one weight read serves
+proposals+drafts). Match >=5 beats >=8. Natural tokens/event 5.2-7.2.
+
+**Portable engine structure (M5 Max MLX)**: pass traced per K via mx.compile
+(K=1 step / 2-8 verify / 16 copy-verify); kernels: BF16 GEMV simdgroup/out,
+NVFP4/MXFP8 experts reading each distinct expert once per slot of (row,expert)
+pairs, router top-8, attention relbias+sink+outgate over two-tier KV, depth-mix
+w/ folded norms, message gates, kv convs, shortconv. Chained draft: next DSpark
+cycle runs in the SAME graph behind verify (1 host sync/cycle). Online-calibrated
+draft depth (P(accept|depth,prob bucket) > row_ms x req tok/ms): +3% over static.
+Lossless 12-bit dense re-encode (6B/4w, per-row exponent window, outlier rows
+BF16): biggest mats 4.4->3.2ms. NVFP4 byte-table decode: experts 32.6->30.4ms.
+Expert slots of 4 pairs + pair-count branch: -5.6% @16 rows.
+
+**B200 measured non-results**: MoE streaming restructurings ALL slower (phase-level,
+not BW); 16-row verify w/ MoE 8-row halves no gain; INT8 argmax exact but no gain;
+ngram majority/min3/4 equal or slower; B>=8 spec impossible at 8-row width.
+
+**Discipline**: machine state moves ±10% -> re-measure baseline same session;
+ABBA in-process A/Bs for <=1%; summation-order change = continuation draw +
+numeric-p99 draw (router top-8 near-tie flips rewrite history); verify rows must
+share step accumulation order (same trap class as our block-verify misalignment).
+
+**Traffic recalibration**: their modelinfo = ~5.6GB/token native formats at B=1
+(looped layers x3, 8/128 experts per application); 100% MBU @565GB/s ~= 9.9ms.
+SQ-10 already compresses to ~2.8GB/token -> M1 Max ~31tok/s is ~75-80% of the
+SQ-10 bound, not 45%. Remaining M1 gap = dispatch bubbles + verify-M expert
+scatter (fused-MoE value is at M>=4).
+
+**mkserve/**: engine -> OpenAI+Anthropic+Ollama APIs, one port, byte-exact chat
+template, reasoning split via response_template; MK_PREFILL=fast|exact toggle.
+Reference for :8392 API surface.
