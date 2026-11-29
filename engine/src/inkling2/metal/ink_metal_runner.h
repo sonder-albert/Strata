@@ -616,7 +616,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         b_r_logits  = cx->alloc(MB * c.n_experts * 4);
         b_topk_idx  = cx->alloc(MB * c.top_k * 4);
         b_topk_w    = cx->alloc(MB * c.top_k * 4);
-        b_topk_trace = cx->alloc(48 * MB * c.top_k * 4);   // INK_TRACE_EXPERTS: per-visit topk capture
+        b_topk_trace = cx->alloc((size_t)c.n_visits * MB * c.top_k * 4);   // INK_TRACE_EXPERTS: per-visit topk capture
         b_moe_uexp  = cx->alloc(c.n_experts * 4);
         b_moe_uoff  = cx->alloc(c.n_experts * 4);
         b_moe_ucnt  = cx->alloc(c.n_experts * 4);
@@ -2395,7 +2395,10 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             const char* e = std::getenv("INK_PASSES");
             return e ? std::atoi(e) : 0;
         }();
-        int num_passes_eff = (passes_override >= 1 && passes_override <= c.num_passes)
+        // Clamp against the allocation ceiling (alloc_passes), not the trained count:
+        // running MORE passes than trained is exactly the FP-Solve edited-KV use case,
+        // and the per-visit state arrays are sized for it at load time.
+        int num_passes_eff = (passes_override >= 1 && passes_override <= c.alloc_passes)
                              ? passes_override : c.num_passes;
 
         static const float lcd_w_cfg = [] {

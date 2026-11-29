@@ -128,6 +128,13 @@ struct InkCfg {
     int core_start = 6;
     int core_end = 18;
     int num_passes = 3;
+    // Allocation-time loop-pass ceiling. The model is trained with num_passes,
+    // but INK_PASSES / INK_MAX_PASSES may run MORE loop iterations than trained
+    // (FP-Solve-style edited-KV experiments, arXiv-quality pass-count probes).
+    // Every per-visit allocation (KV, ShortConv pools, snapshots, checkpoint
+    // state) must be sized for alloc_passes, not num_passes, or the extra core
+    // visits index past the end of the per-visit arrays.
+    int alloc_passes = 3;
     int gate_rank = 64;
     int sconv_k = 4;
     int eos_id = 200006;
@@ -156,16 +163,37 @@ struct InkCfg {
 
     int phys_for_visit(int v) const {
         const int clen = core_end - core_start;
+        const int ap = alloc_passes > num_passes ? alloc_passes : num_passes;
         if (v < core_start) return v;
-        if (v < core_start + num_passes * clen) return core_start + ((v - core_start) % clen);
-        return core_end + (v - core_start - num_passes * clen);
+        if (v < core_start + ap * clen) return core_start + ((v - core_start) % clen);
+        return core_end + (v - core_start - ap * clen);
     }
     int pass_for_visit(int v) const {
         const int clen = core_end - core_start;
-        if (v < core_start || v >= core_start + num_passes * clen) return 0;
+        const int ap = alloc_passes > num_passes ? alloc_passes : num_passes;
+        if (v < core_start || v >= core_start + ap * clen) return 0;
         return (v - core_start) / clen;
     }
 };
+
+// Raise alloc_passes/n_visits when an env override asks for more loop passes
+// than the checkpoint was trained with. INK_PASSES is the per-run override;
+// INK_MAX_PASSES only widens the allocation ceiling. Both are clamped to 16
+// as a sanity bound. Costs: +12 core visits per extra pass (KV + ShortConv),
+// which fp8 KV (--kv fp8) roughly halves back.
+inline void ink_apply_pass_overrides(InkCfg& c) {
+    int want = c.num_passes;
+    if (const char* e = std::getenv("INK_PASSES")) {
+        const int v = std::atoi(e);
+        if (v >= 1 && v <= 16) want = v > want ? v : want;
+    }
+    if (const char* e = std::getenv("INK_MAX_PASSES")) {
+        const int v = std::atoi(e);
+        if (v >= 1 && v <= 16) want = v > want ? v : want;
+    }
+    c.alloc_passes = want;
+    c.n_visits = c.core_start + want * (c.core_end - c.core_start) + (c.n_phys - c.core_end);
+}
 
 struct InkManifest {
     InkCfg c;
@@ -267,7 +295,7 @@ inline bool parse_ink_manifest(const std::string& json_text, InkManifest& m, std
             c.num_passes = (int)lc->at("num_passes").i();
             c.gate_rank = (int)lc->at("gate_rank").i();
         }
-        c.n_visits = c.core_start + c.num_passes * (c.core_end - c.core_start) + (c.n_phys - c.core_end);
+        ink_apply_pass_overrides(c);
 
         if (const auto* mc = cfg.get("mtp_config")) {
             c.dspark_layers = (int)mc->at("num_hidden_layers").i();
@@ -618,6 +646,7 @@ struct InkMetalModel {
         c.route_scale = sc.route_scale;
         c.is_swa.assign(c.n_phys, 0);
         for (int i = 0; i < c.n_phys && i < (int)sc.is_swa.size(); ++i) c.is_swa[i] = sc.is_swa[i] ? 1 : 0;
+        ink_apply_pass_overrides(c);
 
         c.has_dspark = mf.m.dspark.present && !mf.m.dspark_tensors.empty();
         c.dspark_layers = mf.m.dspark.n_layers;
