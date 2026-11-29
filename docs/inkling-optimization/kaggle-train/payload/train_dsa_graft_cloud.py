@@ -9,7 +9,9 @@ arch-adaptation-design.md, mod 1).
 Method (GLM-5/V3.2 dense-warmup distillation):
   backbone frozen in NF4 (T4x2/L4 fits). For each sliding attention module we
   attach one LowRankIndex {index_q, index_k : head_dim -> INDEX_DIM} that is
-  SHARED across the layer's 3 loop passes (GLM-5.4 index-reuse-across-passes).
+  SHARED across the layer's 3 loop passes (cross-pass index reuse — the
+  GLM-5.4 Index-Reuse pattern: one sparse index serves every 4th layer and
+  both loop passes; second pass reuses first-pass extraction, z.ai/blog/glm-5.4).
   We patch the module-level `eager_attention_forward` to obtain the real
   head-averaged attention map `attn_weights` [B,Lq,Lk] as the distill target,
   and train index_score[b,i,j] = mean_h( iq[b,h,i] . ik[b,h,j] )/sqrt(INDEX_DIM)

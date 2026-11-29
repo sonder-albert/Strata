@@ -56,7 +56,15 @@ K3→K3.1 weights-diff task): `index_num_heads=32`,
 `dsa_layers={4,8,…,92,93}` = the **global** layers, over `kv_lora_rank=512`
 /`q_lora_rank=1536` MLA, `attn_res_block_size` present.
 
-The loop-relevant pattern is **GLM-5.4** (arXiv 2611.25870, already surveyed):
+The loop-relevant pattern is **cross-layer DSA index reuse**, confirmed in
+GLM-5.4 (z.ai/blog/glm-5.4, released 2026-11-23; verified 2026-11-29 — an
+earlier note in this doc claiming GLM-5.4 was non-looped was wrong; it relied
+on arXiv 2602.15763, which is the GLM-5 foundation report, not 5.4).
+GLM-5.4 is a Loop Transformer: 78 layers as 26L prelude + 28L looped ×2 passes
++ 24L coda, tokenizer-free byte input, Muon optimizer, attention residual
+layers every 4 layers (initial value + damp gate), MuonClip for attention-res
+training instability, and DSA everywhere with sliding-window attention
+interleaved (SWA block 2048, 16 consecutive global):
 DSA indexer every 4 layers with **index reuse across downstream layers AND
 across loop passes** — one index computation serves several visits, which is
 exactly the amortization a 3-pass loop wants. GLM-5's every-layer DSA and
@@ -76,7 +84,7 @@ KV is *destroyed*, not merely un-attended. So two designs:
 
 Minimal viable surface (both): an `index_q`/`index_k` projection pair per
 indexer layer (small, 128-dim), a top-K select, and a gather into the same
-`sKV` staging the flash kernel already uses. Follow GLM-5.4 spacing — indexer
+`sKV` staging the flash kernel already uses. Follow cross-layer index sharing — indexer
 every `block_size` layers, index reused within the block and across the 3
 passes — rather than per-SWA-layer indexers (20 indexers is wasteful when
 visits repeat). The `index_skip_topk_offset`/`_freq` knobs map to "always
@@ -127,10 +135,10 @@ is further surgery. Payoff lands in the CB server under concurrent prompts
 
 Inkling's `attn_res` is already a residual/value-mixing surface across the
 6-layer block (`attn_res_mix`, `sconv4_attn_res`, `attn_res_normalize_values`).
-The loop-aware version (surveyed as LoopRes/MoLT + GLM-5.4 gated residual
+The loop-aware version (surveyed as LoopRes/MoLT + gated residual
 writes) is to carry the residual **across passes**: treat each pass's attn_res
 output as a residual the next pass's block attends/accumulates into — early
-passes write a fraction, later passes widen (GLM-5.4 per-token gated writes at
+passes write a fraction, later passes widen (per-token gated writes at
 re-entry). Pure structure change (extra residual buffer + mix into
 `p_ctrl_fuse_norm`/`attn_res_mix_norm`); the ctrlgate kernel already adds a
 per-pass additive bias to the message/forget logits — this is the same family,
