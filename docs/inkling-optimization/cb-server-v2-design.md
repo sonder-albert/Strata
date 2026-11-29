@@ -283,3 +283,37 @@ of row 3 are superseded by the priority-chain + shared-budget reading above.
 Remaining open cuts: 6 (device-side scheduler, far) and the unified-row pass that
 the original pseudocode implied — do not start it without first re-measuring
 whether pass-kind mixing beats the current separation on real GPU TPROF.
+
+## 2026-11-30 wave28d amendment: batch-ceiling model must use execution-side marginal cost
+
+The concurrency-tiered chain-depth table (`INK_SPEC_NDT`) and any batch-ceiling
+model in this document were calibrated against a "~15ms/verify-row" marginal
+that the wave28d terminal audit (research/verify-width-amortization.md) has
+now decomposed:
+
+1. **Traffic is already ideal-merge.** `ink_moe_plan` buckets M×8 pairs by
+   expert on-GPU; each unique expert's weights stream exactly once per visit.
+   There is no per-row-independent-matvec slack to reclaim. Adding batch rows
+   is NOT free in the naive batch-1 sense either: routing entropy makes the
+   unique-expert set grow near-linearly with row count (M8 ~24 experts/visit
+   ≈ 3.2GB/step vs the 1.07GB absolute floor). **CB batch scaling in the MoE
+   trunk is bounded by routing entropy, not by kernel organization.**
+2. **~70%+ of the row marginal is execution-side, not bytes** (expert phase
+   sustains only 28-40% of DRAM bandwidth). This is the optimistic part:
+   utilization gains (INK_MOE_FUSE gu/dn barrier removal, C2-lite slot
+   constants, split-unit shutdown) shrink the marginal WITHOUT touching the
+   traffic floor. Every such gain must trigger a re-derivation of the tier
+   table: t_ver_ms constants are a function of kernel organization, not hardware.
+3. **Design invariant going forward**: do not write batch-ceiling or
+   depth-tier arithmetic against fixed ms constants. Expose the planner cost
+   model as a measured quantity (INK_TVER_BASE/INK_TVER_MARG env calibration
+   after each kernel change; planner_recalib.py consumes VERROW dumps to
+   validate against observed acceptance).
+4. **Where batch rows ARE nearly free**: attention/SWA/conv state work scales
+   with total tokens, and trunk weight reads (attention/embeddings/loop
+   control) amortize fully across rows. The MoE expert phase is the ONLY
+   near-linear component — CB server batch sizing should treat the expert
+   phase as the marginal-cost term and everything else as amortized.
+
+This amendment does not obsolete the priority-chain/cut-1-3 architecture;
+it corrects the cost inputs to the scheduling decisions inside it.
