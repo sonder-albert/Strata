@@ -312,6 +312,192 @@ class MergedVerify(unittest.TestCase):
         self.assertGreaterEqual(drafts1[1], drafts0[1])
 
 
+class RowBudget(unittest.TestCase):
+    """PassComposer cut 3: the shared verify-row budget (INK_VERIFY_ROW_CAP, default 16).
+
+    Chain depth is scheduling-only — spec verify accepts the longest matching prefix plus
+    one bonus token regardless of chain length — so ANY cap allocation must produce the
+    identical greedy token stream; only the drafts-offered accounting and the pass-level
+    depth telemetry change. The mock drafter is perfect, so BDONE drafts counters are a
+    deterministic observable of the allocation."""
+
+    SHORT = list(range(30, 50))
+
+    def _spawn(self, env_extra):
+        import os as _os
+        env = dict(_os.environ)
+        env["INK_TEST_DSPARK"] = "1"
+        env.update(env_extra)
+        p = subprocess.Popen([ENGINE], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, env=env)
+        while True:
+            line = p.stdout.readline()
+            if line.startswith("READY "):
+                break
+            if not line:
+                raise AssertionError("engine exited before READY")
+        return p
+
+    def _close(self, p):
+        p.stdin.write("QUIT\n")
+        p.stdin.flush()
+        p.stdin.close()
+        p.wait(timeout=10)
+        err = p.stderr.read()
+        p.stdout.close()
+        p.stderr.close()
+        self.assertEqual(p.returncode, 0, f"engine exit {p.returncode}")
+        return err
+
+    def _gen_solo(self, env_extra, ids, n):
+        """Solo GEN: returns (tokens, (drafts_accepted, drafts_offered), stderr)."""
+        p = self._spawn(env_extra)
+        toks, acc, off = [], 0, 0
+        p.stdin.write(f"GEN {n} " + ",".join(map(str, ids)) + "\n")
+        p.stdin.flush()
+        while True:
+            line = p.stdout.readline()
+            if not line or line.startswith("DONE "):
+                if line:
+                    parts = line.split()
+                    acc, off = int(parts[6]), int(parts[7])
+                break
+            if line.startswith("T "):
+                toks.append(int(line.split()[1]))
+        err = self._close(p)
+        return toks, (acc, off), err
+
+    def test_default_cap_never_binds_deep_solo_chains(self):
+        """INK_SPEC_ND=7 solo chain: default cap 16 admits all 8 rows (depth 7), so the
+        drafts accounting is IDENTICAL to the uncapped run — the cap is a pure ceiling."""
+        t0, d0, _ = self._gen_solo({"INK_SPEC_ND": "7"}, self.SHORT, 24)
+        t1, d1, _ = self._gen_solo({"INK_SPEC_ND": "7", "INK_VERIFY_ROW_CAP": "0"}, self.SHORT, 24)
+        self.assertEqual(t0, t1)
+        self.assertEqual(d0, d1)
+        self.assertGreater(d0[1], 0, "no drafts offered — spec never ran?")
+
+    def test_small_cap_clamps_solo_chain_but_not_output(self):
+        """cap 4 -> depth 3 (4 rows/pass) vs cap 0 depth 7: same tokens, different accounting."""
+        t_uncapped, d_uncapped, err_big = self._gen_solo(
+            {"INK_SPEC_ND": "7", "INK_VERIFY_ROW_CAP": "0", "INK_ROWBUDGET_LOG": "1"}, self.SHORT, 24)
+        t_small, d_small, err_small = self._gen_solo(
+            {"INK_SPEC_ND": "7", "INK_VERIFY_ROW_CAP": "4", "INK_ROWBUDGET_LOG": "1"}, self.SHORT, 24)
+        self.assertEqual(t_uncapped, t_small)
+        self.assertNotEqual(d_uncapped, d_small)
+        # the depth telemetry must show the clamp, not just differ by accident
+        self.assertIn("pass=solo", err_small)
+        self.assertIn("depth=3 ", err_small)
+        self.assertIn("depth=7 ", err_big)
+
+    def test_merged_verify_cap_shares_rows_fairly(self):
+        """Two decoding slots with INK_SPEC_ND=7: uncapped both draft depth 7 (16 rows/pass).
+        cap 8 -> fair share depth 3 each (8 rows/pass). Tokens cold-exact, the depth
+        telemetry shows the allocation, and rows never exceed the cap."""
+        def drive(env_extra):
+            p = self._spawn(env_extra)
+            p.stdin.write("BGEN 0 20 " + ",".join(map(str, self.SHORT)) + "\n")
+            p.stdin.write("BGEN 1 20 " + ",".join(map(str, self.SHORT)) + "\n")
+            p.stdin.flush()
+            toks = []
+            end = __import__('time').monotonic() + 30
+            while __import__('time').monotonic() < end:
+                line = p.stdout.readline()
+                if not line:
+                    break
+                if line.startswith("BT 1 "):
+                    toks.append(int(line.split()[2]))
+                if line.startswith("BDONE 1 "):
+                    break
+            err = self._close(p)
+            return toks, err
+
+        env0 = {"INK_SPEC_ND": "7", "INK_VERIFY_ROW_CAP": "0", "INK_ROWBUDGET_LOG": "1"}
+        env8 = {"INK_SPEC_ND": "7", "INK_VERIFY_ROW_CAP": "8", "INK_ROWBUDGET_LOG": "1"}
+        t_big, err_big = drive(env0)
+        t_small, err_small = drive(env8)
+        self.assertEqual(t_big, t_small)
+        self.assertGreaterEqual(len(t_small), 10)
+        # the depth telemetry must show the allocation, not just differ by accident:
+        # uncapped depth 7, capped-to-fair-share depth 3 (floor(8/2)-1), no rotation.
+        self.assertIn("depth=7 ", err_big)
+        self.assertIn("depth=3 ", err_small)
+        self.assertNotIn("depth=3 ", err_big)
+        self.assertNotIn("rotated=1", err_small)
+        n_pass_big = sum(1 for ln in err_big.splitlines() if "pass=vmerge" in ln)
+        n_pass_small = sum(1 for ln in err_small.splitlines() if "pass=vmerge" in ln)
+        self.assertGreater(n_pass_small, n_pass_big,
+                           "shallower chains must cost more verify passes for the same output")
+        for line in err_small.splitlines():
+            if "rows:verify=" in line:
+                rows = int(line.split("rows:verify=")[1].split()[0])
+                self.assertLessEqual(rows, 8)
+
+    def test_oversubscribed_cap_rotates_without_starving(self):
+        """cap 2 with INK_SPEC_ND=7: even depth-1 chains (2 rows) fit only ONE slot per
+        pass. The rotation cursor must still let both slots finish cold-exact."""
+        env = {"INK_SPEC_ND": "7", "INK_VERIFY_ROW_CAP": "2", "INK_ROWBUDGET_LOG": "1"}
+        p = self._spawn(env)
+        try:
+            p.stdin.write("BGEN 0 12 " + ",".join(map(str, self.SHORT)) + "\n")
+            p.stdin.write("BGEN 1 12 " + ",".join(map(str, self.SHORT)) + "\n")
+            p.stdin.flush()
+            done = set()
+            seen = {0: [], 1: []}
+            end = __import__('time').monotonic() + 30
+            while len(done) < 2 and __import__('time').monotonic() < end:
+                line = p.stdout.readline()
+                if not line:
+                    break
+                if line.startswith("T ") and len(line.split()) == 2:
+                    # admission control-line token: belongs to whichever slot admits later; ignore
+                    pass
+                if line.startswith("BT "):
+                    parts = line.split()
+                    seen[int(parts[1])].append(int(parts[2]))
+                if line.startswith("BDONE "):
+                    done.add(int(line.split()[1]))
+            self.assertEqual(done, {0, 1}, "a slot starved under cap rotation")
+        finally:
+            err = self._close(p)
+        self.assertIn("rotated=1", err, "rotation never fired — the cap was not oversubscribed")
+
+    def test_vmerge_default_budget_parity_and_deduct_knob(self):
+        """vmerge prefill rows: default budget keeps pre-cut-3 numerics; INK_VMERGE_DEDUCT=1
+        opts into the design-pseudocode deduction. Either way tokens stay cold-exact."""
+        LONG = list(range(1, 200))
+
+        def drive(env_extra):
+            e = Engine(dspark=True, env_extra=env_extra)
+            try:
+                e.p.stdin.write("BGEN 0 3 " + ",".join(map(str, LONG)) + "\n")
+                e.p.stdin.write("BGEN 1 12 " + ",".join(map(str, self.SHORT)) + "\n")
+                e.p.stdin.flush()
+                toks = []
+                end = __import__('time').monotonic() + 30
+                admitted = False
+                while __import__('time').monotonic() < end:
+                    line = e.p.stdout.readline()
+                    if not line:
+                        break
+                    if line.startswith("T ") and not admitted:
+                        toks.append(int(line.split()[1]))
+                    if line.startswith("BADM 1 "):
+                        admitted = True
+                    if line.startswith("BT 1 "):
+                        toks.append(int(line.split()[2]))
+                    if line.startswith("BDONE 1 "):
+                        break
+                return toks
+            finally:
+                e.close()
+
+        base = {"INK_VERIFY_MERGE_PREFILL": "1"}
+        ded = {"INK_VERIFY_MERGE_PREFILL": "1", "INK_VMERGE_DEDUCT": "1"}
+        t_base, t_ded = drive(base), drive(ded)
+        self.assertEqual(len(t_base), 12)
+        self.assertEqual(t_base, t_ded)
+
+
 class CopyProp(unittest.TestCase):
     """INK_COPY_PROP=1 serve path: host suffix matcher -> copy_spec_step_greedy verify.
     A suffix >=5 tokens long reappearing earlier in gen_ids triggers a proposal; the mock

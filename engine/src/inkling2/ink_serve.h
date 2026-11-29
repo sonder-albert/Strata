@@ -1118,6 +1118,143 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
     // Fatal = old `return 1` (fatal GPU error).
     enum class PassStatus { Consumed, FallThrough, Fatal };
 
+    // ---- PassComposer cut 3: the row budget becomes one explicit shared object ----
+    //
+    // What this is: the budget arithmetic that used to be improvised inside each pass
+    // (chain depth tiers inside merged verify, token_budget inside the coalesced pass,
+    // a replicated vmerge_budget inside the prefill-merge experiment) is named once here
+    // and consumed by every pass kind:
+    //
+    //   verify_row_cap  (INK_VERIFY_ROW_CAP, default 16, 0 = uncapped): hard ceiling on
+    //       verify rows per pass, from the design doc's cost model (verify rows carry
+    //       expert scatter, ~15ms marginal/row at M>=4 on M1 Max). SoloSpec clamps its
+    //       chain depth to the cap; MergedVerify allocates chain depth per slot as a
+    //       fair share of the cap (see below). The cap is per-pass and per-verify-row
+    //       (the design draft's "<=16 rows/slot" note is subsumed: a slot can never
+    //       exceed its fair share). Default-tiers traffic (<=8 drafting slots) never
+    //       binds, so the cap changes nothing for existing schedules.
+    //   Chain-depth allocation under the cap (merged verify): depth = min(tier depth,
+    //       floor(cap / n_eligible) - 1). When even depth-1 chains do not fit every
+    //       eligible slot, slots at the rotation tail skip drafting this pass and a
+    //       per-server cursor rotates the serving order so no slot starves. Depth is
+    //       NEVER bumped above the tier value: the tiers are the quality/knob contract,
+    //       the cap only ever reduces. Chain depth is scheduling-only (spec verify
+    //       accepts the longest matching prefix + one bonus token), so any allocation
+    //       yields the same greedy stream — only throughput distribution changes.
+    //   Prefill rows in a merged-verify pass do NOT deduct verify rows: the design
+    //       pseudocode's single-pass deduction presumes the unified row pass (cut 3 in
+    //       the original table = verify+prefill in ONE forward), which the priority-chain
+    //       architecture deliberately has not merged. Cross-kind deduction is therefore
+    //       opt-in (INK_VMERGE_DEDUCT=1) and off by default — see the cut-3 report.
+    //   prefill_base = max(chunk_sz, n_active): the one total row budget, consumed by
+    //       the coalesced pass (decode rows first, then fill) and — unchanged in value —
+    //       by the vmerge experiment. prefill_cap clamps it whenever verify rows are
+    //       being served in the same pass.
+    //   INK_ROWBUDGET_LOG=1: per-pass stderr telemetry (slot/depth/row allocation).
+    //
+    // What it is NOT: no row merge across pass kinds (position-exclusivity unchanged),
+    // no change to any default numeric policy, no device-side anything.
+    static const int verify_row_cap = [] {
+        const char* e = std::getenv("INK_VERIFY_ROW_CAP");
+        return e ? std::max(0, std::atoi(e)) : 16;
+    }();
+    static const bool rowbudget_log = std::getenv("INK_ROWBUDGET_LOG") != nullptr;
+    static const bool vmerge_deduct = std::getenv("INK_VMERGE_DEDUCT") != nullptr;
+    // Rotation cursor for verify-cap oversubscription (per-server, like spec_multi's
+    // rr_cursor). Only advances when the cap actually truncates the slot set.
+    int vsub_cursor = 0;
+
+    // cut-3 shared fill: distribute prompt rows of prefilling slots across the batch,
+    // round-robin with budget/min_slot_chunk concentration. `decode_pass` marks the
+    // prompt-final row as a logits row (the coalesced decode contract); the vmerge
+    // experiment never feeds the final row (its logits belong to the coalesced pass),
+    // so for decode_pass=false the fill stops one token short of prompt_len.
+    // Boundary caps (ckpt_at / pin / pxc_next) are identical for both call sites.
+    auto fill_prefill_rows = [&](int budget, bool decode_pass, std::vector<int>& fed_out) {
+        if (budget <= 0) return;
+        std::vector<int> pf_slots;
+        for (int s = 0; s < P; ++s) if (reqs[s].active && reqs[s].prefill_pos < reqs[s].prompt_len) pf_slots.push_back(s);
+        if (pf_slots.empty()) return;
+        int per_slot = std::max(1, budget / static_cast<int>(pf_slots.size()));
+        if (min_slot_chunk > 0 && per_slot < min_slot_chunk) {
+            // Burst of prompts: serve only as many slots as the budget fills with at least
+            // min_slot_chunk tokens each, oldest request first (the rest wait a later step).
+            const int n_take = std::max(1, budget / min_slot_chunk);
+            if (static_cast<int>(pf_slots.size()) > n_take) {
+                std::stable_sort(pf_slots.begin(), pf_slots.end(),
+                                 [&](int a, int b) { return reqs[a].t_start < reqs[b].t_start; });
+                pf_slots.resize(n_take);
+            }
+            per_slot = std::max(1, budget / static_cast<int>(pf_slots.size()));
+        }
+        for (int s : pf_slots) {
+            auto& rq = reqs[s];
+            const int rem = rq.prompt_len - rq.prefill_pos;
+            int take = std::min(decode_pass ? rem : rem - 1, per_slot);
+            // #6627: Pause 1 token before prompt_len so we save the exact prompt-end checkpoint at prompt_len - 1!
+            if (rq.ckpt_pending && rq.prefill_pos < rq.ckpt_at && rq.prefill_pos + take > rq.ckpt_at) {
+                take = rq.ckpt_at - rq.prefill_pos;
+            }
+            if (rq.shared_pending && rq.prefill_pos < rq.pin) {
+                take = std::min(take, rq.pin - rq.prefill_pos);
+            }
+            if (rq.pxc_next > 0 && rq.prefill_pos < rq.pxc_next && rq.prefill_pos + take > rq.pxc_next) {
+                take = rq.pxc_next - rq.prefill_pos;
+            }
+            if (take <= 0) continue;
+            const int img_base = static_cast<int>(merged_img_embeds.size()) / c.hidden;
+            if (!rq.img_embeds.empty()) {
+                merged_img_embeds.insert(merged_img_embeds.end(), rq.img_embeds.begin(), rq.img_embeds.end());
+            }
+            for (int k = 0; k < take; ++k) {
+                const int p_i = rq.prefill_pos + k;
+                const bool is_last = decode_pass && (p_i == rq.prompt_len - 1);
+                int img_idx = (rq.prompt_img_idx[p_i] >= 0) ? (img_base + rq.prompt_img_idx[p_i]) : -1;
+                batch.push(s, p_i, rq.prompt_ids[p_i], is_last, img_idx);
+                if (is_last) logit_slots.push_back(s);
+            }
+            fed_out[s] = take;
+        }
+    };
+
+    // cut-3 shared consume: the prefill-progress update that vmerge replicated from the
+    // coalesced pass — cached_prefix growth, prefill_pos/cur_pos advance, pin/ckpt/pxc
+    // checkpoints, PP lines. One copy now; ms is the pass time both sites attribute.
+    auto consume_prefill_rows = [&](const std::vector<int>& fed, double ms) {
+        for (int s = 0; s < P; ++s) {
+            if (fed[s] <= 0) continue;
+            auto& rq = reqs[s];
+            for (int k = 0; k < fed[s]; ++k) rq.cached_prefix.push_back(rq.prompt_ids[rq.prefill_pos + k]);
+            rq.prefill_pos += fed[s];
+            rq.cur_pos = rq.prefill_pos;
+            rq.prompt_ms += ms;
+            if (rq.shared_pending && rq.prefill_pos == rq.pin) {
+                rq.shared_pending = false;
+                rq.shared_prefix.clear();
+                if (backend.save_shared_checkpoint(rq.slot, rq.pin)) {
+                    rq.shared_prefix.assign(rq.prompt_ids.begin(), rq.prompt_ids.begin() + rq.pin);
+                }
+            }
+            if (rq.ckpt_pending && rq.prefill_pos == rq.ckpt_at) {
+                rq.ckpt_pending = false;
+                if (backend.save_prompt_checkpoint(rq.slot, rq.prefill_pos)) {
+                    rq.prompt_ckpt_prefix.assign(rq.prompt_ids.begin(), rq.prompt_ids.begin() + rq.prefill_pos);
+                }
+            }
+            if (rq.pxc_next > 0 && rq.prefill_pos == rq.pxc_next && rq.prefill_pos < rq.prompt_len) {
+                std::vector<uint8_t> blob;
+                if (backend.export_prompt_state(rq.slot, rq.prefill_pos, blob)) {
+                    pfx_store(rq.prefill_pos, rq.prompt_ids, std::move(blob));
+                }
+                rq.pxc_next += pfx_block;
+            }
+            if (rq.is_solo || !rq.admitted) {
+                const double ppts = ms > 0.0 ? (fed[s] * 1000.0 / ms) : 0.0;
+                proto("PP %d %d %.1f %.1f", rq.prefill_pos, rq.prompt_len, rq.prompt_ms, ppts);
+            }
+        }
+    };
+
     while (true) {
         // 1. Drain all queued stdin commands without blocking while any slot is active
         bool any_active = false;
@@ -1341,9 +1478,17 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
             int32_t draft_ids[8]{};
             std::string derr;
             static const int spec_nd_cap = [] { const char* e = std::getenv("INK_SPEC_ND"); return e ? atoi(e) : 7; }();
-            const int max_d = std::min(spec_nd_cap, rq.max_new - rq.generated - 1);
+            // cut 3: the solo chain verify costs nd+1 rows of the same hard verify-row
+            // budget; clamp the chain so the anchor row always fits within the cap.
+            // (default depth 7 -> 8 rows <= default cap 16: non-binding for existing schedules)
+            const int spec_nd_rows = verify_row_cap > 0 ? std::min(spec_nd_cap, verify_row_cap - 1) : spec_nd_cap;
+            const int max_d = std::min(spec_nd_rows, rq.max_new - rq.generated - 1);
             const double gov_b0 = now_s();
             int nd = backend.dspark_draft(rq.slot, rq.next_tok, rq.cur_pos, max_d, draft_ids, derr);
+            if (rowbudget_log && nd > 0) {
+                fprintf(stderr, "[rowbudget] pass=solo slot=%d depth=%d rows=%d cap=%d\n",
+                        rq.slot, nd, nd + 1, verify_row_cap);
+            }
             if (nd > 0) {
                 backend.snapshot_slot(rq.slot);
                 batch.clear();
@@ -1534,62 +1679,88 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 if (reqs[s].prefill_pos < reqs[s].prompt_len) ++n_pf; else ++n_dec;
             }
             // INK_SPEC_BATCH_PREFILL=1: keep merged verify running while other slots
-            // prefill (verify still rides its own forward_batch; full row-merge is
-            // CB-v2 cut 3). Default off: original conservative gate.
+            // prefill (verify still rides its own forward_batch). Default off: original
+            // conservative gate.
             static const bool spec_batch_prefill = std::getenv("INK_SPEC_BATCH_PREFILL") != nullptr;
-            // INK_VERIFY_MERGE_PREFILL=1 (CB-v2 cut 3): prefill rows ride THE SAME
-            // forward_batch as the verify rows - one weight streaming covers decode
-            // verification AND prompt ingestion. Rows are appended after the verify
-            // rows with want_logits=false (except a prompt-final row), so the verify
-            // consumption indexing (row_off) is untouched. Bookkeeping is replicated
-            // from the coalesced-step prefill path and the coalesced step then skips
-            // the already-fed rows. Byte-exactness A/B: tools/cb_prefillmerge_ab.py.
+            // INK_VERIFY_MERGE_PREFILL=1: prefill rows ride THE SAME forward_batch as the
+            // verify rows - one weight streaming covers decode verification AND prompt
+            // ingestion. Rows are appended after the verify rows with want_logits=false
+            // (never a prompt-final row), so the verify consumption indexing (row_off
+            // over the leading logits rows) is untouched. Since cut 3 the fill and its
+            // bookkeeping run through the SAME helpers the coalesced pass uses; the
+            // coalesced pass re-reads prefill_pos and never re-feeds these rows.
+            // Byte-exactness A/B: tools/cb_prefillmerge_ab.py.
             static const bool verify_merge_prefill = std::getenv("INK_VERIFY_MERGE_PREFILL") != nullptr;
             if ((n_pf == 0 || spec_batch_prefill || verify_merge_prefill) && n_dec > 0) {
                 // draft chains per slot
                 int32_t draft_ids_all[64][8]{};
                 int nd_all[64] = {};
                 int n_spec = 0;
+                // CB-v2 concurrency-tiered chain depth (wave 11 evidence: vLLM Dynamic-SD BS-tiered K,
+                // vllm-metal MTP +20% at conc-1 vs +0% at conc-8). Verify rows cost ~15ms marginal
+                // on M1 Max — far above GPU-server economics — so the default tiers are aggressive:
+                // n_spec 1-2 -> depth 4 (unchanged), 3-4 -> 2, 5+ -> 1. INK_SPEC_NDT=spec,2t,3t,...
+                // overrides the table; INK_SPEC_ND forces a flat cap as before.
+                static const std::vector<int> spec_nd_tiers = [] {
+                    std::vector<int> t{4, 4, 2, 1};   // index: min(n_spec-1, 3) — 1..2 slots, 3, 4, 5+
+                    const char* e = std::getenv("INK_SPEC_NDT");
+                    if (e) {
+                        t.clear();
+                        std::string v(e);
+                        size_t pos = 0;
+                        while (pos < v.size()) {
+                            size_t comma = v.find(',', pos);
+                            t.push_back(atoi(v.substr(pos, comma == std::string::npos ? comma : comma - pos).c_str()));
+                            if (comma == std::string::npos) break;
+                            pos = comma + 1;
+                        }
+                    }
+                    return t;
+                }();
+                static const int spec_nd_flat = [] { const char* e = std::getenv("INK_SPEC_ND"); return e ? atoi(e) : 0; }();
+                // cut 3: spec-eligible slots are collected ONCE per pass (the per-slot
+                // eligibility inputs — active/prefill_pos/cur_pos/sampling/max_new — do
+                // not change during drafting), then the chain depth is allocated as a
+                // fair share of the shared verify-row budget before any drafting runs.
+                std::vector<int> spec_slots;
                 for (int s = 0; s < P; ++s) {
                     auto& rq = reqs[s];
                     if (!rq.active) continue;
                     if (rq.prefill_pos < rq.prompt_len) continue;  // still reading its prompt
                     if (rq.cur_pos + 8 >= eff_max_ctx) continue;
                     if (!rq.s.greedy() || rq.s.penalties()) continue;
-                    // CB-v2 concurrency-tiered chain depth (wave 11 evidence: vLLM Dynamic-SD BS-tiered K,
-                    // vllm-metal MTP +20% at conc-1 vs +0% at conc-8). Verify rows cost ~15ms marginal
-                    // on M1 Max — far above GPU-server economics — so the default tiers are aggressive:
-                    // n_spec 1-2 -> depth 4 (unchanged), 3-4 -> 2, 5+ -> 1. INK_SPEC_NDT=spec,2t,3t,...
-                    // overrides the table; INK_SPEC_ND forces a flat cap as before.
-                    static const std::vector<int> spec_nd_tiers = [] {
-                        std::vector<int> t{4, 4, 2, 1};   // index: min(n_spec-1, 3) — 1..2 slots, 3, 4, 5+
-                        const char* e = std::getenv("INK_SPEC_NDT");
-                        if (e) {
-                            t.clear();
-                            std::string v(e);
-                            size_t pos = 0;
-                            while (pos < v.size()) {
-                                size_t comma = v.find(',', pos);
-                                t.push_back(atoi(v.substr(pos, comma == std::string::npos ? comma : comma - pos).c_str()));
-                                if (comma == std::string::npos) break;
-                                pos = comma + 1;
-                            }
+                    if (rq.max_new - rq.generated - 1 < 1) continue;
+                    spec_slots.push_back(s);
+                }
+                const int n_spec_eligible = static_cast<int>(spec_slots.size());
+                const int spec_nd_env = spec_nd_flat > 0 ? spec_nd_flat
+                    : spec_nd_tiers[std::min(std::max(n_spec_eligible - 1, 0), (int)spec_nd_tiers.size() - 1)];
+                // Verify-row budget sharing: depth = min(tier depth, floor(cap / n) - 1).
+                // A chain of depth d costs d+1 rows (anchor + d drafts), so a fair share
+                // never exceeds the hard cap. When even depth-1 chains cannot fit every
+                // eligible slot, the tail slots skip drafting this pass and the cursor
+                // rotates the order so the budget is shared across passes, not just
+                // within one. cap=0 disables sharing entirely (the pre-cut-3 behavior:
+                // tiers alone, no hard ceiling).
+                bool rotated = false;
+                int depth_alloc = spec_nd_env;
+                if (verify_row_cap > 0 && n_spec_eligible > 0) {
+                    depth_alloc = std::min(spec_nd_env, verify_row_cap / n_spec_eligible - 1);
+                    if (depth_alloc < 1) {
+                        depth_alloc = 1;
+                        const int n_fit = std::max(1, verify_row_cap / 2);
+                        if (n_fit < n_spec_eligible) {
+                            if (vsub_cursor >= n_spec_eligible) vsub_cursor = 0;
+                            std::rotate(spec_slots.begin(), spec_slots.begin() + vsub_cursor, spec_slots.end());
+                            spec_slots.resize(n_fit);
+                            vsub_cursor = (vsub_cursor + n_fit) % n_spec_eligible;
+                            rotated = true;
                         }
-                        return t;
-                    }();
-                    static const int spec_nd_flat = [] { const char* e = std::getenv("INK_SPEC_ND"); return e ? atoi(e) : 0; }();
-                    // count spec-eligible slots first: the tier key is how many chains will share this pass
-                    int n_spec_eligible = 0;
-                    for (int s2 = 0; s2 < P; ++s2) {
-                        auto& rq2 = reqs[s2];
-                        if (!rq2.active || rq2.prefill_pos < rq2.prompt_len) continue;
-                        if (rq2.cur_pos + 8 >= eff_max_ctx) continue;
-                        if (!rq2.s.greedy() || rq2.s.penalties()) continue;
-                        if (rq2.max_new - rq2.generated - 1 >= 1) ++n_spec_eligible;
                     }
-                    const int spec_nd_env = spec_nd_flat > 0 ? spec_nd_flat
-                        : spec_nd_tiers[std::min(std::max(n_spec_eligible - 1, 0), (int)spec_nd_tiers.size() - 1)];
-                    const int max_d = std::min(spec_nd_env, rq.max_new - rq.generated - 1);
+                }
+                for (int s : spec_slots) {
+                    auto& rq = reqs[s];
+                    const int max_d = std::min(depth_alloc, rq.max_new - rq.generated - 1);
                     if (max_d < 1) continue;
                     std::string derr;
                     int nd = backend.dspark_draft(rq.slot, rq.next_tok, rq.cur_pos, max_d, draft_ids_all[s], derr);
@@ -1621,49 +1792,29 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                     std::vector<int> vmerge_fed(P, 0);
                     if (verify_merge_prefill && n_pf > 0) {
                         static const int vmerge_cap = [] { const char* e = std::getenv("INK_VMERGE_CAP"); return e ? atoi(e) : 0; }();
-                        int vmerge_budget = vmerge_cap > 0 ? vmerge_cap : chunk_sz;
-                        std::vector<int> pf_slots;
-                        for (int s = 0; s < P; ++s) if (reqs[s].active && reqs[s].prefill_pos < reqs[s].prompt_len) pf_slots.push_back(s);
-                        if (!pf_slots.empty()) {
-                            int per_slot = std::max(1, vmerge_budget / static_cast<int>(pf_slots.size()));
-                            if (min_slot_chunk > 0 && per_slot < min_slot_chunk) {
-                                const int n_take = std::max(1, vmerge_budget / min_slot_chunk);
-                                if (static_cast<int>(pf_slots.size()) > n_take) {
-                                    std::stable_sort(pf_slots.begin(), pf_slots.end(),
-                                                     [&](int a, int b) { return reqs[a].t_start < reqs[b].t_start; });
-                                    pf_slots.resize(n_take);
-                                }
-                                per_slot = std::max(1, vmerge_budget / static_cast<int>(pf_slots.size()));
-                            }
-                            merged_img_embeds.clear();
-                            for (int s : pf_slots) {
-                                auto& rq = reqs[s];
-                                const int rem = rq.prompt_len - rq.prefill_pos;
-                                int take = std::min(rem - 1, per_slot);   // rem-1: never the prompt-final row here
-                                if (rq.ckpt_pending && rq.prefill_pos < rq.ckpt_at && rq.prefill_pos + take > rq.ckpt_at) {
-                                    take = rq.ckpt_at - rq.prefill_pos;
-                                }
-                                if (rq.shared_pending && rq.prefill_pos < rq.pin) {
-                                    take = std::min(take, rq.pin - rq.prefill_pos);
-                                }
-                                if (rq.pxc_next > 0 && rq.prefill_pos < rq.pxc_next && rq.prefill_pos + take > rq.pxc_next) {
-                                    take = rq.pxc_next - rq.prefill_pos;
-                                }
-                                if (take <= 0) continue;
-                                const int img_base = static_cast<int>(merged_img_embeds.size()) / c.hidden;
-                                if (!rq.img_embeds.empty()) {
-                                    merged_img_embeds.insert(merged_img_embeds.end(), rq.img_embeds.begin(), rq.img_embeds.end());
-                                }
-                                for (int k = 0; k < take; ++k) {
-                                    const int p_i = rq.prefill_pos + k;
-                                    int img_idx = (rq.prompt_img_idx[p_i] >= 0) ? (img_base + rq.prompt_img_idx[p_i]) : -1;
-                                    batch.push(s, p_i, rq.prompt_ids[p_i], false, img_idx);
-                                    ++row_count;
-                                }
-                                vmerge_fed[s] = take;
-                            }
-                            if (!merged_img_embeds.empty()) batch.img_embeds = merged_img_embeds.data();
-                        }
+                        // cut 3: the prefill budget is computed from the shared row budget
+                        // (prefill_base = max(chunk_sz, n_active), clamped by prefill_cap
+                        // whenever verify rows ride the same pass) and filled by the same
+                        // helper the coalesced pass uses. Numerically parity-preserving:
+                        // prefill_base >= chunk_sz always and mock/Metal default
+                        // min_slot_chunk/prefill_cap make the extra clamps no-ops.
+                        // INK_VMERGE_DEDUCT=1 opts into the design-pseudocode semantics
+                        // (verify rows deduct from the budget) — see the cut-3 header.
+                        int vmerge_budget = vmerge_cap > 0 ? vmerge_cap : std::max(chunk_sz, n_active);
+                        if (prefill_cap > 0) vmerge_budget = std::min(vmerge_budget, prefill_cap);
+                        if (vmerge_deduct) vmerge_budget = std::max(0, vmerge_budget - row_count);
+                        merged_img_embeds.clear();
+                        fill_prefill_rows(vmerge_budget, /*decode_pass=*/false, vmerge_fed);
+                        for (int s = 0; s < P; ++s) row_count += vmerge_fed[s];
+                        if (!merged_img_embeds.empty()) batch.img_embeds = merged_img_embeds.data();
+                    }
+                    if (rowbudget_log) {
+                        int vr = 0;
+                        for (int s = 0; s < P; ++s) if (nd_all[s] > 0) vr += nd_all[s] + 1;
+                        int pf_rows = 0;
+                        for (int s = 0; s < P; ++s) pf_rows += vmerge_fed[s];
+                        fprintf(stderr, "[rowbudget] pass=vmerge eligible=%d depth=%d rows:verify=%d prefill=%d cap=%d rotated=%d\n",
+                                n_spec_eligible, depth_alloc, vr, pf_rows, verify_row_cap, rotated ? 1 : 0);
                     }
                     // Verify on fused argmax when every drafted slot is greedy + penalty-free
                     // (same path as single-slot verify): logits never materialize; 4B per row.
@@ -1704,41 +1855,10 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                     }
                     const double spec_ms = (now_s() - spec_t0) * 1000.0;
                     // vmerge bookkeeping: the prefill rows that rode this forward are consumed -
-                    // replicate the coalesced-step update (cached_prefix growth, prefill_pos,
-                    // cur_pos, pin/ckpt checkpoints, PP lines). The coalesced step below then
-                    // re-reads prefill_pos and never re-feeds these rows.
-                    for (int s = 0; s < P; ++s) {
-                        if (vmerge_fed[s] <= 0) continue;
-                        auto& rq = reqs[s];
-                        for (int k = 0; k < vmerge_fed[s]; ++k) rq.cached_prefix.push_back(rq.prompt_ids[rq.prefill_pos + k]);
-                        rq.prefill_pos += vmerge_fed[s];
-                        rq.cur_pos = rq.prefill_pos;
-                        rq.prompt_ms += spec_ms;
-                        if (rq.shared_pending && rq.prefill_pos == rq.pin) {
-                            rq.shared_pending = false;
-                            rq.shared_prefix.clear();
-                            if (backend.save_shared_checkpoint(rq.slot, rq.pin)) {
-                                rq.shared_prefix.assign(rq.prompt_ids.begin(), rq.prompt_ids.begin() + rq.pin);
-                            }
-                        }
-                        if (rq.ckpt_pending && rq.prefill_pos == rq.ckpt_at) {
-                            rq.ckpt_pending = false;
-                            if (backend.save_prompt_checkpoint(rq.slot, rq.prefill_pos)) {
-                                rq.prompt_ckpt_prefix.assign(rq.prompt_ids.begin(), rq.prompt_ids.begin() + rq.prefill_pos);
-                            }
-                        }
-                        if (rq.pxc_next > 0 && rq.prefill_pos == rq.pxc_next && rq.prefill_pos < rq.prompt_len) {
-                            std::vector<uint8_t> blob;
-                            if (backend.export_prompt_state(rq.slot, rq.prefill_pos, blob)) {
-                                pfx_store(rq.prefill_pos, rq.prompt_ids, std::move(blob));
-                            }
-                            rq.pxc_next += pfx_block;
-                        }
-                        if (rq.is_solo || !rq.admitted) {
-                            const double ppts = spec_ms > 0.0 ? (vmerge_fed[s] * 1000.0 / spec_ms) : 0.0;
-                            proto("PP %d %d %.1f %.1f", rq.prefill_pos, rq.prompt_len, rq.prompt_ms, ppts);
-                        }
-                    }
+                    // cut 3: the SAME consume_prefill_rows the coalesced pass uses (no more
+                    // replicated copy). The coalesced pass then re-reads prefill_pos and
+                    // never re-feeds these rows.
+                    consume_prefill_rows(vmerge_fed, spec_ms);
                     // verify per slot
                     int row_off = 0;
                     bool any_emitted = false;
@@ -1899,52 +2019,10 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         // that chunk, so the decoding slots keep their cadence while a long prompt is read (a 2048-token chunk was ~0.5 s per decode token).
         if (prefill_cap > 0 && !logit_slots.empty()) token_budget = std::min(token_budget, prefill_cap);
 
-        // Then fill remaining budget with chunked-prefill tokens across prefilling slots (round-robin!)
-        if (token_budget > 0) {
-            std::vector<int> pf_slots;
-            for (int s = 0; s < P; ++s) if (reqs[s].active && reqs[s].prefill_pos < reqs[s].prompt_len) pf_slots.push_back(s);
-            if (!pf_slots.empty()) {
-                int per_slot = std::max(1, token_budget / static_cast<int>(pf_slots.size()));
-                if (min_slot_chunk > 0 && per_slot < min_slot_chunk) {
-                    // Burst of prompts: serve only as many slots as the budget fills with at least
-                    // min_slot_chunk tokens each, oldest request first (the rest wait a later step).
-                    const int n_take = std::max(1, token_budget / min_slot_chunk);
-                    if (static_cast<int>(pf_slots.size()) > n_take) {
-                        std::stable_sort(pf_slots.begin(), pf_slots.end(),
-                                         [&](int a, int b) { return reqs[a].t_start < reqs[b].t_start; });
-                        pf_slots.resize(n_take);
-                    }
-                    per_slot = std::max(1, token_budget / static_cast<int>(pf_slots.size()));
-                }
-                for (int s : pf_slots) {
-                    auto& rq = reqs[s];
-                    const int rem = rq.prompt_len - rq.prefill_pos;
-                    int take = std::min(rem, per_slot);
-                    // #6627: Pause 1 token before prompt_len so we save the exact prompt-end checkpoint at prompt_len - 1!
-                    if (rq.ckpt_pending && rq.prefill_pos < rq.ckpt_at && rq.prefill_pos + take > rq.ckpt_at) {
-                        take = rq.ckpt_at - rq.prefill_pos;
-                    }
-                    if (rq.shared_pending && rq.prefill_pos < rq.pin) {
-                        take = std::min(take, rq.pin - rq.prefill_pos);
-                    }
-                    if (rq.pxc_next > 0 && rq.prefill_pos < rq.pxc_next && rq.prefill_pos + take > rq.pxc_next) {
-                        take = rq.pxc_next - rq.prefill_pos;
-                    }
-                    const int img_base = static_cast<int>(merged_img_embeds.size()) / c.hidden;
-                    if (!rq.img_embeds.empty()) {
-                        merged_img_embeds.insert(merged_img_embeds.end(), rq.img_embeds.begin(), rq.img_embeds.end());
-                    }
-                    for (int k = 0; k < take; ++k) {
-                        const int p_i = rq.prefill_pos + k;
-                        const bool is_last = (p_i == rq.prompt_len - 1);
-                        int img_idx = (rq.prompt_img_idx[p_i] >= 0) ? (img_base + rq.prompt_img_idx[p_i]) : -1;
-                        batch.push(s, p_i, rq.prompt_ids[p_i], is_last, img_idx);
-                        if (is_last) logit_slots.push_back(s);
-                    }
-                    prefill_fed[s] = take;
-                }
-            }
-        }
+        // Then fill remaining budget with chunked-prefill tokens across prefilling slots
+        // (round-robin) - cut 3: the shared fill helper; decode_pass=true so the prompt-final
+        // row is a logits row for the decode machinery of this pass.
+        fill_prefill_rows(token_budget, /*decode_pass=*/true, prefill_fed);
         if (!merged_img_embeds.empty()) batch.img_embeds = merged_img_embeds.data();
         };
 
@@ -1999,39 +2077,8 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         const double step_ms = (now_s() - t_step0) * 1000.0;
 
         // Update prefill progress & emit PP lines (+ save prompt-end checkpoint at prompt_len - 1 for #6627!)
-        for (int s = 0; s < P; ++s) {
-            if (prefill_fed[s] > 0) {
-                auto& rq = reqs[s];
-                for (int k = 0; k < prefill_fed[s]; ++k) rq.cached_prefix.push_back(rq.prompt_ids[rq.prefill_pos + k]);
-                rq.prefill_pos += prefill_fed[s];
-                rq.cur_pos = rq.prefill_pos;
-                rq.prompt_ms += step_ms;
-                if (rq.shared_pending && rq.prefill_pos == rq.pin) {
-                    rq.shared_pending = false;
-                    rq.shared_prefix.clear();
-                    if (backend.save_shared_checkpoint(rq.slot, rq.pin)) {
-                        rq.shared_prefix.assign(rq.prompt_ids.begin(), rq.prompt_ids.begin() + rq.pin);
-                    }
-                }
-                if (rq.ckpt_pending && rq.prefill_pos == rq.ckpt_at) {
-                    rq.ckpt_pending = false;
-                    if (backend.save_prompt_checkpoint(rq.slot, rq.prefill_pos)) {
-                        rq.prompt_ckpt_prefix.assign(rq.prompt_ids.begin(), rq.prompt_ids.begin() + rq.prefill_pos);
-                    }
-                }
-                if (rq.pxc_next > 0 && rq.prefill_pos == rq.pxc_next && rq.prefill_pos < rq.prompt_len) {
-                    std::vector<uint8_t> blob;
-                    if (backend.export_prompt_state(rq.slot, rq.prefill_pos, blob)) {
-                        pfx_store(rq.prefill_pos, rq.prompt_ids, std::move(blob));
-                    }
-                    rq.pxc_next += pfx_block;
-                }
-                if (rq.is_solo || !rq.admitted) {
-                    const double ppts = step_ms > 0.0 ? (prefill_fed[s] * 1000.0 / step_ms) : 0.0;
-                    proto("PP %d %d %.1f %.1f", rq.prefill_pos, rq.prompt_len, rq.prompt_ms, ppts);
-                }
-            }
-        }
+        // cut 3: the shared consume helper - vmerge already ran the same update through it.
+        consume_prefill_rows(prefill_fed, step_ms);
 
         struct SampleProf {
             bool on; double t0, fwd_ms; int rows; const InkBackend* bck;
@@ -2148,8 +2195,10 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         // A pass returning FallThrough yields to the next candidate within the same iteration
         // (the if-chain's fall-through contract); Fatal is the old `return 1`.
         // Because passes are position-exclusive (a consumed verify advances cur_pos past the
-        // chain), later cuts that merge rows across pass kinds must budget rows here, at this
-        // single decision point, instead of editing the executors.
+        // chain), a future unified row pass merges rows here, at this single decision point,
+        // instead of editing the executors. Cut 3 already centralizes the row BUDGET above
+        // the loop (verify_row_cap fair-share allocation + the shared prefill fill/consume);
+        // what remains positional is only which pass consumes a token position.
         {
             PassStatus st = PassStatus::FallThrough;
             if (solo_spec_gate()) st = run_solo_spec_pass();
