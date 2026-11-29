@@ -18,6 +18,7 @@
 #include <cstring>
 #include <numeric>
 #include <random>
+#include <filesystem>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -154,6 +155,7 @@ struct InkMetalRunner {
     mtl::Pipeline p_sconv4_tree, p_sconv4_attn_res_tree, p_sconv4_mlp_add_tree, p_sconv4_tree_commit;
     mtl::Pipeline p_qr_clip_tau, p_kv_store_f16, p_kv_store_tree_f16, p_kv_tree_commit_f16;
     mtl::Pipeline p_relpos_gqa, p_relpos_gqa_splitk, p_relpos_gqa_splitk_red, p_relpos_tree_gqa_splitk;
+    mtl::Pipeline p_attn_tap_ref;  // INK_ATTN_TAP: debug-only attention-probability tap
     mtl::Pipeline p_router_topk8, p_router_topk8_plan_m1, p_softcap, p_argmax_rows, p_argmax_prob;
 
     mtl::Pipeline p_dsp_mix, p_dsp_ctx_kv, p_dsp_ctx_kv_tree, p_dsp_ctx_kv_tree_commit, p_dsp_init_bf16, p_dsp_init_q8;
@@ -224,6 +226,10 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
     mtl::Buffer b_cat, b_ctrl_gate;        // [max_batch, 4608], [max_batch, 64]
     mtl::Buffer b_q, b_k_raw, b_v_raw, b_k, b_v, b_r, b_kd_taps, b_vd_taps;
     mtl::Buffer b_sinks, b_gate_attn, b_attn_out, b_attn_part_o, b_attn_part_ml, b_wo_raw, b_wo;
+    mtl::Buffer b_attn_tap, b_attn_tap_sink;   // INK_ATTN_TAP: [8 slots, 8 rows, 24 heads, swa_ring] fp32 probs
+    static constexpr int kTapMaxSlots = 8;     // max simultaneously tapped visits
+    static constexpr int kTapRowCap = 8;       // tap gated to M <= 8
+    bool attn_tap_enabled = std::getenv("INK_ATTN_TAP") != nullptr;  // capture gate; dir from INK_ATTN_TAP
     mtl::Buffer b_mlp_in, b_r_logits, b_topk_idx, b_topk_w;
     mtl::Buffer b_topk_trace;            // [48, MB, top_k] per-visit expert ids when INK_TRACE_EXPERTS is set
     mtl::Buffer b_moe_uexp, b_moe_uoff, b_moe_ucnt, b_moe_pairs, b_moe_meta, b_moe_tiles;
@@ -382,6 +388,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         p_relpos_gqa_splitk   = cx->pipeline(lib_ops, "ink_relpos_gqa_splitk");
         p_relpos_gqa_splitk_red = cx->pipeline(lib_ops, "ink_relpos_gqa_splitk_reduce");
         p_relpos_tree_gqa_splitk = cx->pipeline(lib_ops, "ink_relpos_tree_gqa_splitk");
+        p_attn_tap_ref        = cx->pipeline(lib_ops, "ink_attn_tap_ref");
         p_router_topk8        = cx->pipeline(lib_ops, "ink_router_topk8");
         p_router_topk8_plan_m1 = cx->pipeline(lib_ops, "ink_router_topk8_plan_m1");
         p_softcap             = cx->pipeline(lib_ops, "ink_softcap_f32");
@@ -588,6 +595,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         b_attn_out     = cx->alloc(MB * (c.n_head * c.head_dim) * 4);
         b_attn_part_o  = cx->alloc(32ul * c.n_head * 8ul * c.head_dim * 4);
         b_attn_part_ml = cx->alloc(32ul * c.n_head * 8ul * 2ul * 4);
+        b_attn_tap      = cx->alloc((size_t)kTapMaxSlots * kTapRowCap * c.n_head * swa_ring * 4);
+        b_attn_tap_sink = cx->alloc((size_t)kTapMaxSlots * kTapRowCap * c.n_head * 4);
         b_wo_raw       = cx->alloc(MB * D * 4);
         b_wo        = cx->alloc(MB * D * 4);
 
@@ -1346,6 +1355,67 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         }();
 
         std::vector<int> visit_start;   // ds index where each visit begins, INK_SEGPROF
+
+        // INK_ATTN_TAP=<dir>: debug-only attention-probability capture for cross-pass
+        // correlation measurement (GLM-style pass-index reuse probe). Tapped visits get an
+        // extra ink_attn_tap_ref dispatch right after the fused attention; after run_graph
+        // completes, the per-position softmax masses (indexed by ring slot) are dumped to
+        // <dir>/attn_tap_v<V>.bin records. Gated to M <= 8 rows, single slot, non-tree.
+        // INK_ATTN_TAP_VISITS overrides the default target set (comma-separated visit ids).
+        static const char* attn_tap_dir_env = std::getenv("INK_ATTN_TAP");
+        const bool attn_tap_on = attn_tap_enabled &&
+                                 !is_tree && M <= kTapRowCap && n_active_slots == 1;
+        int tap_slot_of[64];
+        int tap_visit_list[8];
+        int n_tap_targets = 0;
+        for (int i = 0; i < 64; ++i) tap_slot_of[i] = -1;
+        if (attn_tap_on) {
+            static int cached_visits[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+            static int cached_n = -1;
+            if (cached_n < 0) {
+                cached_n = 0;
+                if (const char* ov = std::getenv("INK_ATTN_TAP_VISITS")) {
+                    std::string spec(ov);
+                    size_t at = 0;
+                    while (at < spec.size() && cached_n < kTapMaxSlots) {
+                        size_t nx = spec.find(',', at);
+                        std::string one = spec.substr(at, nx == std::string::npos ? nx : nx - at);
+                        if (!one.empty()) {
+                            int v = std::atoi(one.c_str());
+                            if (v >= 0 && v < c.n_visits) cached_visits[cached_n++] = v;
+                        }
+                        if (nx == std::string::npos) break;
+                        at = nx + 1;
+                    }
+                } else {
+                    // Default: first SWA loop-core physical layer + first global loop-core
+                    // physical layer, each across passes 0/1/2. Visits: pass p, core layer
+                    // ip is visit c.core_start + p*(c.core_end-c.core_start) + (ip-c.core_start).
+                    const int ncore = c.core_end - c.core_start;
+                    int swa_ip = -1, glob_ip = -1;
+                    for (int ip = c.core_start; ip < c.core_end; ++ip) {
+                        if (swa_ip < 0 && c.is_swa[ip]) swa_ip = ip;
+                        if (glob_ip < 0 && !c.is_swa[ip]) glob_ip = ip;
+                    }
+                    for (int ip : {swa_ip, glob_ip}) {
+                        if (ip < 0) continue;
+                        for (int p_idx = 0; p_idx < c.num_passes && cached_n < kTapMaxSlots; ++p_idx) {
+                            cached_visits[cached_n++] = c.core_start + p_idx * ncore + (ip - c.core_start);
+                        }
+                    }
+                }
+                if (attn_tap_dir_env) {
+                    fprintf(stderr, "[ink ATTN_TAP] dir=%s targets (%d):", attn_tap_dir_env, cached_n);
+                    for (int i = 0; i < cached_n; ++i) fprintf(stderr, " v%d", cached_visits[i]);
+                    fprintf(stderr, " ring=%d rows<=%d\n", swa_ring, kTapRowCap);
+                }
+            }
+            n_tap_targets = cached_n;
+            for (int i = 0; i < cached_n; ++i) {
+                tap_visit_list[i] = cached_visits[i];
+                if (cached_visits[i] >= 0 && cached_visits[i] < 64) tap_slot_of[cached_visits[i]] = i;
+            }
+        }
         auto run_visit = [&](int ip, int visit, int pass_idx, bool has_msgs) {
             visit_start.push_back((int)ds.size());
             // Capture DSpark tap if visit in {5, 23, 41}
@@ -1823,6 +1893,35 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 }
             }
 
+
+            // INK_ATTN_TAP: reference attention-probability capture for this visit.
+            // Reads the same post-clip q/r + just-stored KV as the fused kernels above;
+            // the fused flash paths never materialize weights, so this debug-only kernel
+            // recomputes the softmax scoring. barrier=true (Dispatch default) orders it
+            // after the KV store of this visit.
+            if (attn_tap_on && !is_tree && visit < 64 && tap_slot_of[visit] >= 0) {
+                InkAttnArgs aa{};
+                aa.M = M;
+                aa.is_swa = is_swa ? 1 : 0;
+                aa.swa_win = c.swa_win;
+                aa.rel_extent = c.rel_extent;
+                aa.kv_stride = visit_kv_stride[visit];
+                aa.kv_fp8 = 0;
+                aa.scale = 1.0f / std::sqrt((float)c.head_dim);
+                aa.pad = swa_ring;  // tap output ring width (positions indexed mod swa_ring)
+                mtl::Dispatch dt;
+                dt.p = &p_attn_tap_ref;
+                dt.grid[0] = (uint32_t)M; dt.grid[1] = (uint32_t)c.n_head; dt.tg[0] = 128;
+                dt.args = {mtl::Arg::B(b_q), mtl::Arg::B(b_r),
+                           mtl::Arg::B(mod->rel_proj_t_f16_buf, (size_t)ip * 1025 * 16 * 2),
+                           mtl::Arg::B(b_sinks),
+                           mtl::Arg::B(kv_k[visit]),
+                           mtl::Arg::B(b_slot_ids), mtl::Arg::B(b_pos),
+                           mtl::Arg::B(b_attn_tap), mtl::Arg::B(b_attn_tap_sink),
+                           mtl::Arg::V(aa), mtl::Arg::V(tap_slot_of[visit])};
+                ds.push_back(std::move(dt));
+            }
+
             // Output projection wo_ud + FUSED 4-tap attn_sconv + residual/block update (kills 56+ barriers/tok!)
             if (use_mpp && use_mpp_trunk_f16 && M >= mpp_trunk_min_m) {
                 push_f32_to_f16(ds, mtl::Arg::B(b_attn_out), mtl::Arg::B(b_mpp_x_f16), M * 3072, true);
@@ -2295,6 +2394,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                            step.compute_logits && !is_tree && !step.is_tree &&
                            !step.want_topk && !step.capture_taps && !step.record_verify_ring &&
                            step.logits_rows.empty() && step.logits_last_only_idx < 0 &&
+                           !attn_tap_enabled &&
                            num_passes_eff >= 2 && c.num_passes >= 3;
         std::vector<int> ee_cuts;      // ds index ending each early pass (check already appended)
 
@@ -2776,6 +2876,71 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             last_gpu_ms = gpu * 1e3;
         } else {
             last_gpu_ms = cx->run_graph(ds) * 1e3;
+        }
+        if (attn_tap_on) {
+            static long tap_seq = 0;
+            static bool tap_meta_done = false;
+            const std::string dd = attn_tap_dir_env ? std::string(attn_tap_dir_env) : std::string("attn_tap_out");
+            std::error_code ec;
+            std::filesystem::create_directories(dd, ec);
+            const int ring = swa_ring;
+            const size_t row_stride = (size_t)c.n_head * (size_t)ring;
+            if (!tap_meta_done) {
+                tap_meta_done = true;
+                std::string mp = dd + "/attn_tap_meta.json";
+                FILE* mf = std::fopen(mp.c_str(), "w");
+                if (mf) {
+                    std::fprintf(mf, "{\"format\":1,\"n_head\":%d,\"ring\":%d,\"row_cap\":%d,\"dtype\":\"float32\",\"index\":\"ring_slot (pos %% ring)\",\"targets\":[",
+                                 c.n_head, ring, kTapRowCap);
+                    for (int ti = 0; ti < n_tap_targets; ++ti) {
+                        const int v = tap_visit_list[ti];
+                        const int ip = c.phys_for_visit(v);
+                        const int ncore = c.core_end - c.core_start;
+                        int pass_idx = 0;
+                        if (v >= c.core_start && v < c.core_start + c.num_passes * ncore)
+                            pass_idx = (v - c.core_start) / ncore;
+                        std::fprintf(mf, "%s{\"visit\":%d,\"pass\":%d,\"phys_layer\":%d,\"is_swa\":%d,\"kv_stride\":%d}",
+                                     ti ? "," : "", v, pass_idx, ip, c.is_swa[ip] ? 1 : 0, visit_kv_stride[v]);
+                    }
+                    std::fprintf(mf, "]}\n");
+                    std::fclose(mf);
+                }
+            }
+            for (int ti = 0; ti < n_tap_targets; ++ti) {
+                const int v = tap_visit_list[ti];
+                const int ip = c.phys_for_visit(v);
+                const int ncore = c.core_end - c.core_start;
+                int pass_idx = 0;
+                if (v >= c.core_start && v < c.core_start + c.num_passes * ncore)
+                    pass_idx = (v - c.core_start) / ncore;
+                std::string fp = dd + "/attn_tap_v" + std::to_string(v) + ".bin";
+                FILE* f = std::fopen(fp.c_str(), "ab");
+                if (!f) continue;
+                int32_t hdr[16] = {};
+                hdr[0] = 0x41545031;   // 'ATP1'
+                hdr[1] = 1;            // version
+                hdr[2] = v;
+                hdr[3] = pass_idx;
+                hdr[4] = ip;
+                hdr[5] = c.is_swa[ip] ? 1 : 0;
+                hdr[6] = (int32_t)tap_seq;
+                hdr[7] = M;
+                hdr[8] = c.n_head;
+                hdr[9] = ring;
+                std::fwrite(hdr, 4, 16, f);
+                std::fwrite(step.pos.data(), 4, (size_t)M, f);
+                std::fwrite(step.tok_ids.data(), 4, (size_t)M, f);
+                const float* probs = b_attn_tap.as<float>() + (size_t)ti * kTapRowCap * row_stride;
+                const float* sinks = b_attn_tap_sink.as<float>() + (size_t)ti * kTapRowCap * c.n_head;
+                for (int m = 0; m < M; ++m) {
+                    std::fwrite(probs + (size_t)m * row_stride, 4, row_stride, f);
+                }
+                for (int m = 0; m < M; ++m) {
+                    std::fwrite(sinks + (size_t)m * c.n_head, 4, (size_t)c.n_head, f);
+                }
+                std::fclose(f);
+            }
+            ++tap_seq;
         }
         if (std::getenv("INK_FUSE_DEBUG")) {
             const uint32_t* dd = b_moe_done.as<uint32_t>();

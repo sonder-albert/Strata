@@ -1008,6 +1008,113 @@ kernel void ink_relpos_gqa_splitk_reduce(
 }
 
 // ============================================================================
+// 6d. DEBUG-ONLY attention-probability tap (INK_ATTN_TAP, cross-pass correlation)
+//     Recomputes the EXACT relpos+sink softmax scoring of ink_relpos_sink_gqa for
+//     one (row, head) per threadgroup and writes the normalized per-position
+//     probabilities to a host-readable buffer, indexed by ring slot (k % swa_ring).
+//     Weights are never materialized by the production flash kernels, so this is a
+//     separate reference path: reads K twice-plus, no V, gated to M <= 8 rows.
+//     Used ONLY for offline measurement (GLM-style cross-pass index reuse probe).
+//     NOT a production dispatch: do not wire into hot paths without a cost audit.
+// grid (M, 24, 1), 128 threads (4 simdgroups, keys strided by sg over 4 groups)
+// ============================================================================
+kernel void ink_attn_tap_ref(
+    device const float* q_buf        [[buffer(0)]],  // [M, 24, 128] post-clip Q
+    device const float* r_buf        [[buffer(1)]],  // [M, 24, 16] post-clip rel vec
+    device const half* rel_proj_t    [[buffer(2)]],  // [1025, 16] half, per-layer offset applied by host
+    device const float* sinks_buf    [[buffer(3)]],  // [M, 24]
+    device const half* k_cache       [[buffer(4)]],  // [max_slots, kv_stride, 8, 128]
+    device const int* slot_ids       [[buffer(5)]],  // [M]
+    device const int* pos_buf        [[buffer(6)]],  // [M]
+    device float* tap_out            [[buffer(7)]],  // [slot, row_cap, 24, swa_ring] fp32 probs (zero-filled gaps)
+    device float* tap_sink           [[buffer(8)]],  // [slot, row_cap, 24] fp32 sink masses
+    constant InkAttnArgs& A          [[buffer(9)]],
+    constant int& tap_slot           [[buffer(10)]], // tap buffer slot index (row_cap fixed at 8)
+    uint2 tgp  [[threadgroup_position_in_grid]],
+    uint sg    [[simdgroup_index_in_threadgroup]],
+    uint lane  [[thread_index_in_simdgroup]]) {
+    threadgroup float sh_m[4];
+    threadgroup float sh_l[4];
+    threadgroup float sh_r[16];
+
+    const int m = int(tgp.x), h = int(tgp.y);
+    const int kh = h / 3;  // 24:8 GQA
+    const int slot = slot_ids[m];
+    const int qpos = pos_buf[m];
+
+    if (sg == 0 && lane < 16) {
+        sh_r[lane] = r_buf[((size_t)m * INK_NH + h) * INK_DREL + lane];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const float4 qv = ((device const float4*)(q_buf + ((size_t)m * INK_NH + h) * INK_HD))[lane] * A.scale;
+    const int k_start = A.is_swa ? max(0, qpos - A.swa_win + 1) : 0;
+    const int k_end = qpos + 1;
+    const size_t slot_kv_base = (size_t)slot * A.kv_stride;
+
+    // score of key k, identical to ink_relpos_sink_gqa / ink_relpos_gqa_splitk
+    auto score_of = [&](int k) -> float {
+        const int kidx = A.is_swa ? (k % A.kv_stride) : k;
+        const size_t kv_off = ((slot_kv_base + kidx) * INK_NKV + kh) * INK_HD;
+        const float4 kv = float4(((device const half4*)(k_cache + kv_off))[lane]);
+        float sc = simd_sum(dot(qv, kv));
+        const int dist = min(qpos - k, A.rel_extent);
+        float rb = (lane < 16) ? (sh_r[lane] * float(rel_proj_t[(size_t)dist * 16 + lane])) : 0.0f;
+        sc += simd_sum(rb);
+        return sc;
+    };
+
+    // Pass 1: per-SG partial max, merge across the 4 simdgroups
+    float pm = -1e30f;
+    for (int k = k_start + int(sg); k < k_end; k += 4) pm = max(pm, score_of(k));
+    if (lane == 0) sh_m[sg] = pm;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float gm = max(max(sh_m[0], sh_m[1]), max(sh_m[2], sh_m[3]));
+
+    // Pass 2: per-SG partial sum exp(sc - gm), merge, then fold in the sink
+    float pl = 0.0f;
+    for (int k = k_start + int(sg); k < k_end; k += 4) pl += exp(score_of(k) - gm);
+    if (lane == 0) sh_l[sg] = pl;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float gl = sh_l[0] + sh_l[1] + sh_l[2] + sh_l[3];
+    const float sink_logit = sinks_buf[(size_t)m * INK_NH + h];
+    gl += exp(sink_logit - gm);
+    const float inv = 1.0f / gl;
+
+    // Pass 3: recompute logits once more and write normalized probabilities,
+    // indexed by ring slot (k % swa_ring). Slots OUTSIDE the current window are
+    // zeroed so a short-window row never inherits stale mass from a longer one
+    // (the host reuses the same buffer across forwards). Writing (p > 0 ? p : 0)
+    // for slot-valid keys first, then zero-filling the rest of the ring row.
+    // tap_out row stride = INK_NH * swa_ring; swa_ring is encoded in A.pad by the host.
+    const int ring = A.pad;
+    const size_t out_base = (((size_t)tap_slot * 8u + (size_t)m) * INK_NH + (size_t)h) * (size_t)ring;
+    for (int k = k_start + int(sg); k < k_end; k += 4) {
+        const float p = exp(score_of(k) - gm) * inv;
+        if (lane == 0) tap_out[out_base + (size_t)((uint)k % (uint)ring)] = (p == p) ? p : 0.0f;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    {
+        // zero-fill ring slots no valid key covers (cooperative across the threadgroup)
+        const int lo = k_start, hi = k_end;
+        const int tid = int(sg) * 32 + int(lane);
+        for (int ks = tid; ks < ring; ks += 128) {
+            // a ring slot ks is covered iff some valid key k in [lo, hi) maps to it mod ring;
+            // since hi - lo <= swa_win <= ring, coverage is exactly k in [lo,hi) residues.
+            bool covered = false;
+            // window width <= ring => at most one valid key per slot; test the two neighbors cheaply
+            // by checking whether ks is hit by any k in [lo, hi): k = lo + ((ks - lo) mod ring), then in-range?
+            int k = lo + (int)(((uint)(ks - lo)) % (uint)ring);
+            if (k >= lo && k < hi) covered = true;
+            if (!covered) tap_out[out_base + (size_t)ks] = 0.0f;
+        }
+    }
+    if (sg == 0 && lane == 0) {
+        tap_sink[((size_t)tap_slot * 8u + (size_t)m) * INK_NH + (size_t)h] = exp(sink_logit - gm) * inv;
+    }
+}
+
+// ============================================================================
 // 7. Exact F32 Top-8 / 128 Sigmoid Router (bias used for selection ONLY!)
 //    r_logits [M, 128] F32, r_bias [128] F32 -> topk_idx [M, 8], topk_w [M, 8]
 //    grid (M, 1, 1), 128 threads

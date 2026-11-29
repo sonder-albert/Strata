@@ -439,6 +439,7 @@ int main(int argc, char** argv) {
     bool do_par_sweep = false;
     bool do_warm = true;
     int agree_n = 0;
+    int attnprobe_n = 0;
     float ee_tau = 0.0f;
     bool do_topk_check = false;
     bool do_lin_sf4_check = false;
@@ -473,6 +474,7 @@ int main(int argc, char** argv) {
         else if (a == "--bench") do_bench = true;
         else if (a == "--par-sweep") { do_par_sweep = true; if (max_slots < 64) max_slots = 64; }
         else if (a == "--agree") agree_n = atoi(nxt().c_str());
+        else if (a == "--attnprobe") attnprobe_n = atoi(nxt().c_str());
         else if (a == "--ee") ee_tau = (float)atof(nxt().c_str());
         else if (a == "--topk-check") do_topk_check = true;
         else if (a == "--lin-sf4-check") do_lin_sf4_check = true;
@@ -804,6 +806,11 @@ int main(int argc, char** argv) {
             runner.reset_slot(0);
             std::vector<int32_t> ar(S);
             std::vector<float> pr(S);
+            std::vector<float> nll(S, 0.0f);
+            const bool dump_nll = std::getenv("INK_AGREE_DUMP") != nullptr;
+            const int Vu = mod.man.c.vocab_unpadded;
+            std::vector<float> lgbuf;
+            if (dump_nll) lgbuf.resize((size_t)64 * Vu);
             double t0 = mtl::now_s();
             for (int base = 0; base < S; base += 64) {
                 const int m = std::min(64, S - base);
@@ -819,9 +826,25 @@ int main(int argc, char** argv) {
                     st.logits_rows[i] = i;
                 }
                 st.compute_logits = true;
-                if (!runner.forward_batch(st, nullptr, ar.data() + base, err, pr.data() + base)) {
+                if (!runner.forward_batch(st, dump_nll ? lgbuf.data() : nullptr,
+                                          ar.data() + base, err, pr.data() + base)) {
                     fprintf(stderr, "[ERROR] agree forward p=%d: %s\n", p, err.c_str());
                     return 1;
+                }
+                if (dump_nll) {
+                    // logits row k predicts stream[base + k + 1]; exact gold-token NLL
+                    for (int k = 0; k < m; ++k) {
+                        const int gi = base + k + 1;
+                        if (gi >= S) continue;
+                        const float* row = lgbuf.data() + (size_t)k * Vu;
+                        const int32_t gold = stream[gi];
+                        if (gold < 0 || gold >= Vu) continue;
+                        float mx = row[0];
+                        for (int v = 1; v < Vu; ++v) mx = std::max(mx, row[v]);
+                        double se = 0.0;
+                        for (int v = 0; v < Vu; ++v) se += std::exp((double)row[v] - mx);
+                        nll[base + k] = (float)(std::log(se) - ((double)row[gold] - mx));
+                    }
                 }
             }
             tf_ms[p] = (mtl::now_s() - t0) * 1e3;
@@ -834,6 +857,9 @@ int main(int argc, char** argv) {
                 fp = std::string(dd) + "/prob_p" + std::to_string(p) + ".bin";
                 f = std::fopen(fp.c_str(), "wb");
                 if (f) { std::fwrite(pb[p].data(), sizeof(float), pb[p].size(), f); std::fclose(f); }
+                fp = std::string(dd) + "/nll_p" + std::to_string(p) + ".bin";
+                f = std::fopen(fp.c_str(), "wb");
+                if (f) { std::fwrite(nll.data(), sizeof(float), nll.size(), f); std::fclose(f); }
             }
         }
         // Metrics over generated rows: argmax at stream row i predicts stream[i+1].
@@ -858,6 +884,62 @@ int main(int argc, char** argv) {
         }
         // pass-3 batched argmax should equal greedy-decoded ref tokens ~1.000;
         // a gap here reproduces host-verify-style divergence.
+    }
+
+    if (attnprobe_n > 0) {
+        // Cross-pass attention-correlation probe (GLM-style pass-index reuse):
+        // 1) greedy-decode attnprobe_n tokens from --ids (full 3-pass, draft off) for a
+        //    natural model-distribution stream, with the attention tap DISABLED;
+        // 2) teacher-force the prompt+generated stream in M=8 chunks with INK_ATTN_TAP
+        //    active, dumping per-position softmax masses for the tapped visits
+        //    (default: first SWA + first global core layer x passes 0/1/2).
+        // Requires INK_ATTN_TAP=<dir>; analysis in tools/crosspass_attn_measure.py.
+        if (!std::getenv("INK_ATTN_TAP")) {
+            fprintf(stderr, "[ERROR] --attnprobe requires INK_ATTN_TAP=<dir>\n");
+            return 2;
+        }
+        runner.attn_tap_enabled = false;
+        std::vector<int32_t> ref_ids;
+        double pm = 0, dm = 0; int acc = 0, off = 0;
+        runner.pass_override = 0;
+        if (!run_greedy_decode(runner, 0, custom_ids, attnprobe_n, false, ref_ids, pm, dm, acc, off, err, 0)) {
+            fprintf(stderr, "[ERROR] attnprobe ref decode: %s\n", err.c_str());
+            return 1;
+        }
+        std::vector<int32_t> stream = custom_ids;
+        stream.insert(stream.end(), ref_ids.begin(), ref_ids.end());
+        const int S = (int)stream.size();
+        // dump the stream alongside the taps for the analyzer
+        {
+            std::string fp = std::string(std::getenv("INK_ATTN_TAP")) + "/stream.bin";
+            FILE* f = std::fopen(fp.c_str(), "wb");
+            if (f) { std::fwrite(stream.data(), sizeof(int32_t), stream.size(), f); std::fclose(f); }
+        }
+        runner.attn_tap_enabled = true;
+        runner.reset_slot(0);
+        const double t0 = mtl::now_s();
+        const int chunk = 8;
+        for (int base = 0; base < S; base += chunk) {
+            const int m = std::min(chunk, S - base);
+            InkBatchStep st;
+            st.M = m;
+            st.slot_ids.assign(m, 0);
+            st.pos.resize(m);
+            st.tok_ids.resize(m);
+            for (int i = 0; i < m; ++i) {
+                st.pos[i] = base + i;
+                st.tok_ids[i] = stream[base + i];
+            }
+            st.compute_logits = false;
+            if (!runner.forward_batch(st, nullptr, nullptr, err)) {
+                fprintf(stderr, "[ERROR] attnprobe tf forward: %s\n", err.c_str());
+                return 1;
+            }
+        }
+        const double tf_ms = (mtl::now_s() - t0) * 1e3;
+        runner.attn_tap_enabled = false;
+        printf("[ATTNPROBE] prompt=%zu gen=%d stream=%d | ref_decode=%.0f ms tf_forward=%.0f ms | taps in %s\n",
+               custom_ids.size(), attnprobe_n, S, dm, tf_ms, std::getenv("INK_ATTN_TAP"));
     }
 
     if (ee_tau > 0.0f) {

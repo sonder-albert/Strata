@@ -27,8 +27,12 @@ def serve_batch(jobs, parallel, gen, env_extra, gen_kwargs=''):
     """jobs: list of (rid, ids). Returns {rid: token list}"""
     env = dict(os.environ)
     env.update(env_extra)
-    p = subprocess.Popen([EXE, '--serve', '--native', MODEL, '--draft', 'off',
-                          '--parallel', str(parallel), '--max-context', '2048'],
+    kv = env_extra.pop('GSM8K_KV', None)
+    cli = [EXE, '--serve', '--native', MODEL, '--draft', 'off',
+           '--parallel', str(parallel), '--max-context', '2048']
+    if kv:
+        cli += ['--kv', kv]
+    p = subprocess.Popen(cli,
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, text=True, env=env)
     while True:
