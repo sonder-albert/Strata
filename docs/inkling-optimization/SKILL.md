@@ -2420,3 +2420,18 @@ SNAP positions (64 default, 256 past 8K ctx) -> rollback(q) cuts to ANY snapshot
 position keeping K/V of positions < q. This is the prefix-cache + spec-rollback
 primitive in one: later requests sharing a hashed prefix keep KV + nearest conv
 snapshot. Directly relevant to our spec_multi slot rollback and shared_prefix path.
+
+## hf-bf16 checkpoint READY (2026-11-29 ~09:25)
+
+- `~/dageno-modelbench/hf-orig/model-00001-of-00001.safetensors` = 19,526,019,168 B
+  complete + header-verified (148,408-B header + 19,525,870,752-B payload).
+- `~/dageno-modelbench/hf-bf16/model.safetensors` = 52.8GB bf16 (1116 tensors,
+  1042 BF16 + 74 F32). Feeds engram_eval_local (watcher armed, waits kernel),
+  loopgate adapt, latentmoe train, and hf AutoModelForImageTextToText loading.
+- Watcher bug fixed live: hf_wait_convert.sh compared file size to tensor-bytes
+  (19525870752) — real size has +148416 header. Killed + ran converter in held
+  session; engram_eval_when_ready needed the "written" marker appended manually
+  (its grep pointed at an empty log). Document so future watchers stat the
+  actual target or use a done-marker file, never a byte count.
+- mkengine_bench (megakernel-zoo ref engine) staged behind mk_run.sh: runs
+  after strata A/B once GPU recovers, on hf-orig (native format).
