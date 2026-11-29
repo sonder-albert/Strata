@@ -3344,3 +3344,23 @@ Interpretation:
 
 Also notable: llama.cpp needed 24 min for 150 problems × gen 320 on M1 Max with Q4_K_M —
 that's llama.cpp's loop implementation speed reference for the strata comparison.
+
+### SF4 expert kernel decode — VALIDATED correct (wave 13d addendum)
+
+Cross-validation method: GGUF q4_K dequantized experts as an independent requantization of
+the same underlying fp32 weights. For hf-unbound layer-0 expert-0 w13, rows decoded with the
+Metal kernel's exact math (lo-nibble first, scale index k//16, outer = amax/denom) correlate
+with GGUF rows at **r = 0.9974-0.9976** for every probe (rows 1,2,5,100,1152,1500), once the
+row permutation is accounted for (HF packs gate rows even, up rows odd — stride-2 interleave;
+GGUF concatenates). hi-first control correlates at ~0.00 — nibble order proven, scale indexing
+proven, outer-scale magnitude proven (std ratio 1.0015). Correlation ceiling is quantization
+noise itself (q4_K≈4.5bit vs nvfp4≈4.25bit): two independent 4-bit quantizations of the same
+weights cannot correlate higher than ~0.997.
+
+**Consequence: the SF4 decode kernel is innocent.** The remaining suspects for 38.7%:
+  a. nvfp4 quantization itself degrades unbound's expert distributions (GGUF q4K friendlier),
+  b. trunk-path values (attention/controllers) interacting with strata's loop execution.
+The trunk/expert bisect (queue10) now has a cleaner hypothesis space.
+
+Note: HF w13 row layout = gate rows even indices, up rows odd (rg=2r, ru=2r+1) — matches the
+kernel's indexing exactly (sf4_w13_chunk_s lines 2485-2489).
