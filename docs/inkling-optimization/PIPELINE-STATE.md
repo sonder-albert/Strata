@@ -11,11 +11,17 @@ capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 queue8 (passcollapse forensics, raw_repro_fixed, passes*_fixed retest) →
 queue9 MATH-500 → queue10 unbound bisect → queue11 dspark promotion A/B →
 queue12 llama Prime → queue13 cross-pass KV 3-probe + VERROW near-tie →
-queue14 safety+fp8-byteprobe+EE → queue15 NIAH fp16/fp8.
+queue14 safety+fp8-byteprobe+EE → queue15 NIAH fp16/fp8 →
+queue16 MMLU(n1500)+ARC-C(full) generative MC harness (mc_eval.py, pushed 1f664b87b).
+(queue17 LoopCD sweep was armed then KILLED: duplicate of the shelved negative
+result at SKILL.md:2868-2870 — do not re-arm without a genuinely different protocol.)
 
-**Kaggle (2 slots full)**: loopgate + ctrlgate running. Queued: fpsolve-repl
-(含决定性 down2 arm, watcher auto-pushes on slot-free) → engram re-push
-(watchdog leg5, fixed kernel) → dsa-graft → latentmoe (watchdog leg2 order).
+**Kaggle (2 slots full)**: loopgate + ctrlgate running. Watchdog leg2 push
+order: loopgate → ctrlgate → dsa-graft → latentmoe. fpsolve-repl has its own
+watcher (fpsolve-push screen). engram re-push = watchdog leg5. NOTE: dsa-graft
+is capability-motivated only (wave8 speed verdict NEGATIVE at 4K ctx) — NIAH
+(queue15) is its deployment evidence; if Kaggle GPU hours tighten, drop
+dsa-graft from the leg2 sequence before latentmoe.
 
 **Colab**:全站 GPU 容量危机 (since 11-17, official acknowledgment); gpuacq
 daemon (screen `gpuacq`) hunting T4, auto-bootstraps on acquisition —
