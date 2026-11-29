@@ -19,28 +19,39 @@ import json, sys
 import numpy as np
 
 D = 2304
+
+def _bf16_to_fp32(arr):
+    # numpy lacks bf16; safetensors may hand back raw uint16 bits for bf16 tensors
+    if arr.dtype == np.uint16 or str(arr.dtype) == 'bfloat16':
+        u = arr.view(np.uint16).astype(np.uint32) << 16
+        return u.view(np.float32)
+    return _bf16_to_fp32(arr)
+
 UNPADDED = 200058
 
 
 def load_unembed():
+    # torch framework: safetensors numpy path cannot represent bf16
+    import torch
     from safetensors import safe_open
     path = '/Users/sonder/dageno-modelbench/hf-bf16/model.safetensors'
-    with safe_open(path, framework='numpy') as f:
+    with safe_open(path, framework='pt') as f:
         for k in f.keys():
             if 'unembed' in k:
-                arr = f.get_tensor(k)
-                print('unembed:', k, arr.shape, arr.dtype, file=sys.stderr)
-                return arr.astype(np.float32)
+                t = f.get_tensor(k)
+                print('unembed:', k, tuple(t.shape), t.dtype, file=sys.stderr)
+                return t.float().numpy()
     raise RuntimeError('unembed not found')
 
 
 def load_norm():
     from safetensors import safe_open
     path = '/Users/sonder/dageno-modelbench/hf-bf16/model.safetensors'
-    with safe_open(path, framework='numpy') as f:
+    import torch  # noqa
+    with safe_open(path, framework='pt') as f:
         for k in f.keys():
             if k.endswith('llm.norm.weight'):
-                return f.get_tensor(k).astype(np.float32)
+                return f.get_tensor(k).float().numpy()
     raise RuntimeError('norm not found')
 
 
