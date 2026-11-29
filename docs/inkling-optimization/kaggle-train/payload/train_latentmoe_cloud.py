@@ -160,28 +160,33 @@ class LatentMoE(nn.Module):
 
 
 def svd_basis(moe_blocks, l):
-    """Shared latent bases from stacked expert weights.
+    """Shared latent bases via per-layer GRAM accumulation (no giant stack).
 
-    W_dn [H,l]: dominant INPUT subspace = top-l right SVs of stacked gate_up
-    rows [sum E*2I, H] (+ router rows). z = W_dn^T x keeps the directions the
-    experts/router actually read.
-    W_up [H,l]: dominant OUTPUT subspace = top-l left SVs of stacked down_proj
-    columns [H, sum E*I]. y = W_up out_l reconstructs expert outputs on the
-    directions they actually write.
+    Stacking all experts for an SVD is infeasible (Gin ~ 7M x H, Gout ~ H x 3.5M
+    on the real model). Instead accumulate the [H,H] second-moment matrices:
+        C_in  = sum_layers ( G^T G + R^T R )   -> W_dn = top-l eigvecs
+        C_out = sum_layers ( D D^T )           -> W_up = top-l eigvecs
+    where G=gate_up [E*2I,H], R=router [E,H], D=down_proj [H,E*I].
+    Eigenvectors of the Gram = the same top singular directions as a global SVD.
     """
-    gin, gout = [], []
+    H = None
+    C_in = None
+    C_out = None
     for m in moe_blocks:
-        gin.append(m.experts.gate_up_proj.detach().float().reshape(-1, m.experts.hidden_dim))
-        gin.append(m.gate.weight.detach().float())                    # router reads x too
-        # down_proj[e] [H,I]; stack over experts as [H, E*I]
-        gout.append(m.experts.down_proj.detach().float().reshape(
-            m.experts.hidden_dim, -1))
-    Gin = torch.cat(gin, 0)                        # [N_in, H]
-    Gout = torch.cat(gout, 1)                      # [H, N_out]
-    _, _, Vh = torch.linalg.svd(Gin, full_matrices=False)
-    W_dn = Vh[:l].T.contiguous()                   # [H,l]
-    Uo, _, _ = torch.linalg.svd(Gout, full_matrices=False)
-    W_up = Uo[:, :l].contiguous()                  # [H,l]
+        G = m.experts.gate_up_proj.detach().float().reshape(-1, m.experts.hidden_dim)  # [E*2I,H]
+        R = m.gate.weight.detach().float()                                            # [E,H]
+        D = m.experts.down_proj.detach().float().reshape(m.experts.hidden_dim, -1)     # [H,E*I]
+        if C_in is None:
+            H = G.shape[1]
+            C_in = torch.zeros(H, H)
+            C_out = torch.zeros(H, H)
+        C_in += G.T @ G + R.T @ R
+        C_out += D @ D.T
+    # top-l eigenvectors (largest eigenvalues) of each Gram
+    evals_in, evecs_in = torch.linalg.eigh(C_in)     # ascending
+    W_dn = evecs_in[:, -l:].flip(-1).contiguous()    # [H,l] largest first
+    evals_out, evecs_out = torch.linalg.eigh(C_out)
+    W_up = evecs_out[:, -l:].flip(-1).contiguous()
     return W_dn, W_up
 
 
