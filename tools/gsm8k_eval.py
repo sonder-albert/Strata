@@ -144,10 +144,14 @@ def main():
         detail.append({'rid': rid, 'gold': g, 'pred': pred, 'ok': ok, 'ntok': len(toks),
                        'head': text[:400], 'tail': text[-400:]})
     acc = correct / max(1, total)
-    print(f'RESULT lcd={args.lcd} n={total} correct={correct} acc={acc:.4f} time={dt:.0f}s tok_total={ntok} tok/s={ntok/max(1,dt):.1f}')
+    crashed = sum(1 for r in detail if r['ntok'] == 0)
+    crash_note = f' CRASHED_ROWS={crashed} (zero-token rows: engine died, these are NOT wrong answers)' if crashed else ''
+    print(f'RESULT lcd={args.lcd} n={total} correct={correct} acc={acc:.4f} time={dt:.0f}s tok_total={ntok} tok/s={ntok/max(1,dt):.1f}{crash_note}')
     if args.out:
         with open(args.out, 'w') as f:
-            json.dump({'lcd': args.lcd, 'n': total, 'correct': correct, 'acc': acc, 'time_s': dt, 'tok_per_s': ntok/max(1,dt), 'stderr_tail': err_tail, 'detail': detail}, f)
+            json.dump({'lcd': args.lcd, 'n': total, 'correct': correct, 'acc': acc, 'time_s': dt, 'tok_per_s': ntok/max(1,dt), 'stderr_tail': err_tail, 'detail': detail,
+                       'protocol': {'gen': args.gen, 'temp': args.temp, 'seed': args.seed, 'parallel': args.parallel, 'env': args.env, 'model': MODEL},
+                       'crashed_rows': crashed}, f)
 
 if __name__ == '__main__':
     main()

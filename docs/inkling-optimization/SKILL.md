@@ -3609,3 +3609,16 @@ Beauvoir 调研报告 `research/survey-wave11.md`(arXiv 编号经官方 API 逐�
 5. **agentic KV 分层只取两思想**:session-aware eviction(零成本)+ 写一次不可变块 session 连续布局;SnapKV/H2O 稀疏 eviction 判不适用(瓶颈是权重流不是 KV)。
 6. **fidelity 加外部基线**:byte-exact 只管调度不变性,cut 0 之外加跨实现 greedy 比对(PyTorch 参考)。
 7. 生态:DSpark/DFlash2 已被 vLLM Speculators 官方认领,跟踪 vllm-project/speculators 上游参考实现。
+
+## Wave 13l — eval/trajectory forensics (Pascal): 变 pass 崩盘确认为真崩 + harness 修复 (2026-11-29 night)
+
+报告 `research/traj-and-eval-forensics.md`。关键判决:
+
+1. **passes1/2 崩盘是质量真崩,不是 gen768 截断混淆**——决定性证据:baseline 中 24 道 115-312 token 自然 EOS 且答对的题,passes1 下 21 道冲到 768 cap、仅 1 道仍对。少 pass 下模型丧失 EOS 能力,pred 塌缩成「1」「28」两个值占 40%+(baseline 有 81 个不同 pred)——数值复读循环。**fp8 回归假设 H1 对 passes 表的污染风险大幅下降(但不排除 EE/parallel1 腿),变 pass 质量结论成立。**
+2. **截断混淆方向相反**:截断压的是 baseline 自己(自然结束子集 acc 85.7% vs 顶 cap 子集 59.8%)——**gen320 一直在低估模型质量**。passes3/gen768 控制腿判读规则:先比顶 cap 率/pred=None 率/unique pred 三个机制指标,再比 acc。
+3. **harness 两处已修(本次提交)**:结果 json 现在记录 protocol(gen/temp/seed/parallel/env/model);零 token 行(引擎崩溃)单独计数 CRASHED_ROWS 并显式标注「不是答错」——之前 ee0.90/ee0.95/prefpass1 的 OOM 崩溃被静默记为 0 分,与真答错无法区分。
+4. **run1 trajectory 不能直接用于 GRPO**:87.5% 顶 cap、32% 严重死循环、无 per-token logprobs、finish 字段全缺、干净样本仅 16/120。只能用于管线冒烟和负样本。
+5. **prompt 池只有 46.9% 纯数值答案**,符号表达式占 35%——reward 判定器(sympy 等价/judge)是 GRPO 前置缺口,与 cap 并列。run2 检查清单在报告内。
+
+### 推论:评测口径修复优先级
+gen768(或 1536)+ 机制指标先行成为新纪律;GRPO reward 设计前必须先解决符号答案判定;trajectory 采集需要 logprobs 与 finish reason 字段(collect_trajectories.py 待改)。
