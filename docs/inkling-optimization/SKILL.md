@@ -3984,3 +3984,14 @@ hf-bf16 1116 tensors 键名/形状审计（纯 header 读取，不加载权重�
 2. **唯一硬缺口：attn_res kernel 是 sm90+ CUTLASS TMA/PDL 专属，零 fallback**——不移植模型无法 forward；语义简单（per-token softmax 加权组合），100-200 行 triton/torch 移植可解，列为 spike 第 0.5 关（半天-1 天）
 3. **官方 varloop 研究模型坐实**：`thinkingmachines/TML-d24-varloop-research`（Apache 2.0）是官方可变 pass 模型，llama.cpp GGUF `--override-kv inkling2_loop.loop.count` 选 pass 数——**FP-Solve/变 pass 实验应该用官方 varloop 权重做底座而不是在 fixed-3-pass Mini 上硬改**，这是变 pass 研究线的重要资产
 4. 风险：上游 Inkling 支持很新（11 月下旬），与 NeMo RL 分支 pin 的 sglang/torch 版本有张力，依赖解析是环境构建主要工程量；triton attention 正确性完整但 rel-bias 流重叠优化 FA4-only——sm80 吞吐下限按 1500 tok/s 心理准备
+
+### Wave 23 补充 6：draft 温度标定判死——生产语义下增益恒等于零（2026-11-30 00:35，Socrates 实跑）
+
+完整报告 `research/draft-temp-calibration.md`（480 anchors × 7 位置，管线保真度逐位验证）。
+
+**判决：温度标定对生产管线增益恒等于零——比"不足 3%"更彻底的死法。** 生产引擎 verify 是 greedy argmax 逐位匹配（ink_metal_backend.mm），正温度缩放不改变 argmax，数学上无效，GPU 复测不必要。
+- underconfidence 假设确认且极端：draft T=1 熵 3.55 vs target 0.19（18 倍），T≈0.25 尺度完美对齐——但尺度对齐救不了接受率，因为 **draft argmax 在 64% 的位置上根本不是 target argmax，温度改变不了排序**
+- 即使 probabilistic 上界语义下最优 T=0.2 也只有 chain7 1.89 vs 北极星 4.8-4.96
+- **附带发现 1**：gen 区 acceptance alpha 0.40-0.48 远高于 prompt 区 0.19-0.28——后续 acceptance 测量必须按 is_generated 拆分，混算会系统性低估
+- **附带发现 2**：npz 每会话恰好 5 窗，stride 采样必须避开 5 的倍数否则全部混叠进纯 prompt 窗（采样坑记录）
+- mtp_ft 欠训练（Kaggle 日志 CE 2.4-7.4 震荡未收敛）——训练收敛同时提升排序和锐度，**HSM/HSGD/NarrowSpec 训练路线是唯一杠杆，wave13 4a 优先级上调确认**
