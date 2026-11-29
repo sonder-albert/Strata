@@ -3550,3 +3550,50 @@ overhead implied). Consequences:
   draft depth is a config knob. If confirmed, trimming chain depth is free speed.
 - nanoattention's r* shape (their D-cut) is the same math with different constants — validating
   the transferability of the verify-economics framework from survey wave 6.
+
+## Wave 13j — zsh heredoc silent-skip bomb + fp8-commit regression suspicion + EE=0 anomaly (2026-11-29 night)
+
+### zsh `$PY -` heredoc bomb: nearly killed the entire redo chain silently
+`$PY - > log 2>&1 << 'PYEOF'` (and the reverse redir order) is a **zsh parse error**
+("redirection with no command"). Worse than a clean failure: zsh executes the script
+line-by-line, so lines BEFORE the error run fine, the failing line is silently SKIPPED,
+and the heredoc body then executes as raw shell commands — producing garbage output
+with no error anywhere. This exact mechanism explains the garbled raw_repro.log
+("VERDICT: hf raw garbage?" + BrokenPipe traceback) in the wave13b post-mortem: it was
+never the engine, it was the python never having run. Affected and FIXED in-place:
+gpu_redo.sh leg3, gpu_queue8.sh legs 1-2, gpu_queue11.sh smoke leg, gpu_queue4/6/7.sh,
+passcollapse_probe.sh, fpsolve_express_eval.sh, gpu_queue3.sh. Working form
+(syntax-checked AND runtime-verified): `$PY /dev/stdin > log 2>&1 << 'PYEOF'`.
+zsh parses scripts incrementally, so editing the file of a RUNNING script fixes the
+not-yet-reached legs — the redo chain was repaired in flight. **Rule: any zsh script
+with heredoc-python must pass `zsh -n` before being queued, and `$VAR -` as a command
+line is forbidden; use `$VAR /dev/stdin`.**
+
+### fp8-commit regression suspicion (open, discriminating evidence already queued)
+Timeline: lcd0 baseline (64.7%, mean 298 ntok, 0 at-cap, normal termination) ran 12:59
+on the PRE-fp8 binary. The fp8 KV commit f2805f7b6 landed 17:00. Every gsm8k eval on
+the POST-fp8 binary since has been catastrophic (passes2 0.7%, passes1 1.3%, EE=0 0/80
+with ALL rows at the 768 cap — i.e. never terminating). The passes1/2 collapse has an
+independent explanation (OOD depth), but **EE=0 is semantically a no-op — it should
+reproduce the 64.7% baseline exactly.** Two live hypotheses:
+  H1 fp16 regression: the fp8 commit's kernel changes (uchar cache pointers + runtime
+    kv_fp8 branch) broke the fp16 path numerically — e.g. a stride/offset arithmetic
+    error that only halves allocation in fp8 mode but mis-strides in BOTH, or a shader
+    recompile behavior change. Hegel's verification was compile+mock+codec-unit only;
+    no real-GPU fp16 A/B ever ran.
+  H2 harness/protocol artifact: parallel=1 + temp0.6 + full-vocab sampling derails into
+    repetition-never-EOS at long horizons, while gen320 runs truncate early enough to
+    still extract correct #### answers (inflating them). lcd0's at-cap=0 at max 320 is
+    consistent with either.
+Discriminators already in flight: queue8's passes3/gen768 control (parallel 4, post-fp8
+binary — near-0 implicates H1 or the gen768 regime, ~65% clears both); fp8kv_ab's fp16
+control leg (direct H1 test); passcollapse_probe.sh (new standalone probe, captures RAW
+OUTPUT TEXT for passes3/2 greedy+t06 — classifies repetition-loop vs derail vs
+never-right, which the json detail rows can't because they lack text).
+**Until these land, treat ALL post-17:00 quality numbers as suspect, including the
+variable-pass quality table.**
+
+### Queue-chain lesson reinforced (second instance)
+Same class as the vacuous copy-prop leg and the requant done-marker: a gate that can't
+fail isn't a gate, and a leg that can't run isn't a result. zsh -n is now mandatory
+pre-queue hygiene.
