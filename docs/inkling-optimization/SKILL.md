@@ -3060,3 +3060,37 @@ From research/engram-training-data.md (primary sources: arXiv 2605.20948, 2601.0
 ### Automation
 - 30-min heartbeat automation `inkling-research-heartbeat` ACTIVE: keeps research/Kaggle/GPU-queue
   moving, notifies only on real decisions or user-action-needed.
+
+## Wave 11 (2026-11-29 evening): LoopCD final verdict + wave-10 synthesis
+
+### LoopCD — premise ALIVE but knob USELESS, sealed
+- Pass-level teacher-forced NLL probe (400-token prompt + 120 generated rows, sq10):
+  pass1 1.134 / pass2 0.832 / pass3 0.174 nats — **strictly monotone**, fraction of rows where
+  pass2 worse than pass1 only 0.238. TensorFold's non-monotone finding does NOT replicate here:
+  the weak-to-strong series exists. Argmax agreement vs final: p1 0.783, p2 0.850.
+- BUT the GSM8K control stands: lcd=0.3 cost 3.4pp (61.3% vs 64.7%). The mechanism is sound,
+  the benefit isn't. LoopCD is SEALED as a quality knob at fixed 3-pass decode. Do not reopen
+  unless variable-pass inference lands (then it becomes a candidate filler for skipped passes).
+
+### Wave-10 synthesis — new priority queue (research/survey-wave10.md)
+1. **FP-Solve replication (TOP)**: closed-form Cholesky ridge regression, zero backprop, 48
+   unlabeled prompts, edits only the ~168 loop-control matrices (memory gates, attn out-proj,
+   MoE routers, ShortConv — the same set NeMo says must stay FP32). Fixes the forced-4-pass
+   collapse (3.1%, 95% repetition) in 5.8 GPU-minutes. Unlocks variable-pass inference = the
+   first real path to large decode speedup at fixed quality. 32GB Mac feasible.
+2. **RAMP mixed-precision prefill** (arXiv 2610.13041): early passes low-precision, final pass
+   full — 1.16× prefill, no training. Errors in early passes decay through later ones.
+3. **KV replay measurement** (arXiv 2611.19446 + Planck's cross-pass data): does skipping
+   pass-2/3 KV writes cost anything? Zero-training measurement, extends INK_ATTN_TAP.
+4. **NeMo GRPO blueprint banked** for the LoRA-GRPO stage: KL-ref=0, clip 0.2/0.28, TIS 2,
+   temp 1, 32×8 batch, truncation-aware reward (60% of step-0 responses hit the 3072 cap!).
+   Loop-control tensors must stay FP32 — same list as FP-Solve's edit set, mutually confirming.
+5. **Floodgates** (arXiv 2611.33896): LoRA-trained shallow-pass parallel drafter, 7.5×, the
+   academic counterpart of DSpark — feeds the draft-alignment stage, shares LoRA training infra.
+6. megakernel-zoo track-C portable essence: zero-host-sync pipeline, per-K specialized verify
+   kernels, INT8 certified argmax, prefill reusing the verify kernel. Megakernel itself stays dead.
+
+### Deprioritized/archived this wave
+- FlyingStart (needs iterate-to-convergence arch), SwiftLoop (needs policy training),
+  Preference write-back (mid-training recipe), mlx-lm contribution (maintainer resistance),
+  LoomKV on FP16 KV (measured dead), full megakernel on Metal (MacPaw structural verdict).
