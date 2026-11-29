@@ -3219,3 +3219,36 @@ dspark-distill completion did NOT free a slot in practice — both remaining slo
 adapt kernels. Push queue: fpsolve (watchdog retrying, screen fpsolve-push) then ctrlgate.
 fpsolve is the time-critical one now that INK_PASSES=4 engine support is done locally —
 its kernel output (edited checkpoint) is the input to fpsolve_express_eval.sh.
+
+## Wave 13b — OOM collision incident + queue discipline hardened (2026-11-29 night)
+
+### Incident: every GPU eval between 17:18-17:50 was silently invalid
+
+A llama-server (Unbound GGUF, -ngl 99, ~15GB GPU-wired) from the Huygens control experiment
+coexisted with the strata queue on the 32GB M1 Max. Result: `mtl: command buffer failed:
+Insufficient Memory (kIOGPUCommandBufferCallbackErrorOutOfMemory)` mid-run in every leg —
+passes/EE scans, fp8 A/B, raw-repro, passes4 smoke, prefill speed — and the chains emitted
+their done-markers anyway, cascading false readiness downstream. queue3-leg1 actually scored
+68/150 before dying; everything else produced 0% garbage rows.
+
+### Lessons now enforced
+
+1. **This box cannot run llama-server(-ngl 99) and strata-inkling at the same time. Ever.**
+   strata sq10 wires ~12.9 GiB; llama Q4_K_M wires ~15 GiB; 32GB total. All GPU queue scripts
+   now gate on BOTH `pgrep strata-inkling` AND `pgrep llama-server` before starting a leg.
+2. **Done-markers must be earned, not defaulted.** gpu_redo.sh checks each leg's log for
+   OOM/early-exit and withholds the marker when poisoned. (A marker that can lie is worse
+   than no marker — downstream chains fired on garbage.)
+3. **STRATA_METAL_KEEPALIVE_MS=0 for eval servers.** The default 120 s GPU keep-alive keeps
+   ~13 GiB wired after the last command buffer; back-to-back serve launches then transiently
+   double-wire memory. Eval harnesses don't need the keep-alive.
+4. gsm8k_eval.py had a parse crash (`float('1-')`) that killed the RESULT line even for
+   surviving runs — fixed and pushed; non-numeric extractions now score as wrong answers.
+
+### Positive data recovered from the wreckage
+
+- **fp8 KV capacity verified**: KV=1216 MiB fp8 vs 2432 MiB fp16 at slots=8 ctx=2048 —
+  exactly half, matching design. (Accuracy A/B still pending clean rerun.)
+- redo chain (gpu-redo screen) re-runs passes 2/1, EE scan, raw-repro, fp8 A/B, humaneval,
+  traj-v2 in order, each leg gated on a truly free GPU. queue8 re-runs the passes4 smoke,
+  prefill-speed, and prefill-passes GSM8K legs after it.
