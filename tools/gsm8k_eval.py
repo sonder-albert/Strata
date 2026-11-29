@@ -118,7 +118,8 @@ def main():
     if args.chat > 0:
         import inkling_template
         def chat_render(q):
-            return inkling_template.render([{'role': 'user', 'content': q}], args.chat)
+            return (inkling_template.render([{'role': 'user', 'content': q}], args.chat)
+                    + inkling_template.MESSAGE_MODEL + inkling_template.CONTENT_THINKING)
     rows = []
     with open(DATA) as f:
         for line in f:

@@ -35,8 +35,19 @@ def boxed_spans(text):
     return out
 
 
+try:
+    from mathcheck_nokeep import is_equiv as _hendrycks_equiv
+except Exception:
+    _hendrycks_equiv = None
+
 def check(pred_str, gold_str):
-    """math_verify equivalence with graceful degradation."""
+    """hendrycks is_equiv (community protocol) with math_verify fallback."""
+    if _hendrycks_equiv is not None:
+        try:
+            if _hendrycks_equiv(pred_str, gold_str):
+                return True
+        except Exception:
+            pass
     try:
         from math_verify import parse, verify, LatexExtractionConfig
         cfg = [LatexExtractionConfig()]
@@ -60,6 +71,9 @@ def main():
     ap.add_argument('--level-max', type=int, default=5, help='only levels <= this (1 easiest, 5 hardest)')
     ap.add_argument('--out', default='')
     ap.add_argument('--env', action='append', default=[])
+    ap.add_argument('--chat', type=float, default=0.0, metavar='EFFORT',
+                    help='render prompts via Inkling chat template with this effort (community protocol)')
+
     args = ap.parse_args()
 
     from transformers import AutoTokenizer
@@ -77,8 +91,15 @@ def main():
             if len(rows) >= args.n:
                 break
     jobs, meta = [], {}
+    chat_render = None
+    if args.chat > 0:
+        import inkling_template
+        def chat_render(q):
+            return (inkling_template.render([{'role': 'user', 'content': q}], args.chat)
+                    + inkling_template.MESSAGE_MODEL + inkling_template.CONTENT_THINKING)
     for i, r in enumerate(rows):
-        ids = tok.encode(PROMPT_FMT.replace('{q}', r['problem']))
+        body = (r['problem'] + '\n\nGive the final answer in \\boxed{}.') if chat_render else PROMPT_FMT.replace('{q}', r['problem'])
+        ids = tok.encode(chat_render(body) if chat_render else body)
         if len(ids) > 1500:
             continue
         rid = 'r%d' % i
