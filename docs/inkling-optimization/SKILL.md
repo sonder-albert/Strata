@@ -2930,3 +2930,46 @@ MacPaw 证据:通用投机(EAGLE/n-gram)在 Apple batch1 全是负收益——�
 2. 若序列成立,扫 ω ∈ {0.1,0.2,0.3,0.5},按 margin 分层分析而非粗 pass@1
 3. POSTECH LoopCD(arXiv 2609.24196,token 选择性干预,动机恰是 loop 不稳定性)作为备选阅读——Inkling 的重复 loop 失败模式与其动机吻合
 4. PolyStrata(上游兄弟项目)已有 --loopcd-hidden CUDA/HIP/Metal 实现,可参考其快照点(pass0 loop-core exit)校验我们实现
+
+## 2026-11-29 Unbound v3 打包基座 GSM8K 判决(主流 bench,负结果)
+- unbound-v3-sq10.strata(我们转换打包):GSM8K 150 题 **40.7%(61/150),30.8 tok/s**
+- 原版 sq10 对照:64.7%(97/150),44.5 tok/s
+- 截断分析:96.7% 输出顶到 320 token 上限(原版 82%)——Unbound 本应"早闭嘴"却更啰嗦,说明 LoRA 合并进量化域的行为没有生效,或转换/打包损伤了模型
+- 可能原因分层:(a) LoRA stochastic-rounding 合入 nvfp4/mxfp8 域后值分布偏移;(b) trunk attn 转 Q8_ROW 或 unembed S6_K 的转换误差;(c) Unbound 本身 GSM8K 弱(RL 目标是 done-ness 不是数学)
+- **判别实验**:用 nokeepai 官方 Q4_K_M GGUF 在 llama.cpp 跑同 150 题——若接近 64%,是我们打包之罪;若也 ~40%,Unbound 基座本身不适合数学工作负载,基座决策回滚
+- 在判别之前:sq10 仍是生产基座,Unbound pack 标记 experimental
+
+## Wave 10 (2026-11-29 PM): Sparrow verdict, mlx-lm deferral, INK_KV_DUMP tooling
+
+### Sparrow optimizer — scoped verdict (research/sparrow-deepdive.md)
+- Sparrow = Muon + per-group constraint geometry (SwiGLU row-normalize+orthogonalize+row-clip;
+  attention/SSM gates row-norm only). Same cost/memory as Muon. Official ref impl exists
+  (github.com/tmpethick/sparrow) but **no license file** — reimplement from pseudocode, never copy.
+- **NOT applicable to our Kaggle control-gate payloads**: [2, 2304]-style gates are wide/degenerate
+  (m=2); documented gains exist only for tall matrices (square-gate ablation: zero effect). The
+  author himself keeps this category on AdamW. **Decision: AdamW stays for ctrlgate/loopgate/engram
+  adaptation. Sparrow replaces Muon only when we train backbone-scale matrices** (engram full graft,
+  future pretraining). On looped models it beat Muon by 0.012–0.027 final val loss for every loop
+  count N and truncation window H without retuning — but all evidence is d=128 char-level nanoGPT,
+  so a small A/B is owed before committing a big run.
+
+### mlx-lm upstream contribution — DEFERRED (research/mlxlm-contrib-plan.md)
+- mlx-lm mainline already has speculative decoding (`--draft-model`, strict greedy acceptance) and
+  KV quantization; server-v2 lacks both officially. Upstream has zero Inkling support: PR #2061/#2086
+  open, unmerged, zero maintainer review, both explicitly exclude DSpark.
+- Ecosystem evidence is bad: ~20 MTP/EAGLE/probabilistic-acceptance PRs all closed-unmerged,
+  maintainer resistant to generalized hooks. Only viable shape would be Inkling-specific self-contained
+  MTP wiring (~450-650 LOC inside an inkling2 package).
+- **Verdict: defer.** #2086 unmerged means stacking PRs is high-risk; draft alignment is our lowest
+  internal priority anyway. Restart triggers: #2086 merged, or internal draft work finishes early.
+
+### INK_KV_DUMP — LoomKV entropy-verification tooling (this commit)
+- `INK_KV_DUMP=<dir>[,pos=N][,visits=a,b,c]` on the serve/bench binary: one-shot dump of the first N
+  token positions per touched slot as raw FP16-bits binaries (row-major [pos][head][dim]) +
+  manifest.json. Default visits: first/mid SWA + first/mid global. Ring caveat: positions dumped by
+  linear index, meaningful only for sequences < swa_ring (1024).
+- Analyzer: `tools/kv_entropy.py` (dageno-modelbench) measures high-byte concentration (top-7
+  coverage global + per-head), FP16 exponent-field histogram, low-byte entropy, and a LoomKV-style
+  compressed-ratio estimate. LoomKV's BF16 3-bit claim CANNOT be assumed for FP16 (5-bit vs 8-bit
+  exponent) — this measurement decides whether lossless KV compression is worth a Metal kernel,
+  or whether lossy FP8 (0.5x, already supported) dominates and only its quality needs an A/B.

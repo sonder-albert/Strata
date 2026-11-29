@@ -9,6 +9,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #define INK_METAL_WITH_MODEL_FILE 1
@@ -547,6 +548,57 @@ public:
             if (!runner_.forward_batch(st, nullptr, nullptr, err)) return false;
         }
         (void)taps_out;
+        // INK_KV_DUMP=<dir>[,pos=N][,visits=a,b,c]: one-shot dump of the first N token positions
+        // of every touched slot's KV (raw FP16 bits) for entropy/quantization analysis (LoomKV).
+        if (!kv_dump_done_) {
+            static const char* spec = std::getenv("INK_KV_DUMP");
+            if (spec && spec[0]) {
+                kv_dump_done_ = true;
+                std::string dir = spec;
+                int npos = 256;
+                std::vector<int> visits;
+                const size_t comma = dir.find(',');
+                std::string opts;
+                if (comma != std::string::npos) { opts = dir.substr(comma + 1); dir = dir.substr(0, comma); }
+                if (!opts.empty()) {
+                    size_t pp = opts.find("pos=");
+                    if (pp != std::string::npos) npos = std::atoi(opts.c_str() + pp + 4);
+                    size_t vp = opts.find("visits=");
+                    if (vp != std::string::npos) {
+                        const char* s = opts.c_str() + vp + 7;
+                        while (*s && (std::isdigit((unsigned char)*s) || *s == ',')) {
+                            visits.push_back((int)std::strtol(s, (char**)&s, 10));
+                            if (*s == ',') ++s;
+                        }
+                    }
+                }
+                if (visits.empty()) {
+                    // default: first SWA visit, first global visit, and a mid-loop pair of each kind
+                    const auto& cc = mod_.man.c;
+                    int first_swa = -1, first_glb = -1, mid_swa = -1, mid_glb = -1;
+                    for (int v = 0; v < cc.n_visits; ++v) {
+                        const bool sw = cc.is_swa[cc.phys_for_visit(v)] != 0;
+                        if (sw && first_swa < 0) first_swa = v;
+                        if (!sw && first_glb < 0) first_glb = v;
+                        if (v >= cc.n_visits / 2) {
+                            if (sw && mid_swa < 0) mid_swa = v;
+                            if (!sw && mid_glb < 0) mid_glb = v;
+                        }
+                    }
+                    for (int v : {first_swa, first_glb, mid_swa, mid_glb})
+                        if (v >= 0) visits.push_back(v);
+                }
+                std::unordered_set<int> slots;
+                for (int m = 0; m < st.M; ++m) slots.insert(st.slot_ids[m]);
+                for (int s : slots) {
+                    int hi = 0;
+                    for (int m = 0; m < st.M; ++m) if (st.slot_ids[m] == s) hi = std::max(hi, st.pos[m]);
+                    std::string derr;
+                    if (!runner_.dump_kv_prefix(dir, s, std::min(npos, hi + 1), visits, derr))
+                        std::fprintf(stderr, "[ink_metal] INK_KV_DUMP failed: %s\n", derr.c_str());
+                }
+            }
+        }
         if (prof_on) {
             static double s_wall[9] = {}, s_gpu[9] = {}; static long s_n[9] = {};
             const int mi = st.M < 1 ? 1 : (st.M > 8 ? 8 : st.M);
@@ -1094,6 +1146,7 @@ private:
     std::vector<int> slot_cooldown_;
     std::vector<int> slot_cd_len_;
     int last_ver_slot_ = -1, last_ver_pos0_ = -1, last_ver_m_ = 0;
+    bool kv_dump_done_ = false;
     int last_tree_slot_ = -1, last_tree_anchor_ = -1;
     std::vector<int32_t> last_tree_path_;
     int active_slots_ = 0;

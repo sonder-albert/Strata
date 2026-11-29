@@ -872,6 +872,60 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         return true;
     }
 
+    // INK_KV_DUMP support: write the first `npos` token positions of `slot`'s KV for the given
+    // visits as raw row-major [npos, n_kv, head_dim] uint16 (FP16 bits) binaries + a JSON manifest.
+    // Valid only right after a completed forward_batch (run_graph waits for the command buffer).
+    // Ring caveat: positions are dumped by LINEAR index 0..npos-1, so the dump is meaningful for
+    // sequences shorter than swa_ring (1024); beyond that the SWA rows are ring-wrapped.
+    bool dump_kv_prefix(const std::string& dir, int slot, int npos,
+                        const std::vector<int>& visits, std::string& err) {
+        const auto& c = mod->man.c;
+        if (slot < 0 || slot >= max_slots) { err = "dump_kv: slot out of range"; return false; }
+        npos = std::min(npos, swa_ring);
+        char cmd[1024];
+        std::snprintf(cmd, sizeof cmd, "mkdir -p '%s'", dir.c_str());
+        if (::system(cmd) != 0) { err = "dump_kv: mkdir failed"; return false; }
+        std::string manifest;
+        char mbuf[256];
+        std::snprintf(mbuf, sizeof mbuf,
+                      "{\"slot\":%d,\"npos\":%d,\"n_kv\":%d,\"head_dim\":%d,\"max_ctx\":%d,\"swa_ring\":%d,\"dtype\":\"fp16-bits\",\"layout\":\"row-major [pos][head][dim]\",\"visits\":[",
+                      slot, npos, c.n_kv, c.head_dim, max_ctx, swa_ring);
+        manifest = mbuf;
+        bool first = true;
+        for (int v : visits) {
+            if (v < 0 || v >= c.n_visits) continue;
+            const int stride = visit_kv_stride[v];
+            const int take = std::min(npos, stride);
+            const size_t row_bytes = (size_t)c.n_kv * c.head_dim * sizeof(uint16_t);
+            for (int kORv = 0; kORv < 2; ++kORv) {
+                const mtl::Buffer& buf = kORv == 0 ? kv_k[v] : kv_v[v];
+                const uint16_t* base = buf.as<uint16_t>() + (size_t)slot * stride * c.n_kv * c.head_dim;
+                char path[1024];
+                std::snprintf(path, sizeof path, "%s/kv_v%02d_%s.bin", dir.c_str(), v, kORv == 0 ? "k" : "v");
+                FILE* f = std::fopen(path, "wb");
+                if (!f) { err = std::string("dump_kv: cannot open ") + path; return false; }
+                for (int p = 0; p < take; ++p)
+                    std::fwrite(base + (size_t)p * c.n_kv * c.head_dim, 1, row_bytes, f);
+                std::fclose(f);
+            }
+            const int ip = c.phys_for_visit(v);
+            std::snprintf(mbuf, sizeof mbuf, "%s{\"visit\":%d,\"phys\":%d,\"swa\":%d,\"stride\":%d}",
+                          first ? "" : ",", v, ip, c.is_swa[ip] ? 1 : 0, stride);
+            manifest += mbuf;
+            first = false;
+        }
+        manifest += "]}";
+        char mpath[1024];
+        std::snprintf(mpath, sizeof mpath, "%s/manifest.json", dir.c_str());
+        FILE* f = std::fopen(mpath, "wb");
+        if (!f) { err = "dump_kv: cannot open manifest"; return false; }
+        std::fwrite(manifest.data(), 1, manifest.size(), f);
+        std::fclose(f);
+        std::fprintf(stderr, "[ink_metal] INK_KV_DUMP: %d visits x %d positions of slot %d -> %s\n",
+                     (int)visits.size(), npos, slot, dir.c_str());
+        return true;
+    }
+
     bool ensure_vision(std::string& err) {
         if (vis.loaded) return true;
         if (pending_vision_path.empty()) {
