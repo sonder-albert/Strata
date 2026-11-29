@@ -3439,3 +3439,32 @@ lane is for **correctness parity and parallel eval slots, not throughput**. VM s
 cost driver (VM died mid-build once; tunnel endpoint migrated once). Verdict: worth finishing as a
 low-priority parity lane ONLY because the M1 Max GPU queue is the project's critical resource —
 but all work must be checkpointable off-box. Dequeue until queue8/9/10 verdicts land.
+
+## Wave 13g — dspark distill VERIFIED (+41% acceptance) / variable-pass table filled (2026-11-29 late eve)
+
+### dspark distill: after-eval confirms real improvement (n=600, greedy prefix agreement)
+| metric | before (stock mtp) | after (mtp_ft, 3000 steps 2xT4) |
+|---|---|---|
+| acc pos1 | 0.42 | **0.498** |
+| acc pos2 | 0.33 | 0.362 |
+| acc pos3 | 0.24 | 0.313 |
+| prefix_run | 0.77/7 | **1.088/7** |
+
+The training-noise concern (per-step acc bouncing 0.0–0.64) did NOT prevent generalization —
+final-epoch checkpoints average out. Expected decode impact: +41% accepted prefix per verify
+cycle at 7-deep speculation. Activation path chosen: `tools/repack_dspark.py` rewrites ONLY
+section 1 of sq10.strata (trunk blobs verbatim, dspark re-encoded S5_K/Q8_ROW/F32 from BF16
+mtp_ft.safetensors; section 4 experts streaming-copied) — minutes, not hours. Then speed A/B
+on the Metal engine: sq10 vs sq10-dsparkdistill tok/s with spec on. Gate: tok/s must not
+regress and greedy output must remain coherent; acceptance gain is already proven offline.
+
+### Variable-pass quality table (gen768, gsm8k n150, same protocol)
+| passes | acc | mean behavior |
+|---|---|---|
+| 3 (default) | baseline control pending in queue8 | — |
+| 2 | **0.7%** | 672 mean ntok — never terminates; quality collapse, not truncation |
+| 1 | **1.3%** | — |
+**The loop is load-bearing at EVERY removal step.** FP-Solve-style pass repair is not optional
+for any speed play that skips passes: dropping even one pass is catastrophic on math.
+Contrast with the speed data point: passes2 runs at 59.1 tok/s (vs ~31 at 3 passes no-spec)
+— the speed prize is real, which is exactly why the repair recipes matter.

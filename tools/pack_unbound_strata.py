@@ -155,6 +155,11 @@ def main():
     ap.add_argument('--expert-src', default=None,
                     help='HF dir for expert weights (default: same as --hf). '
                          'Enables cross packs: --hf hf-unbound --expert-src hf-orig etc.')
+    ap.add_argument('--mtp-src', default=None,
+                    help='dir containing mtp.safetensors to use instead of <hf>/mtp.safetensors '
+                         '(e.g. kaggle-out/inkling-dspark-distill for the distilled dspark). '
+                         'When given, dspark tensors are re-encoded from BF16 into the sq10 pack '
+                         'formats instead of copying verbatim blobs.')
     ap.add_argument('--build-tag', default='UNBOUND-V3-NVFP4')
     ap.add_argument('--requant-mx8', action='store_true',
                     help='dequantize nvfp4 expert layers and re-encode them as MX8 (8-bit fp8, '
@@ -163,7 +168,7 @@ def main():
     args = ap.parse_args()
 
     src = os.path.join(args.hf, 'model-00001-of-00001.safetensors')
-    mtp = os.path.join(args.hf, 'mtp.safetensors')
+    mtp = os.path.join(args.mtp_src or args.hf, 'mtp.safetensors')
     print('reading headers...', flush=True)
     real, base = read_st_header(src)
     mtp_real, mtp_base = read_st_header(mtp)
@@ -239,11 +244,29 @@ def main():
                 blob = w.astype(np.float32).tobytes()
             push_blob(k, 'F32', shape, blob)
 
-    # dspark: copy verbatim blobs from sq10 (mtp.safetensors sha256-identical)
+    # dspark: copy verbatim blobs from sq10 (mtp.safetensors sha256-identical),
+    # or re-encode from the (possibly distilled) BF16 mtp source when --mtp-src is given.
     dsp_entries = []
-    print('copying dspark section...', flush=True)
+    reencode_dspark = args.mtp_src is not None
+    print(('re-encoding' if reencode_dspark else 'copying') + ' dspark section...', flush=True)
     for d in dsp_old:
-        blob, fmt = dsp_blobs[d['name']]
+        if reencode_dspark:
+            short = d['name'][len('dspark.'):]
+            meta = mtp_real[short]
+            assert meta['shape'] == d['shape'], (d['name'], meta['shape'], d['shape'])
+            w = load_tensor_f32(mtp, mtp_base, meta)
+            fmt = dsp_blobs[d['name']][1]
+            if fmt == 'F32':
+                blob = w.astype(np.float32).tobytes()
+            elif fmt == 'Q8_ROW':
+                blob = q8row_encode(w.reshape(d['shape'][0], -1))
+            elif fmt == 'S5_K':
+                blob = sqc.encode_sk(w.reshape(d['shape'][0], -1).astype(np.float32), 'S5_K')
+            else:
+                raise ValueError(f'unhandled dspark format {fmt} for {d["name"]}')
+            del w
+        else:
+            blob, fmt = dsp_blobs[d['name']]
         pad = (64 - offset % 64) % 64
         if pad:
             blobs.append(b'\x00' * pad)
