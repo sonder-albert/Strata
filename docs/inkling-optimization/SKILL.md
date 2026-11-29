@@ -3941,3 +3941,16 @@ hf-bf16 1116 tensors 键名/形状审计（纯 header 读取，不加载权重�
 3. SGLang 支持只存在于 checkpoint 自带 zip drop；vLLM 路线排除（mxfp8 kernel 无 sm80）。zip 的 memory saver + sm80 kernel 兼容性是第 0 关。
 4. 时间贴预算上限：4-8h 训练 + smoke/缓冲 = 10-18h；降级方案 20 步 × 8 prompts（unbound 先例 step 16-20 即出修复信号）。
 5. **Kaggle 30h 周配额已耗尽（2026-11-29 23:50 确认）**——loopgate kernel 被取消在训练中途（转换完成但训练未跑完），ctrlgate 仍在跑但属同配额；AI Studio A800 成为唯一训练平台，第 0 关审计紧迫性升级。
+
+### Wave 23 补充 2：passcollapse 取证 + raw_repro 判决 + run3 pilot QA（2026-11-30 00:05）
+
+**passcollapse 机制钉死**（research/passcollapse-forensics/，4 组对照 × 6 题）：
+- passes2 的崩溃是**结构性坍缩**而非渐进退化：典型模式一「正确答案算出来后进入元评论复读机，永不终止」（r0_t06：正确算出 18 后无限重复"题目说 Janet 卖 4 个蛋"变体）；模式二「即时结构退化：输出沦为 `#### #### Solution:` 标记循环，零内容」（r4）。passes2 即使数学正确也拿不到分因为它不停止、格式被污染——0.7% 准确率的直接机制解释
+- passes3 对照组：偶发复读（1/6）但主体健康；passes3 r4 空输出（ntok_chars=0）在 greedy 和 t06 都出现——**有一类 prompt 无论温度都触发空输出**，值得单独取证（queue13 VERROW 或后续腿）
+- 与 wave22 判决闭环：固定 3-pass 架构无免费冗余，passes2 缺的第三个 pass 携带的是**终止与格式纪律**的计算——这正是训练（ctrlgate/FP-Solve）要补的东西
+
+**raw_repro_fixed 判决：hf-orig NVFP4 safetensors 在 fp16 修复后依旧乱码**（`(panta BurkeBurke"ট্}BaselBasel...` vs sq10 完全正常）——**safetensors-widen 方向否决**（如果只是宽整数解析问题，fp16 修复后应该恢复；问题在 NVFP4 数值路径本身）。**下一步是 nvfp4 dense-SF4 kernel PR（#7458 已在审查）的路线不变**，hf-orig 直载路径不修——queue8fix 这条腿省下了错误方向的 PR 工作。
+
+**run3 pilot QA PASS 但发现两处病灶**：
+1. **finish 字段错位复发**：pilot 40/40 行的 finish 全是浮点数（dec_ms 值）——wave20 的 parts[6] 修复**没有生效或格式串本身与协议不符**（`"DONE %s %d %d %.1f %.1f %s"` 的字段序是 req_id/generated/prompt_len/prompt_ms/dec_ms/reason，parts[6] 应该是字符串，但实际是浮点）。run2 的 ms/token 中位数 89.8 与 run3 的 79.1 一致——两次收集解析的是同一错位字段。抢救完成（eos 9/cap 31，cap 率 77.5% 与病灶一致）。**根因待 wire-probe 取证——极可能二进制是旧构建或扩展 GEN 协议有额外字段**。
+2. **decode 吞吐异常慢**：logprobs pilot 79ms/token（12.4 tok/s）vs 基线 no-spec 31tok/s——但注意这是 unbound-v3-sq10(16.7GB)+memory-tight 环境，需要对照实验区分是 logprobs 开销、模型大小还是 swap 效应。queue13 VERROW 腿会给出同一台机器的对照数。
