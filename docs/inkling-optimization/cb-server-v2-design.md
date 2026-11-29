@@ -249,3 +249,37 @@ Backlog additions:
   a documented bias bound. Decision deferred; the RL data collection can
   start with near-on-policy data (short staleness) where IS ratios are
   close to 1.
+
+## 2026-11-29 update 4: cut 1 + cut 3 shipped — the table needs reinterpretation
+
+**cut 1 shipped** (`40df97864`, report `passcomposer-cut1.md`): the implementation
+is the scheduling if-chain refactored into an explicit priority chain
+SoloSpec > MergedVerify > Coalesced — byte-identical, mock 34/34. The table's
+"decode+prefill row merge" payoff description does NOT match: prefill/decode row
+merging inside one forward does not exist in this architecture (position-exclusivity);
+what shipped is deterministic pass ordering, which is what the later cuts actually need.
+
+**cut 3 shipped** (`aefe6f73b`, report `passcomposer-cut3.md`, mock 39/39, 12-scenario
+byte-identity incl. cap-uncapped equivalence): implemented as **shared row budget**,
+not as "drop the n_pf==0 exclusion" — that exclusion was already lifted earlier by
+INK_SPEC_BATCH_PREFILL / INK_VERIFY_MERGE_PREFILL. What shipped:
+- `INK_VERIFY_ROW_CAP` (default 16, 0=off): merged verify allocates chain depth as
+  fair share `min(tier, floor(cap/n_eligible)-1)`; oversubscription rotates slots
+  across passes via a cursor (no starvation); solo chains clamp to cap-1.
+  Default-tier traffic never binds the default cap — existing schedules unchanged.
+- `fill_prefill_rows`/`consume_prefill_rows` unified: the coalesced pass and the
+  vmerge experiment now consume one budget object (`max(chunk_sz, n_active)`
+  clamped by `prefill_cap`); numerically parity-preserving under defaults.
+- The pseudocode's single-pass deduction semantics (`prefill_rows(token_budget_left)`)
+  presumes verify+prefill rows in ONE forward, which the priority-chain architecture
+  deliberately avoids; cross-kind deduction exists only as opt-in `INK_VMERGE_DEDUCT=1`.
+- `INK_ROWBUDGET_LOG=1` per-pass stderr telemetry.
+
+**Semantics of this table going forward**: rows 0/1/3 in the table are now better
+read as *capabilities* than as the literal items written: row 0 (near-tie numerics)
+is still open and is the LAST remaining precondition for a byte-exact claim on
+merged verify (VERROW experiment queued in gpu_queue13); row 1 and the merge part
+of row 3 are superseded by the priority-chain + shared-budget reading above.
+Remaining open cuts: 6 (device-side scheduler, far) and the unified-row pass that
+the original pseudocode implied — do not start it without first re-measuring
+whether pass-kind mixing beats the current separation on real GPU TPROF.
