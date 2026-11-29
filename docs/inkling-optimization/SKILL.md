@@ -2384,3 +2384,30 @@ Port value vs our fused_sk23: slots amortize expert READS for multi-row passes
 (unique experts at K=8 ~64 of 128 -> ~2x less expert traffic vs per-pair
 scatter); static plan+slot needs NO cross-TG ordering at all (AGX-safe by
 construction, no park/drain protocol needed).
+
+## Inkling ALREADY implements AttnRes + loop-message gates (2026-11-29, config-verified)
+
+- `text_config.n_layers_per_attn_res_block = 6` -> native Block-AttnRes (the
+  exact "attention residual" arch the user asked to adapt: learned queries mix
+  depth-block sources). Tensors: `attn_res.attn_queries.{0..19}`,
+  `attn_res.mlp_queries.{1..23}`, `attn_res.output_query`.
+- `controllers.{attn,k,v,mlp}.{down,forget,gain}_weight` on all 12 core layers
+  (144 tensors) = the loop-message gates GLM-5.4/UpLoop graft onto OTHER models.
+- Consequence: the loop-gate adapt program (UpLoop recipe) is NOT adding a new
+  mechanism to Inkling — it is per-pass MODULATION of machinery the checkpoint
+  already trains end-to-end. Three parameter surfaces, cheapest first:
+  1. Per-pass bias/adjust on existing `controllers.*` gain/forget (zero new
+     inference ops: the gate IS the controller; fold in after training).
+  2. Pass-conditioned delta on `attn_res.*_queries` (later passes read the
+     depth-block mix differently = UpLoop's "later passes see earlier outputs").
+  3. The external LoopGate adapters already in kaggle-loopgate (residual-delta
+     gates, passes >=1) — keep as the measured baseline; options 1-2 are
+     alternatives to A/B, not additions.
+- The prefill-pass-skip (LoopDuet-ranked) experiment needs the SAME gate
+  surfaces: fewer prefill passes = controller/message state shaped as if only
+  the used passes ran -> train pass-count-conditioned controller bias.
+
+**mkserve registry note**: Inkling m5max entry serves with MK_PREFILL=fast by
+default (GEMM prefill, ~5e-4 rel err, not step bits); MK_PREFILL=exact restores
+step-bit parity. Their eval accepts the fast path as a serving option — matches
+our "prefill pass-skip is low-risk" evidence direction.
