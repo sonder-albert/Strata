@@ -5,7 +5,7 @@ Target: adapt the fixed-3-pass Inkling-2-Mini checkpoint so that
       (Loop-Count-Schedules arXiv 2611.29704 discipline -> unlocks
       decode-time 1x KV and prefill pass-skip), and
   (b) per-token gated residual writes modulate pass>=1 layer deltas
-      (UpLoop arXiv 2603.24024 / GLM-5.4 arXiv 2611.25870 style -
+      (UpLoop arXiv 2603.24024 / GLM-5.4 attention-residual damp gate (z.ai/blog/glm-5.4) style -
       h_out = h_in + g * (h_out - h_in), g ~ 1 at init).
 
 Method: two-rollout steps on the HF inkling2_loop model.
