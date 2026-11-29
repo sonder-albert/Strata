@@ -4195,3 +4195,7 @@ q14 双腿落定:ee0.95 = 80.0% @ 28.0 tok/s(1717s);ee0.98 = 80.0% @ 28.5 tok/s(
 4. 降路由熵是算法层(减少激活 experts 或每 expert 字节),不进 kernel 议程
 
 **推论**: q25/q27 的 verrow 落地后,planner_recalib.py 的 M1-Max 常数重校仍然有效——仿真里的 tver_marg 应该按"执行侧主导"而非"流量主导"理解;若 C1 落地后实测边际下降,planner 常数需要二次重校(成本曲线变了,最优树宽会变)。
+
+## Wave 28h — MMLU legacy 74.1% 是协议失真不是质量塌方(2026-11-30)
+
+**测量**: mc_eval legacy(raw text、单字母强约束、gen8)MMLU n1500 = **74.1%**(1112/1500,noparse 0)。与 nokeep stock MMLU-2k 89.6% 的表面差距 15pt,但失败分布是协议形状:推理密集学科最差(college_chemistry 0.38、professional_accounting 0.53、moral_scenarios 0.50),纯记忆学科仍高(marketing 0.91、anatomy 0.93、high_school_psychology 0.96、world_history 0.96)。**"answer with only the letter" 输出约束结构性瘫痪 CoT**——gen8 + 首字母硬解析的组合下模型被迫零推理抢答。这不是质量问题也不进 PR 证据包;canonical 口径(think-then-answer + chat 0.9 + gen768 + 尾部 answer 解析,nokeep 协议)已进 mc_eval(--chat/--reasoning)并排队 q31(n500 mmlu + full arc-c)。ARC-C legacy leg 仍在跑,其数字同样按协议失真读。**教训复用:任何 bench 数字入库前必须先问输出约束是否允许推理——单字母/短 gen 约束在 reasoning 模型上测量的是协议不是能力。**
