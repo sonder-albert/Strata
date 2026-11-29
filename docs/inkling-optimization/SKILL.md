@@ -3094,3 +3094,44 @@ From research/engram-training-data.md (primary sources: arXiv 2605.20948, 2601.0
 - FlyingStart (needs iterate-to-convergence arch), SwiftLoop (needs policy training),
   Preference write-back (mid-training recipe), mlx-lm contribution (maintainer resistance),
   LoomKV on FP16 KV (measured dead), full megakernel on Metal (MacPaw structural verdict).
+
+## Wave 12 — fp8 KV implemented; FP-Solve pipeline replicated (2026-11-29 evening)
+
+### fp8 KV cache — implemented on Metal (Hegel agent, commit f2805f7b6)
+
+`--kv fp8` was a documented stub (kv_fp8 hardcoded 0). Now real: 1B/elem main KV, in-kernel
+quantize on store, dequant inside all attention kernels. Key design decision backed by
+measurement on real KV dumps: constant per-tensor scales derived from the model's own norm
+bounds (K L2-clipped ≤ 22.627417; V RMS-normalized ⇒ |v| ≤ √128 = 11.314) — zero scale storage,
+SNR 31.5 dB, mean attention-probability KL ≤ 0.003 nats. Per-token scaling buys only +0.7-2 dB
+and costs scale traffic; documented as the fallback if the quality A/B fails.
+
+Composition correctness (the silent-wrongness traps): tree verify keeps FP16 scratch and
+requantizes on commit; checkpoint blobs carry a dtype tag — mismatch forces recompute instead of
+misinterpreting bytes (this was a real latent bug: blobs copied KV by fp16 byte counts).
+GSM8K A/B (150 × temp 0.6, ±3pp gate vs 68.7% fp16 baseline) is GPU-queued in screen `fp8kv-ab`.
+
+Upstream potential: fp8 KV with zero-scale-storage norm-bound constants is a clean PR candidate
+after the A/B passes; the norm-bound trick generalizes to any model with qk-clip/RMS-V.
+
+### FP-Solve replication — pipeline verified, numeric verdict pending Kaggle (Lorentz agent)
+
+- 7/7 mechanism checks green: 168 control-matrix names match live transformers 5.24.1; pass-count
+  override is just `config.loop_num_passes` (no monkeypatch needed); solver residual 1.9e-07.
+- **Structural discovery**: `attn_res`/`message_input` queries are zero-init — passes are decoupled
+  at init and ALL cross-pass coupling is learned into exactly these small matrices. This is why
+  editing only the control plane can steer pass-count dynamics. Corollary: the collapse cannot be
+  reproduced on toy models; real weights are mandatory (hence Kaggle, T4x2, ~2-6h after slot).
+- **Honest expectation calibration**: even the original report's own numbers put FP-Solve-only
+  4-pass at 84% of 3-pass quality (DeepScaleR 42.2 vs 50.0) — the reported super-3-pass gains come
+  from the follow-up GSPO stage. Verdict bar: "4-pass ≈/≥ 3-pass without harming 3-pass";
+  merely "usable but below" means FP-Solve alone is insufficient and GSPO/RL closure is required.
+- License note: eelbaz repo ships no LICENSE — our reimplementation is independent; contact the
+  author before publishing derivative checkpoints.
+
+### Early-exit observability (landed, same commit)
+
+INK_EE counters (fired/total/passes_run) now surface on the serve PROF line and at loop end;
+`gsm8k_eval.py --env KEY=VAL` passthrough + stderr tail in result json. Enables the pass-reduction
+quality/cost table (queue3) that FP-Solve's integration needs: baseline cost-per-pass measured,
+early-exit tau scan 0.9/0.95 vs control at parallel=1.
