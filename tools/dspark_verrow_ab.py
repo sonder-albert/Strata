@@ -33,10 +33,11 @@ def serve_run(model, ids_list, verrow_path):
     env['STRATA_METAL_KEEPALIVE_MS'] = '0'
     env['STRATA_INK_NO_AMAX'] = '1'
     env['INK_VERROW_DUMP'] = verrow_path
+    err = open(verrow_path + '.stderr.log', 'w')
     p = subprocess.Popen([EXE, '--serve', '--native', model, '--draft', 'on',
                           '--parallel', '1', '--max-context', '4096'],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         stderr=subprocess.DEVNULL, text=True, env=env)
+                         stderr=err, text=True, env=env)
     t0 = time.time()
     while True:
         line = p.stdout.readline()

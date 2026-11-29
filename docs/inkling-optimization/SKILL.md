@@ -4088,3 +4088,20 @@ hf-bf16 1116 tensors 键名/形状审计（纯 header 读取，不加载权重�
 **Sparrow 优化器落地（license-clean 重实现）**：`tools/sparrow.py` 按论文伪代码（arXiv 2611.31513 App C.1 eq.49）实现三种 LMO 方向：spectral（=Muon）、row（attention/SSM gate 纯行归一）、gate_value（tall SwiGLU 的 RowClip∘Spectral∘Row，r = s·min(1,√(d/m)) 形状固定）。repo 无 LICENSE 故零抄写。单元 5/5 过：行操作精确、方向几何正确、toy 收敛、方阵退化为 Muon NS 逐位相等、种类路由。用法注意：ctrlgate bias 不进 Jacobian 保持 AdamW；矩阵型 loop-control 训练才上 Sparrow。
 
 **LoRA experts-only ablation 设计完成**（research/lora-experts-only-ablation-prep.md）：wave26b bisect 的直接后续——Arm A unbound 配方（attn+experts）vs Arm B experts-only，同数据同 GRPO 同优化器，canonical 协议判决（gsm8k number accuracy + cap-hit 率 + think-token 中位数三指标）。若 B≥A-1pp 则采纳更便宜更低病害风险的 experts-only。决策规则、资产清单（reward_judge/openr1 池/canonical harness/sparrow 全就绪）、缺口（训练循环本体等 A800 spike）已文档化。
+
+## Wave 27 — 跨 pass KV 三探针终审 + survey wave27 路线图更新(2026-11-30 04:00)
+
+**KV 三探针(K/V/Q 直出 dump,queue13)判决落地**——修复两个哑炮 bug 后出数(探针脚本 argv 解析把 `--out` 值当目录;dump 的 phys 索引按层型跨 pass 连续计数,跨 pass 配对需 mod 12 归一化,`tools/crosspass_kv_probes.py` 已修):
+1. **跨 pass 同位置 K cosine ≈ 0.008-0.019(接近正交)**:pass-1 和 pass-2 的 KV 向量**内容不可直接互换**。GLM-5.4 式「跨 pass 共享 KV」在 Inkling 上免训练嫁接死刑——共享 KV 是训练时性质(BeNice! 的 contractive dynamics 是成因,必须训出来)。唯一免训练活路是 **index 级复用**(Cicero 离线探针:global 层相邻 pass attention mass 保留 0.76-0.79、excess-over-recency +0.52~0.57 是真内容结构),且只在 global 层、只跨相邻 pass,容忍性蒸馏进训练设计。
+2. **pass 轴奇异谱 sv_top1_share ≈ 0.51-0.55(仅 2 个 pass 观测)**:第一个奇异方向只吃一半能量——pass 轴演化接近正交,**不可坍缩、codec 压缩余量很小**。LLA 式 post-training KV codec 在 Inkling 上的入场券测试失败,归档。
+3. **verrow 支线哑炮未闭环**:q13 verrow.jsonl 零行(文件创建但无写入——merged verify 路径未触发或 traffic 未产生 draft chains,stderr 被 DEVNULL 吞了)。queue25 的 dspark_verrow_ab.py 已补 stderr 捕获,重测自带取证。
+
+**survey wave27(research/survey-wave27.md,Pauli)吸收进路线图**:
+1. **Draft-OPD(arXiv 2611.20205)+ 2611.32129 + OnlineSPEC 三连 = dspark live acceptance 反转的文献级解释框架**:teacher-forced 离线 acc(~0.42)度量的是错误的状态分布——live 时 draft 自己的错误滚进上下文,chain acceptance 崩溃。修复路径不是新基建,是把 DFlash 重训的数据生成改成 **draft self-rollout 参与上下文构造**(on-policy distillation,报告 acceptance length +25% [作者声称])。另一个零成本动作:spec-length 训练截断超参(cumprob/D-cut)要按 live window 重校。
+2. **LoopSkim(2609.06975,Apple+EPFL)**:不降深度,把中间 pass 当免费 drafter,verify 保真,1.5-1.7× [作者声称]。第一步不是集成而是 **shallow-logits 探针**:tap 管线 hook pass0/1 隐状态过 unembed 统计 top-1 命中率 vs DSpark 对照——成本一天以内,即使判死也是便宜的死刑。
+3. **MacPaw 反面对冲证据**:他们实测 Apple Silicon 上 spec decode 对任何被测方法无端到端加速。与我们 dspark tree 42 vs 31 tok/s 表面矛盾——最可能解释是他们没测 merged-verify/copy-prop 架构,但**spec 收益预期应打折持有**直到逐行核对其 method coverage。
+4. **fp8 KV 验收追加门**:2608.18884 实测 KV 压缩可在 PPL 无损下崩塌 safety 行为——fp8 KV(已 ADOPT)转正前必须补 safety spot-check(q14 safety eval 数据正好可用)。
+5. **LazyDP(2605.05535)长度惩罚 GRPO 配方成熟**:「干完活就闭嘴」-22~33% 长度、精度 -1.4%~+0.6% [作者声称],Prime 复刻的 reward 设计直接参照,存 `tools/reward_judge.py` 旁。
+6. GLM-5.4 writeback-gate + 索引复用工业先例把 ctrlgate 风险评级下调:它是「有先例的适配」而非纯发明。
+
+**可直接做成 skill 的候选**(实施步骤明确):shallow-logits 草稿质量探针、on-policy tap 采集协议、serving exactness 分级测量协议(2609.34780)、length-penalty reward 配方。优先级按上表,等 GPU 队列空窗插入 shallow-logits 探针。
