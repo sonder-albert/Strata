@@ -3954,3 +3954,14 @@ hf-bf16 1116 tensors 键名/形状审计（纯 header 读取，不加载权重�
 **run3 pilot QA PASS 但发现两处病灶**：
 1. **finish 字段错位复发**：pilot 40/40 行的 finish 全是浮点数（dec_ms 值）——wave20 的 parts[6] 修复**没有生效或格式串本身与协议不符**（`"DONE %s %d %d %.1f %.1f %s"` 的字段序是 req_id/generated/prompt_len/prompt_ms/dec_ms/reason，parts[6] 应该是字符串，但实际是浮点）。run2 的 ms/token 中位数 89.8 与 run3 的 79.1 一致——两次收集解析的是同一错位字段。抢救完成（eos 9/cap 31，cap 率 77.5% 与病灶一致）。**根因待 wire-probe 取证——极可能二进制是旧构建或扩展 GEN 协议有额外字段**。
 2. **decode 吞吐异常慢**：logprobs pilot 79ms/token（12.4 tok/s）vs 基线 no-spec 31tok/s——但注意这是 unbound-v3-sq10(16.7GB)+memory-tight 环境，需要对照实验区分是 logprobs 开销、模型大小还是 swap 效应。queue13 VERROW 腿会给出同一台机器的对照数。
+
+### Wave 23 补充 3：FlashLoop 张力裁决——token-skip 方向判死（2026-11-30 00:10，Kuhn 实跑）
+
+完整报告 `research/flashloop-dh-concentration.md`（1500 窗口 × 77 位置，含未归一化对照 + 蒙特卡洛 null）。
+
+**判决：FlashLoop 的「稀疏且稳定」前提在 Inkling 上两个分量都不成立，token-skip 归档不进测量队列。**
+- 稀疏性：top-10% token 能量占比 0.13-0.16（门槛 >0.40；归一化熵 0.993-0.997 近乎完美均匀）——连 0.25 弥散门槛的一半都不到
+- 稳定性：相邻 pass 高能量位置 Jaccard mean 0.10、median 0.067 = **蒙特卡洛纯噪声底线**——稀疏子集根本不稳定
+- generated vs prompt 分桶数字逐位相同；未归一化对照同样弥散——架构级性质非伪影
+
+**一致的图景**（与 wave21/22 拼合）：Inkling 的跨 pass 结构存在于 attention 选择（读哪些位置）层面，不存在于状态更新幅度（写哪些位置）层面。token-skip 是写侧优化，读侧稀疏结构救不了它。**深度/计算维度无免费冗余第三次独立确认**——一切弹性必须训练（dflash2_train + ctrlgate/loopgate 优先级进一步巩固）。注意边界：本判决不波及 KV 残差低比特量化分量（与 LLA 线并轨，queue13 K/V/Q 直出探针另行裁决）。
