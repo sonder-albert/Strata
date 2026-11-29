@@ -2556,3 +2556,19 @@ weight streaming, so even-split vs oldest-first costs the same GPU rows;
 the value here is TTFT ordering under bursts (first prompts finish sooner
 instead of uniform delay). Backend default stays 0 (opt-in via
 STRATA_INK_PREFILL_MIN_SLOT=N); compile-verified, GPU A/B pending.
+
+## Upstream serve fixes ported (2026-11-29, compile-verified, GPU pending)
+
+Missing-from-branch audit (git --all vs HEAD) found three relevant upstream
+commits never merged to inkling-metal-opt:
+- 850002823: ServeInput detached-reader shared-State fix (shutdown crash/hang
+  ~1/6 runs) — ported verbatim (no external solo_stop readers on our branch).
+- e473dc980: min_prefill_tokens_per_slot + oldest-first burst scheduling —
+  ported mechanism, backend default 0 (CUDA's per-slot-forward rationale
+  doesn't apply to our merged batch; value is TTFT ordering).
+- 50d9661d2: InkBackend::draft_plain_now hook + strata/core/ink_draft_rule.hpp
+  — ported virtual + solo-gate wiring; Metal returns false for now (activate
+  the hybrid ctx>=2048 rule only after M1 Max long-ctx draft-cost numbers).
+Skipped (out of scope / no value): vision-reader lane (e62e8448d+4b473b3d5),
+CUDA engine merges, release-prep versions, tail-role-token, HIP/AMD merges,
+28666d64d hint_prompt_len (DFlash2-side, check need when dflash lands).

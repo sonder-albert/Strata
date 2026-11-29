@@ -418,60 +418,61 @@ inline bool parse_gen_cmd(const std::string& line, ParsedGen& r, std::string& er
 }
 
 // ---- Non-blocking stdin reader thread ----
+// Port of upstream 850002823: the reader is detached and sits in getline() on stdin — it cannot be woken, so it can
+// outlive run_serve_loop(). Its mutex, queue and flags live in a State the thread owns a share of (shared_ptr), never
+// in this object: after QUIT the serve loop returns, `in` is destroyed while the backend is still being torn down
+// (seconds on a big GPU model), and the harness closing stdin then woke the reader, which locked a destroyed mutex
+// or wrote into a freed stack frame — ~1 of 6 runs on every build.
 class ServeInput {
 public:
-    std::atomic<bool> solo_stop{false};
     void start() {
-        th_ = std::thread([this] {
+        auto st = st_;
+        std::thread([st] {
             std::string line;
             while (std::getline(std::cin, line)) {
                 while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
-                if (line == "STOP") {
-                    solo_stop.store(true);
-                    std::lock_guard<std::mutex> lk(m_);
-                    q_.push_back(line);
-                    cv_.notify_one();
-                    continue;
-                }
-                std::lock_guard<std::mutex> lk(m_);
-                q_.push_back(std::move(line));
-                cv_.notify_one();
+                if (line == "STOP") st->solo_stop.store(true);
+                std::lock_guard<std::mutex> lk(st->m);
+                st->q.push_back(std::move(line));
+                st->cv.notify_one();
             }
-            std::lock_guard<std::mutex> lk(m_);
-            eof_ = true;
-            cv_.notify_all();
-        });
-        th_.detach();
+            std::lock_guard<std::mutex> lk(st->m);
+            st->eof = true;
+            st->cv.notify_all();
+        }).detach();
     }
 
     bool poll(std::string& out) {
-        std::lock_guard<std::mutex> lk(m_);
-        if (q_.empty()) return false;
-        out = std::move(q_.front());
-        q_.pop_front();
+        std::lock_guard<std::mutex> lk(st_->m);
+        if (st_->q.empty()) return false;
+        out = std::move(st_->q.front());
+        st_->q.pop_front();
         return true;
     }
 
     bool wait_next(std::string& out) {
-        std::unique_lock<std::mutex> lk(m_);
-        cv_.wait(lk, [this] { return !q_.empty() || eof_; });
-        if (q_.empty()) return false;
-        out = std::move(q_.front());
-        q_.pop_front();
+        std::unique_lock<std::mutex> lk(st_->m);
+        st_->cv.wait(lk, [this] { return !st_->q.empty() || st_->eof; });
+        if (st_->q.empty()) return false;
+        out = std::move(st_->q.front());
+        st_->q.pop_front();
         return true;
     }
 
     bool is_eof() {
-        std::lock_guard<std::mutex> lk(m_);
-        return eof_ && q_.empty();
+        std::lock_guard<std::mutex> lk(st_->m);
+        return st_->eof && st_->q.empty();
     }
 
 private:
-    std::thread th_;
-    std::mutex m_;
-    std::condition_variable cv_;
-    std::deque<std::string> q_;
-    bool eof_ = false;
+    struct State {
+        std::mutex m;
+        std::condition_variable cv;
+        std::deque<std::string> q;
+        std::atomic<bool> solo_stop{false};
+        bool eof = false;
+    };
+    std::shared_ptr<State> st_ = std::make_shared<State>();
 };
 
 struct ActiveReq {
@@ -1005,6 +1006,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
             }
         }
         if ((use_dspark || (std::getenv("INK_DFLASH_FD") && reqs[sole_slot].s.greedy() && !reqs[sole_slot].s.penalties() && reqs[sole_slot].s.hold_budget==0)) && (n_active == 1 ? (spec_slot_ok(sole_slot)) : (spec_multi && spec_target >= 0)) &&
+            !(n_active == 1 && backend.draft_plain_now(reqs[sole_slot].cur_pos)) &&   // upstream 50d9661d2: a plain step skips the whole drafting block
             !(spec_adapt && (reqs[spec_target >= 0 ? spec_target : sole_slot].gov_plain_left > 0 || reqs[spec_target >= 0 ? spec_target : sole_slot].gov_calib_left > 0))) {
             auto& rq = reqs[spec_target >= 0 ? spec_target : sole_slot];
             // 2a. Zero-D2H fused greedy Beam Tree speculative step (when greedy, no penalties, and headroom >= 12)
