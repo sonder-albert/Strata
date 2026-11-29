@@ -1,23 +1,44 @@
 # Inkling-2-Mini adaptation pipeline — state + ops runbook
 
-Updated 2026-11-30 00:45. Standing order: arch mods+adaptation → prompt/trajectory
+Updated 2026-11-30 01:56. Standing order: arch mods+adaptation → prompt/trajectory
 capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 >20GB train → cloud (Kaggle now, rented platform pending); Muon everywhere.
 
 ## Current state (this hour)
 
-**GPU lane (M1 Max, post-reboot healthy)**: traj run2 DONE (125/200, cap 68%
-salvaged) → traj run3 pilot RUNNING (logprobs QA, screen traj-run3) →
-queue8fix (raw_repro/nvfp4 verdict + passcollapse + passes3-control +
-passes2-fixed + passes1-conditional) → queue9 MATH-500 → queue10 unbound
-bisect → queue11 dspark promotion A/B → queue12 llama Prime →
+**GPU lane (M1 Max, post-reboot healthy)**: queue8fix DONE → queue9 CRASHED
+(math500 prompt-format bug, fixed fdc5ff7cf, rerun = queue21) → queue10 unbound
+bisect RUNNING (leg1 unbound-experts = 90.7% vs 79.3% base — RL gains live in
+experts; leg2 reverse-cross in flight) → queue11 dspark promotion A/B →
+queue12 llama Prime →
 queue13 cross-pass KV 3-probe + VERROW near-tie → queue14 safety+fp8+EE →
 queue15 NIAH fp16/fp8 → queue16 MMLU(n1500)+ARC-C(full) →
 queue18 IFEval(full 541) → queue19 prefill1-NIAH deployment gate.
+queue20 wire-probe + run3 full recollect → queue21 MATH-500 rerun →
+queue22 LoopCD quality A/B (omega 0.5/0.25 vs 79.3% baseline — INK_LCD_W was
+already implemented but never bench-measured; wave11's open question).
 queue17 killed (shelved LoopCD dup). queue8 original legs were silently
 skipped due to mid-run script edit (zsh byte-offset) — NEVER edit a running
 queue script in place; kill+requeue or insert a new chained script instead.
 Duplicate queue13 watcher + queue17 zombie cleaned 00:25.
+
+**Landed this hour (01:00-02:00)**: math500 harness fix + all-bench CPU-only
+pre-flight smoke (data loads, checker imports, prompt construction) — no more
+hours-of-queue-for-a-crash. AIME 2024/2025 harness + datasets (30+30, integer
+answers, mean-of-reps + greedy modes). Muon+EngramAdapter CPU unit suite 6/6
+PASS. Community negative-results report published
+(docs/inkling-optimization/community/negative-results-loop-inference.md).
+Personal skill synced through wave25.
+
+**Sub agents active**: Confucius (AI Studio rebuild→A800→DFlash2 accept-len),
+Epicurus (community bench protocols), Leibniz (survey wave6: YOCO prefill path,
+Sparrow optimizer, Nov papers).
+
+**Decode-allocation-bottleneck hypothesis RESOLVED negative**: TPROF M=1 decode
+wall 30ms = GPU 28.2ms + host encode 1.4ms (94% GPU busy); all buffers pooled
+at init, single command buffer per forward — already megakernel-shaped. Remaining
+speed levers are bandwidth-side (kernel fusion/recompute, fp8 KV done, nvfp4
+pending PR, LoomKV-style lossless compression recorded) not allocation.
 
 **Kaggle — 30h weekly quota EXHAUSTED (2026-11-29 23:50)**: loopgate kernel
 cancelled mid-training (conversion done, training lost); ctrlgate still running
