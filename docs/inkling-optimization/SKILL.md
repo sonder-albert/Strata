@@ -3809,3 +3809,10 @@ suitable for GRPO (previous run1 unusable: 32% repetition loops, no finish reaso
 3. A800 复测仍然值得做（验证 accept 数字真实性 + 作为 draft 对齐的北极星指标），但不阻塞任何 Metal 工作
 4. 我们的逆向 arch-spec（dflash2-arch-spec.md）若未来重启，训练目标应瞄准**接受 len ≥5** 而非复刻 incoai——因为在我们的硬件上 4.9 才刚回本
 
+### Wave 19 补充：PR 状态审计（2026-11-29 23:30,gh 实测）
+
+- #7458 NVFP4-SF4:OPEN/MERGEABLE,4 checks 0 failure — maintainer review 等待中
+- #7492 cuda-build:OPEN/MERGEABLE
+- #7225/#7246:OPEN/MERGEABLE;#7215/#7233:OPEN/UNKNOWN
+- **#7247 DFlash2-MLX:OPEN/CONFLICTING(与 upstream 0.2.23 原生 Metal DFlash2 冲突),draft**。处置：保持 draft 不 rebase——wave19 判决否决了 M1 Max 上的 DFlash2 经济学，但该 PR 内含独立的 ring-width parity 修正证据(1536-row ring 在 verify width 3/8 下保持 byte-identical,1024-row 会覆写历史行)——这是 verify-合并数值正确性的上游证据,与 cut0 near-tie 调查直接相关,记录备查。若 draft 对齐阶段重启,重定基数分钟事。
+
