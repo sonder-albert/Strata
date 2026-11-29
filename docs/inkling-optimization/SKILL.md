@@ -3882,3 +3882,26 @@ notebook 项目 10936391 当前跑在 normalSchedule（cost=0）：**112 核 / 4
 3. PaddlePaddle 3.3.0 基础镜像的 CUDA toolkit 版本——NeMo/SGLang 需要 CUDA 12.x + pytorch 2.x
 
 **策略定型**：免费 BI-V150S 32GB（每日 9h）用于迭代开发，A800 80GB 付费小时成批使用（DFlash2 accept-len 复测 + NeMo LoRA spike 一次做完）。预下载若可行，A800 有效训练时间占比可从 ~50% 提到 ~90%。
+
+### Wave 22 补充：LoopSpec 零训练早退投机判决——不走（2026-11-30 00:45，Raman agent 实跑）
+
+完整报告 `research/loopspec-offline-probe.md`（57000 位置、750 窗口 dense 采样，纯 CPU，管线验证 tap3 复现引擎贪心 92.3%）。
+
+**判决：零训练早退投机在固定 3-pass checkpoint 上不成立，draft 对齐必须走训练路线。**
+
+核心数字（与 final token 一致率 / 链式全对宽度2/宽度4）：
+
+| tap | 深度 | 一致率 | 宽2全对 | 宽4全对 |
+|---|---|---|---|---|
+| tap0(10%) | pass0 未进 core | 2.7% | 0.10% | ~0% |
+| tap1(48%) | mid-pass-2 | 1.9-2.4% | 0.07% | 0% |
+| tap2(85%) | core 结束·coda 前 | **27.7%** | 8.1% | 0.9% |
+
+三个致命点：
+1. **浅层投影自信地错**——tap0/tap1 top1p 0.66-0.77 但一致率 2%，任何置信度门控都会被骗
+2. **最容易的位置也救不回来**——final 置信度>0.99 桶里 tap2 也只有 33.5%；结构化内容反而更差（16.4%）
+3. **无连续可复制区间**——相邻一致无强相关性（实测仅略高于独立性假设），失败是弥散的不是聚集的
+
+对照实验（不过 norm 直接投影）：tap0/1 掉到 0.0%、tap2 掉到 4.3%——norm 后数字已是乐观上界。管线本身有效（generated 位置 tap3 argmax 92.3% 复现引擎贪心）。
+
+**路线影响**：dflash2_train.py 训练路线不仅没有竞品，优先级反而提高——深度上没有免费冗余，self-spec 收益必须全部来自训练出的专用 draft 头；pass-skip/LoopCD 家族同理必须走 loop-gate 适配训练（与 wave20 prefill-1pass 正向锚点+Kaggle ctrlgate/loopgate 在训 kernel 闭环一致）。copy/n-gram merged-verify（CB server cut1 方向）与本判决正交，不受影响——它仍是零训练下的最大单项收益候选。
