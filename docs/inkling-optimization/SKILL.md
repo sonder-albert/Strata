@@ -4026,3 +4026,14 @@ hf-bf16 1116 tensors 键名/形状审计（纯 header 读取，不加载权重�
 2. 所有资产重建/下载完成后必须**立刻**衔接 A800 开机（分钟级窗口），不允许中间过夜
 3. A800 会话设计为连续 batch（12-16h 不间断），下载+转换开销只付一次
 4. 长期持久化方案待查：AI Studio dataset 挂载（data/datasets 是只读挂载点，个人 dataset 创建 API 的配额未知）——在确认前不依赖任何跨停止持久性
+
+## Wave 25 — MATH-500 首测踩坑修复 + venv pip 陷阱取证（2026-11-30 01:30）
+
+**math500_eval.py 一启动即崩，根因是 Python 字符串转义双重陷阱**（`fdc5ff7cf` 修复）：
+1. `PROMPT_FMT.format(q=...)` 把模板里的 `\boxed{answer}` 示例也当成 format 占位符 → `KeyError: 'answer'`。修法：改用 `.replace('{q}', ...)`。
+2. 顺带发现字符串字面量 `\b` 会被 Python 解释成退格符——`"\\boxed"` 在源码里需要写成 `"\\\\boxed"` 或 raw string，否则模型看到的提示词里 `\boxed` 变成 `<退格>oxed`。**教训：任何含 LaTeX 的 prompt 模板必须用 raw string 或显式 replace，永远不要 `.format` 含花括号示例的模板。**
+重跑已排入 `gpu_queue21`（跟在 queue20 之后，同协议 n=500 parallel=4 gen=1024 temp=0.6 seed=42）。
+
+**AI Studio venv 重建踩中 pip 配置陷阱**：实例全局 pip 配置 `install.user=true`，venv 内 user site-packages 不可见 → 所有 pip install 报 `Can not perform a '--user' install` 静默失败，`[venv2] done rc=0` 是**假完成**（脚本没 set -e）。修法：`pip install --no-user`。教训：venv 重建验证必须落到 `import torch/transformers/sglang` 实际执行，不能信 exit code。
+
+**hf-orig 重下进度**：01:17 启动，12 worker 分块下载，偶有 chunk 超时重试（rc=28），属正常波动；完成后自动接续 bf16 流式转换（v2 分块补丁版，绕 kubepods 隐藏 RSS 限）。
