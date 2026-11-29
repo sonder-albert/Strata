@@ -2463,3 +2463,19 @@ latent experts is the only path, queued behind engram/loopgate.
 - /tmp files (gpu_status binary, watchdog log targets) die on reboot: mkengine
   + watchdog scripts themselves live under dageno-modelbench/, only the
   launcher needs re-running (`screen -dmS watchdog ...`).
+
+## Copy-proposal implementation LANDED (compile-verified, GPU-gated) - 2026-11-29
+
+- `INK_COPY_PROP=1` enables. Host matcher `copy_proposals()` in ink_serve.h:
+  scans rq.gen_ids backward for >=5-token repeats (longest match, most-recent
+  occurrence, overlap-guarded), returns up to 8 proposal tokens (15 after a
+  fully-accepted copy cycle). Backend `copy_spec_step_greedy` runs the SAME
+  linear forward_batch verify as the dspark is_linear path -> bit-equality
+  inherited. Replaces DSpark for that cycle only.
+- Counters: drafts_{offered,accepted}_copy in ActiveReq, traj_log fields.
+- Status: 139 LoC across ink_serve.h / ink_backend.h / ink_metal_backend.mm,
+  fsyntax-only clean on all three TUs (CLT clang++, same include set as
+  build_mac.sh). NOT runtime-validated: first activation must pass --spec-check
+  bitwise parity + megakernel A/B before any number is trusted (iron rules 1-2).
+- Design doc: docs/inkling-optimization/copy-proposal-design.md (queued after
+  megakernel A/B + nvfp4 PR, before loopgate returns).
