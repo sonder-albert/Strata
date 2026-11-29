@@ -1889,7 +1889,7 @@ INK_PASSES engine override retained for future experiments (accepted upstream va
 ## 2026-11-28 深夜修正:block verify 深入分析(rollback 无罪,疑凶转移)
 
 ### 精确推演结论(推翻了上一节的怀疑方向)
-1. **rollback 索引是对的**:ring[k] = row k 处理后的 ShortConv 状态;row r+1 承载的是 draft_ids[r](被拒绝的那个);ring[r] 恰好不包含被拒 token。keep_len-pos0-1 = accepted-1 = r 完全正确
+1. **rollback 索引是对的**:ring[k] = row k 处理后的 ShortConv 状态;row r+1 承载的是 draft_ids[r](被拒绝的草稿 token);ring[r] 恰好不包含被拒 token。keep_len-pos0-1 = accepted-1 = r 完全正确
 2. **attention 语义是对的**:verify batch 内 row nd 因果读取前面的 draft 行是验证链的正确语义;污染 KV 位置单调递增,重喂前必被覆盖
 3. **重大对照实验**:no-spec(draft off)贪婪输出与 tree 模式**逐字节相同**,且 **34.3 tok/s 比开投机(26-29)还快**!adapt governor 工作时与 no-spec 持平(31.8-33.5),即当前投机机制在 M6 上是**零收益甚至负收益**——draft+verify 的开销吃掉了全部接受收益
 4. block 模式发散且接受率 3.9%(31/805):verify batch 算出的分布与 draft 模型的预测系统性不一致。**疑凶转移**:M-row batched decode 内核(sconv4_multi/GQA splitk/mm8 等)与 M=1 内核的数值差异大到翻转 argmax,或者 batched decode 数学本身有真 bug。上游 ink_serve.h block 路径与 fork 完全相同(已 clone 比对),上游没修这个

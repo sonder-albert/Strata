@@ -13,4 +13,4 @@ Inkling SQ-10、FP8 KV、单槽 16K、K=7、温度 0。补丁将具有第二输�
 - [REST](https://arxiv.org/abs/2311.08252) 使用匹配后缀的检索续文作为候选。仅用输入与已确认前缀的简化离线回放，7/15/31 上限分别需要 308/258/250 轮；三者均有 134 轮没有提议，现有 DFlash2 K=7 实测为 163 轮。
 - [DLoop](https://arxiv.org/abs/2610.07659) 通过循环感知训练与置信门控，在一次验证前执行多段并行草稿。应用到本服务需要相应草稿权重及超过八位置的验证与回滚支持。
 
-[原始测量与运行脚本](/tmp/dageno-modelbench/cache-roof) · [可应用的内核补丁](/Users/sonders/Documents/Codex/2026-11-25/dageno-model-bench/outputs/Inkling-Q8-M8.patch)
+原始测量与内核补丁为运行机本地文件,随 /tmp 清除不可恢复;结论与数值以本节正文为准。
