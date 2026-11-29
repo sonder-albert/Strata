@@ -949,6 +949,27 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         return true;
     };
 
+    // ---- admission queue + preemption (CB-server cut 5) ----
+    // When every slot is busy, GENERATE/BGEN lines queue host-side. A queued request
+    // preempts the newest PREFILLING slot (never a decoding one): the victim's prompt
+    // state at its prefill progress is exported into the prefix cache, so its resume
+    // costs at most the un-cached tail. Decoding requests are never preempted.
+    struct PendingReq {
+        std::string line;
+        double t_queued = 0.0;
+        // rescued=true marks a re-queued preemption victim. Rescued victims are
+        // admitted in FIFO order like everyone else but must never TRIGGER a new
+        // preemption: otherwise victim and queue-jumper ping-pong (each preempts
+        // the other in turn) and no prefill ever completes.
+        bool rescued = false;
+    };
+    std::vector<PendingReq> pending_queue;
+    static const bool preempt_on = [] {
+        const char* e = std::getenv("INK_PREEMPT");
+        return !(e && e[0] == '0');
+    }();
+    size_t preempt_count = 0, preempt_rescued = 0;
+
     bool quit_requested = false;
     auto handle_line = [&](const std::string& line) -> bool {
         if (line.empty()) return true;
@@ -1013,7 +1034,8 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 int free_s = -1;
                 for (int s = 0; s < P; ++s) if (!reqs[s].active) { free_s = s; break; }
                 if (free_s < 0) {
-                    proto("ERR busy: all %d parallel slots active", P);
+                    pending_queue.push_back({line, now_s()});
+                    proto("QUEUED %s %zu", pg.req_id.c_str(), pending_queue.size());
                     return true;
                 }
                 pg.slot = free_s;
@@ -1023,6 +1045,11 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 return true;
             }
             if (reqs[pg.slot].active) {
+                if (pg.cmd == "BGEN") {
+                    pending_queue.push_back({line, now_s()});
+                    proto("QUEUED bgen%d %zu", pg.slot, pending_queue.size());
+                    return true;
+                }
                 proto("ERR BGEN: slot %d is busy", pg.slot);
                 return true;
             }
@@ -1059,7 +1086,15 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         std::string line;
         if (!any_active) {
             if (quit_requested) break;
-            if (!in.wait_next(line)) break;
+            // Never block on stdin while the admission queue is non-empty: queued
+            // requests must be re-examined every pass (slots may have freed since
+            // the line that queued them). Blocking here deadlocks the degenerate
+            // case where every slot finished before the queued line was drained.
+            if (pending_queue.empty()) {
+                if (!in.wait_next(line)) break;
+            } else if (!in.poll(line)) {
+                line.clear();
+            }
             handle_line(line);
             while (!quit_requested && in.poll(line)) {
                 handle_line(line);
@@ -1073,6 +1108,67 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         // Handle cancellations immediately
         for (auto& rq : reqs) {
             if (rq.active && rq.cancelled) finish_req(rq, "cancel");
+        }
+
+        // Admit queued requests into free slots, preempting the newest PREFILLING slot
+        // when the queue is waiting and every slot is busy. The victim's progress is
+        // rescued into the prefix cache when it sits on a block boundary or is worth
+        // a fresh export (any position: export state at cur_pos - restore needs the
+        // tokens to match, which the re-admitted identical prompt guarantees).
+        while (!pending_queue.empty()) {
+            int free_s = -1;
+            for (int s = 0; s < P; ++s) if (!reqs[s].active) { free_s = s; break; }
+            // A rescued victim at the head of the queue must not trigger preemption:
+            // it rejoins ahead of newer arrivals by FIFO accident, and letting it
+            // preempt recreates the ping-pong this design exists to break. It is
+            // guaranteed a slot soon regardless — the prefilling requests ahead of
+            // it all finish.
+            if (free_s < 0 && preempt_on && !pending_queue.front().rescued) {
+                int victim = -1;
+                double newest = 0.0;
+                for (int s = 0; s < P; ++s) {
+                    const auto& rq = reqs[s];
+                    if (rq.active && rq.prefill_pos < rq.prompt_len && rq.t_start >= newest) {
+                        victim = s;
+                        newest = rq.t_start;
+                    }
+                }
+                if (victim >= 0) {
+                    auto& vq = reqs[victim];
+                    bool rescued_state = false;
+                    if (vq.cur_pos > 0 && vq.img_embeds.empty()) {
+                        std::vector<uint8_t> blob;
+                        if (backend.export_prompt_state(vq.slot, vq.cur_pos, blob)) {
+                            pfx_store(vq.cur_pos, vq.prompt_ids, std::move(blob));
+                            ++preempt_rescued;
+                            rescued_state = true;
+                        }
+                    }
+                    proto("PREEMPT %d pos=%d/%d rescued=%d", victim, vq.cur_pos, vq.prompt_len, rescued_state ? 1 : 0);
+                    // requeue as GENERATE/GEN (slot-free): a slot-pinned BGEN victim whose
+                    // original slot is taken by the admitted request would livelock otherwise.
+                    std::string reline = (vq.is_ext_gen || !vq.is_solo ? "GENERATE " + (vq.is_ext_gen ? vq.req_id : "preempt" + std::to_string(vq.slot)) : "GEN") +
+                        " " + std::to_string(vq.max_new) + " ";
+                    for (size_t ti = 0; ti < vq.prompt_ids.size(); ++ti) {
+                        reline += std::to_string(vq.prompt_ids[ti]);
+                        if (ti + 1 < vq.prompt_ids.size()) reline += ',';
+                    }
+                    finish_req(vq, "preempted");
+                    // Requeue the victim at the BACK, behind the queue jumper. Front-requeue
+                    // livelocks: the victim re-admits into the slot it just vacated before the
+                    // waiting request is popped, so the jumper never gets in. Back-requeue is
+                    // still FIFO-fair here because the victim only loses to requests that were
+                    // already queued ahead of it; a steady stream of new arrivals can starve it
+                    // (accepted for now, aging is a follow-up).
+                    pending_queue.push_back({reline, now_s(), true});
+                    ++preempt_count;
+                    free_s = victim;
+                }
+            }
+            if (free_s < 0) break;
+            PendingReq pr = pending_queue.front();
+            pending_queue.erase(pending_queue.begin());
+            handle_line(pr.line);
         }
 
         // Count active slots

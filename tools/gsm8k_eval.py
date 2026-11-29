@@ -4,7 +4,7 @@ Answers extracted with the standard #### / last-number protocol."""
 import os, subprocess, sys, time, json, re, argparse
 
 EXE = '/Users/sonder/dageno-modelbench/strata-fork/engine/build/inkling-mac/src/inkling2/strata-inkling'
-MODEL = '/Users/sonder/dageno-modelbench/sq10.strata'
+MODEL = os.environ.get('GSM8K_MODEL', '/Users/sonder/dageno-modelbench/sq10.strata')
 TOKD = '/Users/sonder/dageno-modelbench/hf-orig'
 DATA = '/Users/sonder/dageno-modelbench/bench-data/gsm8k_test.jsonl'
 

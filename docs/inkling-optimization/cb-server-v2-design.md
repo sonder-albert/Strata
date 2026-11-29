@@ -141,3 +141,47 @@ INK_PFX_BUDGET_MB=512): content-addressed cross-slot prompt-state cache.
   possible via the cross-slot cache), misaligned overlap rejected, divergent
   prefix rejected, donor-still-active concurrent hit byte-exact vs cold.
 - GPU A/B pending (single-weight-process rule; bench occupying GPU).
+
+## 2026-11-29 update 2: cut 5 (preemption) implemented + two scheduling bugs found
+
+**cut 5 (preemption) implemented** (INK_PREEMPT=0 disables, default on):
+- Admission queue: GENERATE/BGEN lines that find no free slot queue host-side
+  (QUEUED protocol line). On every loop pass the head of the queue admits into
+  a free slot; with every slot busy it preempts the NEWEST prefilling slot
+  (never a decoding one). The victim's prompt state at its current prefill
+  position is exported into the cross-slot prefix cache (preempt_rescued
+  counter), then it requeues slot-free (a GENERATE line), so its restart costs
+  at most the un-cached tail.
+- PREEMPT <slot> pos=<n>/<len> rescued=<0|1> protocol line for observability.
+
+**Two scheduler bugs found and fixed during bring-up**:
+1. Front-requeue livelock: the victim was originally requeued at the FRONT of
+   the pending queue. It re-admitted into the slot it had just vacated before
+   the waiting request was popped, the jumper preempted it again, and the two
+   ping-ponged forever. Fix: victim requeues at the BACK behind the jumper,
+   marked rescued; a rescued victim never TRIGGERS a new preemption (it is
+   admitted strictly in FIFO order instead). Without the rescued marker the
+   same ping-pong reforms one level deeper.
+2. Idle-queue deadlock: when every slot happened to finish before a queued
+   line was drained, the loop reached the blocking wait_next() with a
+   non-empty pending queue and slept forever - nobody would ever write stdin
+   again. Fix: the blocking read is skipped whenever the admission queue is
+   non-empty.
+3. (observer artifact noted during debugging, not an engine bug) Python
+   buffered readers pre-fetch pipe bytes, so select() on the fd misses them:
+   several reproduction scripts reported false "silence". Raw non-blocking
+   os.read confirmed the cross-slot cache resume path was correct all along:
+   RESUME 128 -> PP 181/182 -> cold-exact tokens.
+
+**Test harness anti-vacuity upgrade**: mock backend gained
+INK_TEST_SLOW_MIDPREFILL_MS, which sleeps only on CONTINUATION prefill chunks
+(contiguous multi-position runs starting at pos >= 64; decode rows are one
+isolated position per slot and never slow down). Without it the mock's instant
+forward completes both prefills before the queue jumper arrives and the
+preemption test exercised nothing. The test now asserts PREEMPT fired and at
+least one rescue export happened (rescued=1), plus cold-exactness of all
+three outputs including the victim's.
+
+Starvation note (accepted, documented): a steady stream of new arrivals can
+starve a rescued victim indefinitely because it never triggers preemption
+itself. Aging is a follow-up if real traffic shows it.

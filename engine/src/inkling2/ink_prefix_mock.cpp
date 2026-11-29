@@ -146,6 +146,21 @@ public:
     }
 
     bool forward_batch(const ink2::StepBatch& b, float* logits, ink2::TapCapture*, std::string&) override {
+        // INK_TEST_SLOW_MIDPREFILL_MS: sleep only on CONTINUATION prefill chunks (contiguous
+        // token runs within one slot starting at pos >= 64). Prefill is the only phase that
+        // submits contiguous multi-position runs per slot; decode rows are one isolated
+        // position per slot. This stretches in-flight prefills across serve-loop iterations —
+        // the preemption test needs genuinely mid-prefill victims — without slowing decode or
+        // the first chunk (so scheduling races do not decide whether preemption fires at all).
+        if (const char* ms = std::getenv("INK_TEST_SLOW_MIDPREFILL_MS")) {
+            bool midprefill = false;
+            for (int i = 0; i + 1 < b.n_tokens && !midprefill; ++i) {
+                if (b.slot_ids[i] == b.slot_ids[i + 1] && b.pos[i] + 1 == b.pos[i + 1] && b.pos[i] >= 64)
+                    midprefill = true;
+            }
+            if (midprefill)
+                std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(ms)));
+        }
         int row = 0;
         for (int i = 0; i < b.n_tokens; ++i) {
             int s = b.slot_ids[i], p = b.pos[i];

@@ -2839,3 +2839,94 @@ qalora_group_size=16 + stochastic rounding 把 LoRA 直接合并进 nvfp4 量化
   kernel 先作为方法验证完成,不重投之前不重排队。
 - 使用注意(官方推荐):temperature 0.6 而非 0(0 时 thinking 易循环),reasoning_effort 0.9,
   thinking 上限 4096。
+
+## 2026-11-29 研究波次 6:适配可行性与优化器选择(deep-research subagent 验证)
+
+### LatentMoE:确认 pretraining-only,放弃转换路线
+- 论文 arXiv 2601.18089(NVIDIA):token 投影到隐维 ℓ 做路由/计算,降 d/ℓ 倍流量,已被 Nemotron-3 Super/Ultra 采用
+- 保质量压缩比 α≤4(不是之前笔记的 ~1/8);论文自己把 post-training 转换定位为更弱的 MoLAE 路线
+- 与我们实测一致判死刑:专家权重谱平(r90≈195-210/256)、激活中秩(r90=819-1026/2304),850-1000 维瓶颈才保 90%,远超 288-576 的 latent 空间
+- **结论:不重投训练预算就不碰**
+
+### Engram:唯一全链路可行的 retrofit
+- 论文 arXiv 2601.07372(DeepSeek),官方 repo deepseek-ai/Engram 只有 demo 无训练管线;无独立预训练表
+- donor:Hy4-flash checkpoint 内嵌表(120,818×768×8heads fp8);HF 仓库 gated(401),ModelScope range streaming 可用;fp16 ≈31.6GB/层 → Kaggle /tmp overlay(8TB)能放,/kaggle/working(20GB)不能
+- Memory Grafting(arXiv 2605.20948,Microsoft)已发表冻结骨干离线嫁接先例;但无人公开嫁接 looped MoE——开放窗口,结果不保证
+- 本地零初始化 sanity 已通过(wikitext-2 PPL delta 精确 0.000,hook 在 layer 3 pre-loop)
+- **实验设计**:donor 表 + 冻结基座 + 只训小 fusion adapter,natural text,Kaggle 单卡可装
+
+### Sparrow 优化器:为 recurrent-depth 收敛性推导的 Muon drop-in
+- arXiv 2611.31513:input injection 恰好是 Halpern 迭代;收敛要求 Lipschitz 算子 → SwiGLU 行+谱范数约束、gate 只行范数;Sparrow 是按参数组定制的优化器,无额外开销,drop-in 替换 Muon/MuonH,**连非循环模型也加速**
+- Muon 用于 LoRA/adapter 微调已被验证(NVIDIA NeMo-Skills Qwen3-Coder 案例;Moonshot arXiv 2602.11037 大规模 SFT 可行,但 pretraining 比 SFT 更有效)
+- **决策:适配训练统一换 Sparrow(找不到实现则 Muon+AdamW 双优化器回退)**——下次编辑 Kaggle payload 时落地
+
+### RL 路线分层结论
+- 全量 NeMo GRPO(8×GB200)= cloud-scale,免费层无望
+- LoRA-GRPO(Unbound 证明 LoRA-scale RL 能显著改变本模型行为)= retrofit 可行,rollout 本地 Mac(85-104 tok/s)就够,梯度步放 Tinker/租卡
+- **排序:engram graft 先行,LoRA-GRPO 第二步**
+
+### LoopCD GSM8K 结果(本机实测,负结果但重要)
+- sq10 基座 150 题:lcd=0 → 64.7%(97/150);lcd=0.3 → 61.3%(92/150),速度持平(43.7 vs 44.5 tok/s)
+- LoopCD-Hidden 当前实现(strength 0.3)**质量下降 3.4pp**,与 linger 报告的低比特增益相反——可能:强度不当、pass 数不对(我们 2-pass 而 nanoattention 实测 2-pass 退化,3-pass 是地板)、或实现与论文 latent extrapolation 不等价。等 LoopCD 研究 subagent 核对论文公式后再判
+
+## 2026-11-29 研究波次 7:serving/压缩/megakernel 裁决(deep-research subagent,全部一手源)
+
+### 方向裁决(改变优先级)
+1. **LoomKV 式无损 KV 压缩 = 最佳风险收益比,做**。arXiv 2611.32954 已核实:BF16 高字节 3bit 定长两级码+escape,逐字节精确重建(非量化),0.71× 体积。tier mode 对我们无关(统一内存无 PCIe 层级);**pool mode 的带宽收益恰恰随 batch/上下文增长——正是我们 CB server 制造的工况**。Metal 实现比 CUDA 更简单(不需要 MMA fragment 布局)。第一步:对真实 Inkling KV 做 BF16 高字节熵直方图,验证 ~94% 集中在 7 值的假设
+2. **持久化 megakernel 在 Metal 上判死,不追**。MacPaw(arXiv 2610.31479)实测:可移除的 dispatch 边界成本仅 15µs,固定 grid 惩罚 78µs;Metal 无 cooperative launch/grid barrier/occupancy query;96% 跨 threadgroup store 过期。收尾句值钱:依赖气泡靠"缩短依赖链(投机/批处理)或缩小字节预算"——我们两条都有
+3. **连续批处理 2-8 槽方向被生产证据验证**(Lamplit llama.cpp M2 Pro 实测:batch1→8 decode 71→278 tok/s,16 槽反而退化;静态→连续 p95 TTFT 54.8s→6.4s)。chunked prefill 半砍 p99 卡顿但 -6% 吞吐,作为可选项。preemption 小尺度无证据,作为最后手段安全阀即可,不调优——我们的最小正确实现定位正确
+4. **mlx-lm 上游空档 = 贡献窗口**:Server V2(2026-11-24 合并)缺 specdec/KV 量化;Inkling PR #2086/#2061 都缺 DSpark。loop 架构的精确 MTP 投机是 mlx-lm 高可见度空缺
+5. megakernel-zoo 的 track-B"无损权重重排"2.05×(B200)值得读 runs/ 源码找 Metal 类似物;track-C 证明 Inkling 自带 MTP 头投机在 B200 上 1.24× over vLLM——**缩短依赖链是 MacPaw 证实的仅有两条杠杆之一**
+
+### 对 no-spec 34.3 tok/s 基线的再解读
+MacPaw 证据:通用投机(EAGLE/n-gram)在 Apple batch1 全是负收益——与我们 11-28 实测一致;但 DSpark 类(自带 MTP 头、精确验证)不属于"通用投机",megakernel-zoo track-C 已证其有效性。我们 tree 模式负收益的真正原因仍指向 batched verify 数值问题(疑凶未除)
+
+## 2026-11-29 研究波次 8:loop transformer attention 架构(deep-research subagent,生产级一手源)
+
+### GLM-5.4 生产验证的跨 pass 纪律(最重要的架构证据)
+- **混合 KV**:第二 loop 复用第一 loop 的稀疏 KV,只保留自己 SWA 窗口内新生成的 KV——"额外一次 loop 只花一个滑窗的 KV,而不是全上下文 cache"
+- **跨 pass 索引复用**:"第二 loop 直接复用第一 loop indexer 生成的 attention indices,零索引开销,实验显示与每 pass 重算几乎无差"——修正之前的记忆:是整 pass 复用,不是每 4 层
+- **per-token 门控残差写回**:pass1 小门控保守写、pass2 开门控全量写——生产级的 pass 分工
+- GLM-5.4 是对预训练基座做 **continued training** 得到的 loop 版本,非从头训
+
+### SWA→DSA 转换:在 4K ctx Apple Silicon 上速度裁决为负面(推翻原计划的证据)
+- DSA 转换配方本身生产验证(V3.2:dense warmup 冻结除 indexer 外全部,KL 对齐 1000 步 2.1B tokens;稀疏训练 15000 步 943.7B tokens,质量持平)
+- **但 DSA decode 是 gather**:attn-bench 实测(此源可信度标注为未完全验证)naive gather 在 Apple Silicon 比 masked full attention 慢 1.99-3.95×。4K ctx top-k 2048 = 随机序 gather 半条序列,内存行为严格劣于 SWA 的连续 1024 窗口;indexer 本身是 O(L²) 扫描开销
+- DSA 真正买的是长上下文的 KV 容量和计算摊销(≥32K),Inkling 4K 且 weight-streaming-bound,不是瓶颈
+- **结论:放弃 swa→dsa 速度动机;若做只为长上下文能力,且排在测量之后**
+
+### YoCo/CED prefill 结构:生产验证但不可嫁接
+- V4.1-Flash 的 CED:每层 128-token SWA 环 + 仅 4 层产全局 KV(1630 B/token vs 18908,11.6×),decoder 共享单次投影全局 KV → prefill 跳过 decoder,H200 上 64K 省 1.75×
+- Looped CED(arXiv 2611.13378)证明 loop 必须放 encoder(迭代精化全局 KV),loop decoder 质量负收益;随机深度训练让最后一轮 KV 无损共享 → 36.8× 少 KV、8K 吞吐 3.6×;prefill pass-skip(T_p<T_d)BPB 仅轻微退化
+- **但拓扑改造需要重训,不属于适配预算**
+
+### ARLoop:深度注意力残差用滑窗即可,全历史无必要
+- arXiv 2611.05234:滑窗深度注意力在大循环深度 ≥ 全历史;1.2B×3 0.5T tokens 超 Huginn-3.5B——质量杠杆非速度杠杆;GLM-5.4 的 per-token 门控是生产简化版
+
+### 下一步测量决策(采纳 Hubble 建议)
+**先做零成本测量:pass-2 attention 是否集中于 pass-1 已写/已注意的位置?** INK_TRACE 仪表 + ablation harness 即可回答,不需要 indexer 嫁接。若正 → GLM-5.4 配方(per-token gates + shared-index sparse)走 Kaggle 短续训(V3.2 warmup 规模);若负 → prefill pass-skip(LoopDuet 证据:decode 对 loop 缩减敏感度 2.7×于 prefill)> LoomKV > attention-residual grafting
+
+## 2026-11-29 研究波次 9:LoopCD 深度核查(deep-research subagent,一手源+独立复现)
+
+### 论文正典(arXiv 2610.02185)
+- LoopCD-Hidden: h' = h_R + ω(h_R − h_1),coda 前计算,零输出开销——我们实现与公式一致
+- **关键约束:快照必须在完整迭代边界,绝不在 pass 中途**("looped architectures do not form trained exit points inside a pass",中途状态 ARC-C 掉 20.6 分)
+- ω 参考:生成 0.2-0.3,选择题/推理 0.5;ω≈0.6 以上急剧退化
+- 增益机制:**平局裁决器而非质量放大器**——集中在最不确定的 1/5 token(+3.7~+7.3),整体只翻转 3.9-14.9% 答案
+- **论文从没提量化**;"Q2 受益最大"不是文献说法;lingering 的 91.7→95.5/85.9→96.5 在任何一手源中不存在,疑为 KL top-1 一致率数字的讹传
+- half-depth 免费算力承诺对 Inkling 无效:nanoattention 实测 2-pass 无论 LoopCD 开否都退化(repetition/needle 0/3)——我们已在原生 2-pass,无可再减半
+
+### 决定性反证:TensorFold issue #4948(2026-11-25,控制测量)
+- Inkling-2-Mini teacher-forced 8866 位置:**pass1 −0.894 nats/77% top1;pass2 −0.946/76%;final −0.481/90%——pass2 比 pass1 更差,weak-to-strong 序列前提不成立**
+- 重排、entropy/KL 门控强度全部无效;"no setting beats plain temperature";maintainer 关闭:首个正结果未能在 held-out 复现
+- **这直接解释了我们 GSM8K lcd=0.3 的 −3.4pp**:在 Inkling 上 LoopCD-Hidden 用 pass0-vs-pass1 外推,方向本身就可能是噪声
+
+### 实测速度参照(澄清讹传)
+- nanoattention M3 Ultra 60 核 + DFlash2:3-pass hidden 110.23 tok/s vs off 107.90(成本 ~2%);base ~65
+- "85.8/268 tok/s" 数字在源仓库中不存在
+
+### 决策(更新实验计划)
+1. **先做 pass-level teacher-forced likelihood 测量**(INK_TRACE/现有 harness),确认我们量化栈(nvfp4/q10)下 pass0→pass1 是否弱到强;若否,LoopCD 就此封存,不再投入
+2. 若序列成立,扫 ω ∈ {0.1,0.2,0.3,0.5},按 margin 分层分析而非粗 pass@1
+3. POSTECH LoopCD(arXiv 2609.24196,token 选择性干预,动机恰是 loop 不稳定性)作为备选阅读——Inkling 的重复 loop 失败模式与其动机吻合
+4. PolyStrata(上游兄弟项目)已有 --loopcd-hidden CUDA/HIP/Metal 实现,可参考其快照点(pass0 loop-core exit)校验我们实现

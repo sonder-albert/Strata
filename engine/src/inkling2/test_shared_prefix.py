@@ -552,6 +552,64 @@ class PrefixCache(unittest.TestCase):
         finally:
             eng.close()
 
+    def test_preemption_rescues_prefill_progress(self):
+        # Two long prefills occupy both slots; a third queues, preempts the newest
+        # prefilling victim, whose progress is rescued to the cache. All outputs cold-exact.
+        # INK_TEST_SLOW_MIDPREFILL_MS stretches prefill across serve-loop iterations so the
+        # victim is genuinely mid-prefill when the queue jumper arrives; without it the
+        # mock's instant forward finishes both prefills before the third line lands and
+        # the test never exercises preemption at all.
+        eng = Engine(env_extra={"INK_PFX_BLOCK": "64", "INK_TEST_SLOW_MIDPREFILL_MS": "250"})
+        try:
+            longp = list(range(201, 201 + 180))   # 180-token prompts: 2 cache boundaries
+            a = longp + [21, 22]
+            b = [x + 900 for x in longp] + [31, 32]
+            c = longp + [41, 42]                  # same prefix as a (queue jumper)
+            eng.p.stdin.write("GENERATE pa 3 " + ",".join(map(str, a)) + "\n")
+            eng.p.stdin.write("GENERATE pb 3 " + ",".join(map(str, b)) + "\n")
+            eng.p.stdin.flush()
+            # let both start prefilling, then submit the third
+            import time as _t
+            _t.sleep(0.35)
+            eng.p.stdin.write("GENERATE pc 3 " + ",".join(map(str, c)) + "\n")
+            eng.p.stdin.flush()
+            seen = {"pa": [], "pb": [], "pc": []}
+            done = set()
+            preemptions = 0
+            rescued = 0
+            deadline = _t.time() + 60
+            while len(done) < 3 and _t.time() < deadline:
+                line = eng.p.stdout.readline()
+                if not line:
+                    break
+                if line.startswith("T "):
+                    parts = line.split()
+                    if len(parts) >= 3 and parts[1] in seen:
+                        seen[parts[1]].append(int(parts[2]))
+                elif line.startswith("DONE "):
+                    parts = line.split()
+                    rid = parts[1]
+                    # A "preempted" DONE is not completion: the victim requeues and
+                    # restarts under the same rid. Only terminal reasons count.
+                    if rid in seen and "preempted" not in parts:
+                        done.add(rid)
+                elif line.startswith("PREEMPT "):
+                    preemptions += 1
+                    if line.rstrip().endswith("rescued=1"):
+                        rescued += 1
+            self.assertEqual(len(done), 3)
+            self.assertEqual(seen["pa"], self.cold(a))
+            self.assertEqual(seen["pc"], self.cold(c))
+            # pb was the preempted victim: it restarts and must still be cold-exact
+            self.assertEqual(seen["pb"], self.cold(b))
+            # Anti-vacuity gates: preemption must actually have fired, and mid-prefill
+            # victim state must actually have been exported (both slots were ~64+ tokens
+            # into a 182-token prefill when pc arrived).
+            self.assertGreaterEqual(preemptions, 1)
+            self.assertGreaterEqual(rescued, 1)
+        finally:
+            eng.close()
+
     def test_cache_disabled_env(self):
         eng = Engine(env_extra={"INK_PFX_BLOCK": "64", "INK_PREFIX_CACHE": "0"})
         try:
