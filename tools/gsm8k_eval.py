@@ -140,7 +140,9 @@ def main():
         except (TypeError, ValueError):
             ok = False
         if ok: correct += 1
-        detail.append({'rid': rid, 'gold': g, 'pred': pred, 'ok': ok, 'ntok': len(toks)})
+        # keep head+tail text for failure forensics (bounded; full text can be 100KB+ at gen 3072)
+        detail.append({'rid': rid, 'gold': g, 'pred': pred, 'ok': ok, 'ntok': len(toks),
+                       'head': text[:400], 'tail': text[-400:]})
     acc = correct / max(1, total)
     print(f'RESULT lcd={args.lcd} n={total} correct={correct} acc={acc:.4f} time={dt:.0f}s tok_total={ntok} tok/s={ntok/max(1,dt):.1f}')
     if args.out:

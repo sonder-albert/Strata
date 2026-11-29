@@ -3477,3 +3477,53 @@ even after the redo chain re-runs the legs cleanly and writes fresh done markers
 have deadlocked silently before queue8. Fix: stale invalids renamed `.wave13b-stale` (evidence
 preserved, gate semantics restored). Rule going forward: `.invalid` means "the CURRENT attempt
 failed"; when a redo is launched, the previous invalid must be archived in the same breath.
+
+## Wave 13h — FP-Solve generalized to down-pass + kernel bug caught pre-flight + survey wave 6 (2026-11-29 night)
+
+### FP-Solve replication: direction-generalized + two real bugs fixed before Kaggle burn
+- **Direction generalization** (`fpsolve/fpsolve_repl.py`): the original replication only covered
+  the paper's up-pass direction (stabilize 4-pass toward 3-pass). Our measured catastrophe is the
+  OPPOSITE direction — passes=2 collapses to 0.7%. Generalized `pass_indices` to `up4`/`down2`/`down1`:
+  down2 = 2-pass run, edit pass2 toward pass3 targets (the variable-pass decode repair we actually
+  need); down1 = gates uneditable by construction (message gates never fire in a 1-pass model —
+  only o_proj/router, 24 matrices). **Passes2's 89.6 tok/s (vs ~31 at 3-pass) is the quantified prize.**
+  Key subtlety: target collection must always run at num_passes=3 (the trained depth), since pass3
+  outputs are causally identical whether the run continues to pass4 or not.
+- **Cross-batch hook counter bug (would have crashed the Kaggle kernel)**: hook call counters
+  accumulated ACROSS batches, so pass-target collection only fired in batch 0 and the
+  `len(parts)==n_batch` assert would fail on batch 2+ — the kernel's 48-prompt×batch-8 calibration
+  is exactly a multi-batch run. Caught pre-flight because slots never opened. Fixed by per-batch
+  counter reset via direct registration (first attempt via `__closure__[0]` was wrong — closure
+  order is alphabetical, not definition order: `acc` comes before `cnt`).
+- All three directions verified multi-batch on the tiny model: down2 n=168, down1 n=24, up4 n=168.
+- Kernel rebuilt with fixes; watcher will push the fixed build when a slot opens.
+- **The down2 numerical experiment is now the decisive one** — up-pass replication validates the
+  method against the paper, but down2 is what our speed roadmap needs. Recommend adding a down2 arm
+  to the Kaggle kernel when it next gets edited.
+
+### Survey wave 6 verdicts (research/survey-wave6.md — Halley)
+- **CopyLoop (arXiv 2610.38822) TEST**: shallow-pass screening as a FILTER inside merged-verify —
+  training-free, OOD shallow passes can't corrupt output because survivors still verify at full depth.
+  Direct input to CB server v2 PassComposer design (a screening stage in the row priority order).
+- **nanoattention kernel ports ADOPT (MIT license)**: their non-spec engine normalizes to exactly
+  our M1 Max tok/s (~32 vs our 31 — bandwidth physics identical); the transferable gap is ENTIRELY
+  the spec stack: D-cut verify economics `r* = argmax U(r)/(t_draft+t_verify(r))` (r=8 verify costs
+  45.6ms vs 16.8ms at r=1 on their hardware), unified-rows unembed, copy_slots4, byte-table NVFP4
+  decode. They independently confirm 2-pass decode is incoherent — the loop is load-bearing, again.
+- **Late Entry (arXiv 2611.24576) TEST as probe**: new tokens skipping EARLY passes over deep cache —
+  opposite asymmetry to early-exit. Whether Inkling's computation is "deepen a good guess" vs
+  "build iteratively" is measurable with INK_PASSES probes before any training.
+- **Safety asymmetry warning (arXiv 2610.15218)**: fewer loops disproportionately remove refusal
+  behavior even when capability holds (Ouro half-depth: 89% GSM8K kept, harmful compliance ×5.3).
+  Any pass-reduction deployment must re-evaluate safety separately — add to eval suite requirements.
+- **Depth-safety certificate (arXiv 2608.18222)**: per-pass displacement vs decoder margin is the
+  principled confidence measure for early exit — better than our current top-1-prob INK_EE gate.
+  Pure instrumentation, ADOPT as measurement.
+- **GSQ-RCO (ISTA)**: first principled low-bit quality curve for Inkling — IQ3_S 3.5bpw reaches 99.2%
+  of base; their per-tensor sensitivity allocation is evidence for what must stay high-precision.
+- **Sparrow REJECT for ctrlgate** (additive biases don't enter the recurrent Jacobian — AdamW correct);
+  **ADOPT for matrix-shape adapts** (the 168 control matrices if FP-Solve graduates to training).
+- **sglang#53710** landed Inkling2-specific NVFP4+LoRA serving Nov 28 — ecosystem converging on
+  native-NVFP4 + adapter-serving, exactly our architecture. Track for LoRA×NVFP4 dequant semantics.
+- FlyingStart/Anderson REJECT-DEFER (premise requires convergent dynamics Inkling doesn't have);
+  MoR/AdaPonder/STARS REJECT (pretraining-scale budget).
