@@ -1500,7 +1500,39 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                     if (rq.prefill_pos < rq.prompt_len) continue;  // still reading its prompt
                     if (rq.cur_pos + 8 >= eff_max_ctx) continue;
                     if (!rq.s.greedy() || rq.s.penalties()) continue;
-                    static const int spec_nd_env = [] { const char* e = std::getenv("INK_SPEC_ND"); return e ? atoi(e) : 4; }();
+                    // CB-v2 concurrency-tiered chain depth (wave 11 evidence: vLLM Dynamic-SD BS-tiered K,
+                    // vllm-metal MTP +20% at conc-1 vs +0% at conc-8). Verify rows cost ~15ms marginal
+                    // on M1 Max — far above GPU-server economics — so the default tiers are aggressive:
+                    // n_spec 1-2 -> depth 4 (unchanged), 3-4 -> 2, 5+ -> 1. INK_SPEC_NDT=spec,2t,3t,...
+                    // overrides the table; INK_SPEC_ND forces a flat cap as before.
+                    static const std::vector<int> spec_nd_tiers = [] {
+                        std::vector<int> t{4, 4, 2, 1};   // index: min(n_spec-1, 3) — 1..2 slots, 3, 4, 5+
+                        const char* e = std::getenv("INK_SPEC_NDT");
+                        if (e) {
+                            t.clear();
+                            std::string v(e);
+                            size_t pos = 0;
+                            while (pos < v.size()) {
+                                size_t comma = v.find(',', pos);
+                                t.push_back(atoi(v.substr(pos, comma == std::string::npos ? comma : comma - pos).c_str()));
+                                if (comma == std::string::npos) break;
+                                pos = comma + 1;
+                            }
+                        }
+                        return t;
+                    }();
+                    static const int spec_nd_flat = [] { const char* e = std::getenv("INK_SPEC_ND"); return e ? atoi(e) : 0; }();
+                    // count spec-eligible slots first: the tier key is how many chains will share this pass
+                    int n_spec_eligible = 0;
+                    for (int s2 = 0; s2 < P; ++s2) {
+                        auto& rq2 = reqs[s2];
+                        if (!rq2.active || rq2.prefill_pos < rq2.prompt_len) continue;
+                        if (rq2.cur_pos + 8 >= eff_max_ctx) continue;
+                        if (!rq2.s.greedy() || rq2.s.penalties()) continue;
+                        if (rq2.max_new - rq2.generated - 1 >= 1) ++n_spec_eligible;
+                    }
+                    const int spec_nd_env = spec_nd_flat > 0 ? spec_nd_flat
+                        : spec_nd_tiers[std::min(std::max(n_spec_eligible - 1, 0), (int)spec_nd_tiers.size() - 1)];
                     const int max_d = std::min(spec_nd_env, rq.max_new - rq.generated - 1);
                     if (max_d < 1) continue;
                     std::string derr;
