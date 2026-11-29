@@ -65,6 +65,14 @@ namespace ink2 {
 
 class MetalInkBackend final : public InkBackend {
 public:
+    struct PromptCkpt {
+        bool valid = false;
+        int seq_len = 0;
+        ink_metal::InkMetalRunner::SlotSconvSnap sconv;
+        std::vector<float> frnn;
+        std::vector<std::vector<uint16_t>> swa_k, swa_v;   // per visit; empty for a global visit
+        std::vector<uint16_t> dsp_k[3], dsp_v[3];          // DSpark context layers with a ring (0 and 2)
+    };
     const char* backend_name() const noexcept override { return "metal"; }
 
     int effective_max_ctx() const override { return runner_.max_ctx; }
@@ -276,6 +284,152 @@ public:
         if (last_tree_slot_ == slot) last_tree_slot_ = -1;
         slot_cooldown_[slot] = 0;
         return true;
+    }
+
+    // ---- cross-slot prefix cache state blobs (CB-server cut 4) ----
+    // Blob layout: u32 magic 'PST1', u32 seq_len, u32 use_dspark,
+    // then per-field u64 byte counts. All data little-endian host order.
+    bool write_ckpt_blob(const PromptCkpt& ck, std::vector<uint8_t>& out) const {
+        out.clear();
+        auto put = [&](const void* p, size_t n) {
+            const uint8_t* b = static_cast<const uint8_t*>(p);
+            out.insert(out.end(), b, b + n);
+        };
+        auto put64 = [&](uint64_t v) { put(&v, 8); };
+        const uint32_t magic = 0x31545350u;  // 'PST1'
+        const uint32_t sl = static_cast<uint32_t>(ck.seq_len);
+        const uint32_t dsp = runner_.use_dspark ? 1u : 0u;
+        put(&magic, 4); put(&sl, 4); put(&dsp, 4);
+        auto putv32 = [&](const std::vector<float>& v) {
+            put64(v.size());
+            if (!v.empty()) put(v.data(), v.size() * 4);
+        };
+        auto putv16 = [&](const std::vector<uint16_t>& v) {
+            put64(v.size());
+            if (!v.empty()) put(v.data(), v.size() * 2);
+        };
+        putv32(ck.sconv.k); putv32(ck.sconv.v); putv32(ck.sconv.attn); putv32(ck.sconv.mlp);
+        putv32(ck.frnn);
+        put64(ck.swa_k.size());
+        for (const auto& x : ck.swa_k) putv16(x);
+        put64(ck.swa_v.size());
+        for (const auto& x : ck.swa_v) putv16(x);
+        for (int l = 0; l < 3; ++l) { putv16(ck.dsp_k[l]); putv16(ck.dsp_v[l]); }
+        return true;
+    }
+    bool read_ckpt_blob(const std::vector<uint8_t>& in, int seq_len, PromptCkpt& ck) const {
+        size_t pos = 0;
+        auto get = [&](void* p, size_t n) -> bool {
+            if (pos + n > in.size()) return false;
+            std::memcpy(p, in.data() + pos, n);
+            pos += n;
+            return true;
+        };
+        auto get64 = [&](uint64_t& v) -> bool { return get(&v, 8); };
+        uint32_t magic = 0, sl = 0, dsp = 0;
+        if (!get(&magic, 4) || !get(&sl, 4) || !get(&dsp, 4)) return false;
+        if (magic != 0x31545350u || (int)sl != seq_len) return false;
+        if ((dsp != 0) != runner_.use_dspark) return false;
+        auto getv32 = [&](std::vector<float>& v) -> bool {
+            uint64_t n = 0;
+            if (!get64(n) || n > (1ull << 30)) return false;
+            v.resize(n);
+            return n == 0 || get(v.data(), n * 4);
+        };
+        auto getv16 = [&](std::vector<uint16_t>& v) -> bool {
+            uint64_t n = 0;
+            if (!get64(n) || n > (1ull << 30)) return false;
+            v.resize(n);
+            return n == 0 || get(v.data(), n * 2);
+        };
+        ck.valid = false;
+        if (!getv32(ck.sconv.k) || !getv32(ck.sconv.v) || !getv32(ck.sconv.attn) || !getv32(ck.sconv.mlp)) return false;
+        if (!getv32(ck.frnn)) return false;
+        uint64_t nv = 0;
+        if (!get64(nv)) return false;
+        ck.swa_k.assign(nv, {});
+        for (auto& x : ck.swa_k) if (!getv16(x)) return false;
+        if (!get64(nv)) return false;
+        ck.swa_v.assign(nv, {});
+        for (auto& x : ck.swa_v) if (!getv16(x)) return false;
+        for (int l = 0; l < 3; ++l) {
+            if (!getv16(ck.dsp_k[l]) || !getv16(ck.dsp_v[l])) return false;
+        }
+        if (pos != in.size()) return false;
+        ck.seq_len = seq_len;
+        ck.valid = true;
+        return true;
+    }
+
+    bool export_prompt_state(int slot, int seq_len, std::vector<uint8_t>& out) override {
+        if (slot < 0 || slot >= (int)ckpts_.size()) return false;
+        // Export the LIVE slot state at the current boundary: capture it the same way
+        // save_prompt_checkpoint does, without disturbing the slot's own checkpoint.
+        if (seq_len <= 0 || seq_len > runner_.max_ctx) return false;
+        PromptCkpt tmp;
+        tmp.seq_len = seq_len;
+        runner_.snapshot_slot(slot, tmp.sconv);
+        const auto& c = mod_.man.c;
+        const size_t row = (size_t)c.n_kv * (size_t)c.head_dim;
+        tmp.swa_k.resize((size_t)c.n_visits);
+        tmp.swa_v.resize((size_t)c.n_visits);
+        for (int v = 0; v < c.n_visits; ++v) {
+            if (!c.is_swa[c.phys_for_visit(v)]) { tmp.swa_k[v].clear(); tmp.swa_v[v].clear(); continue; }
+            const size_t stride = (size_t)runner_.visit_kv_stride[v];
+            const size_t n = std::min<size_t>((size_t)seq_len, stride) * row;
+            tmp.swa_k[v].resize(n);
+            tmp.swa_v[v].resize(n);
+            std::memcpy(tmp.swa_k[v].data(), runner_.kv_k[v].as<uint16_t>() + (size_t)slot * stride * row, n * 2);
+            std::memcpy(tmp.swa_v[v].data(), runner_.kv_v[v].as<uint16_t>() + (size_t)slot * stride * row, n * 2);
+        }
+        if (runner_.use_dspark) {
+            const size_t D = (size_t)c.hidden;
+            tmp.frnn.assign(runner_.dsp_frnn_slot.as<float>() + (size_t)slot * D,
+                            runner_.dsp_frnn_slot.as<float>() + (size_t)(slot + 1) * D);
+            for (int l = 0; l < 3; ++l) {
+                if (!c.dspark_is_swa[l]) continue;
+                const size_t stride = (size_t)runner_.dsp_kv_stride[l];
+                const size_t n = std::min<size_t>((size_t)seq_len, stride) * row;
+                tmp.dsp_k[l].resize(n);
+                tmp.dsp_v[l].resize(n);
+                std::memcpy(tmp.dsp_k[l].data(), runner_.dsp_ctx_k[l].as<uint16_t>() + (size_t)slot * stride * row, n * 2);
+                std::memcpy(tmp.dsp_v[l].data(), runner_.dsp_ctx_v[l].as<uint16_t>() + (size_t)slot * stride * row, n * 2);
+            }
+        }
+        return write_ckpt_blob(tmp, out);
+    }
+
+    bool import_prompt_state(int slot, int seq_len, const std::vector<uint8_t>& blob) override {
+        if (slot < 0 || slot >= (int)ckpts_.size()) return false;
+        PromptCkpt& ck = ckpts_[slot];
+        if (!read_ckpt_blob(blob, seq_len, ck)) return false;
+        return restore_prompt_checkpoint(slot, seq_len);
+    }
+
+    size_t prompt_state_bytes(int seq_len) const override {
+        const auto& c = mod_.man.c;
+        const size_t row = (size_t)c.n_kv * (size_t)c.head_dim;
+        size_t total = 64;
+        const size_t nkv = 3ul * (c.n_kv * c.head_dim);
+        const size_t nd  = 3ul * c.hidden;
+        total += (size_t)c.n_visits * (2 * nkv + 2 * nd) * 4;  // sconv k,v + attn,mlp
+        int nswa = 0;
+        for (int v = 0; v < c.n_visits; ++v) if (c.is_swa[c.phys_for_visit(v)]) ++nswa;
+        for (int v = 0; v < c.n_visits; ++v) {
+            if (!c.is_swa[c.phys_for_visit(v)]) continue;
+            const size_t stride = (size_t)runner_.visit_kv_stride[v];
+            total += 2 * std::min<size_t>((size_t)seq_len, stride) * row * 2;
+        }
+        if (runner_.use_dspark) {
+            total += (size_t)c.hidden * 4;
+            for (int l = 0; l < 3; ++l) {
+                if (!c.dspark_is_swa[l]) continue;
+                const size_t stride = (size_t)runner_.dsp_kv_stride[l];
+                total += 2 * std::min<size_t>((size_t)seq_len, stride) * row * 2;
+            }
+        }
+        (void)nswa;
+        return total;
     }
 
     bool forward_batch(const StepBatch& batch, float* logits_out, TapCapture* taps_out, std::string& err) override {
@@ -925,14 +1079,6 @@ public:
     }
 
 private:
-    struct PromptCkpt {
-        bool valid = false;
-        int seq_len = 0;
-        ink_metal::InkMetalRunner::SlotSconvSnap sconv;
-        std::vector<float> frnn;
-        std::vector<std::vector<uint16_t>> swa_k, swa_v;   // per visit; empty for a global visit
-        std::vector<uint16_t> dsp_k[3], dsp_v[3];          // DSpark context layers with a ring (0 and 2)
-    };
     void drop_ckpt(int slot) {
         if (slot >= 0 && slot < (int)ckpts_.size()) ckpts_[slot].valid = false;
     }

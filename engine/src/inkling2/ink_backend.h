@@ -119,6 +119,26 @@ public:
         return false;
     }
 
+    // Cross-slot prefix cache primitives (CB-server cut 4): export the prompt-checkpoint state
+    // at seq_len into a heap-owned blob that outlives the slot, and import it into a fresh
+    // (just reset) slot. The blob carries whatever generation overwrites: SWA rings, ShortConv
+    // histories, DSpark state. Global KV at positions < seq_len is read-only for a given token
+    // prefix, so the importer re-runs nothing; the serve layer guarantees the same tokens.
+    // The handle is opaque to the serve loop; the backend decides the serialization.
+    virtual bool export_prompt_state(int slot, int seq_len, std::vector<uint8_t>& out) {
+        (void)slot; (void)seq_len; (void)out;
+        return false;
+    }
+    virtual bool import_prompt_state(int slot, int seq_len, const std::vector<uint8_t>& blob) {
+        (void)slot; (void)seq_len; (void)blob;
+        return false;
+    }
+    // Bytes an export at seq_len will occupy (0 when unsupported) - the cache budget uses it.
+    virtual size_t prompt_state_bytes(int seq_len) const {
+        (void)seq_len;
+        return 0;
+    }
+
     // Returns true when the on-device DSpark drafter is initialized and ready to serve drafts (#6633).
     virtual bool dspark_ready() const { return false; }
 

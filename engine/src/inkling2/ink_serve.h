@@ -500,7 +500,8 @@ struct ActiveReq {
     std::vector<int32_t> shared_prefix;
     int pin = 0;
     bool shared_pending = false;
-    bool ckpt_pending = false;                // true while prefilling up to ckpt_at to save the prompt checkpoint
+    bool ckpt_pending = false;
+    int pxc_next = 0;                       // next block-aligned boundary to export into the prefix cache                // true while prefilling up to ckpt_at to save the prompt checkpoint
     int ckpt_at = 0;                          // where it is taken: prompt_len - 1, or one token before the trailing level turn (--tail-role-token)
     double t_start = 0.0;
     double prompt_ms = 0.0;
@@ -718,6 +719,75 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         rq.active = false;
     };
 
+    // ---- cross-slot content-addressed prefix cache (CB-server cut 4) ----
+    // Entries keyed by (boundary position, FNV-1a of the token prefix): the blob is a
+    // backend-exported prompt state (SWA rings, ShortConv, DSpark) that lets a fresh slot
+    // resume prefill at the boundary without replaying those tokens. Global KV is rewritten
+    // by the remaining prefill rows, which are the same tokens by construction.
+    struct PfxEntry {
+        int boundary = 0;
+        uint64_t hash = 0;
+        std::vector<int32_t> ids;
+        std::vector<uint8_t> blob;
+        uint64_t last_use = 0;
+    };
+    std::vector<PfxEntry> pfx_entries;
+    uint64_t pfx_clock = 0;
+    size_t pfx_bytes = 0;
+    size_t pfx_hits = 0, pfx_saves = 0, pfx_bytes_saved = 0;
+    static const bool pfx_on = [] {
+        const char* e = std::getenv("INK_PREFIX_CACHE");
+        return !(e && e[0] == '0');
+    }();
+    static const int pfx_block = [] {
+        const char* e = std::getenv("INK_PFX_BLOCK");
+        return (e && *e) ? std::max(64, std::atoi(e)) : 512;
+    }();
+    static const size_t pfx_budget = [] {
+        const char* e = std::getenv("INK_PFX_BUDGET_MB");
+        return ((e && *e) ? (size_t)std::atoi(e) : (size_t)512) * 1048576ull;
+    }();
+    auto pfx_hash = [](const std::vector<int32_t>& ids, int n) {
+        uint64_t h = 1469598103934665603ull;
+        for (int i = 0; i < n; ++i) {
+            h ^= (uint32_t)ids[i];
+            h *= 1099511628211ull;
+        }
+        return h;
+    };
+    auto pfx_store = [&](int boundary, const std::vector<int32_t>& ids, std::vector<uint8_t>&& blob) {
+        if (!pfx_on || blob.empty()) return;
+        PfxEntry ent;
+        ent.boundary = boundary;
+        ent.hash = pfx_hash(ids, boundary);
+        ent.ids.assign(ids.begin(), ids.begin() + boundary);
+        ent.blob = std::move(blob);
+        ent.last_use = ++pfx_clock;
+        pfx_bytes += ent.blob.size();
+        pfx_entries.push_back(std::move(ent));
+        ++pfx_saves;
+        while (pfx_bytes > pfx_budget && !pfx_entries.empty()) {
+            size_t victim = 0;
+            for (size_t i = 1; i < pfx_entries.size(); ++i)
+                if (pfx_entries[i].last_use < pfx_entries[victim].last_use) victim = i;
+            pfx_bytes -= pfx_entries[victim].blob.size();
+            pfx_entries.erase(pfx_entries.begin() + victim);
+        }
+    };
+    auto pfx_lookup = [&](const std::vector<int32_t>& ids) -> int {
+        if (!pfx_on) return -1;
+        int best = -1, best_b = 0;
+        for (size_t i = 0; i < pfx_entries.size(); ++i) {
+            const auto& e = pfx_entries[i];
+            if (e.boundary <= best_b || (int)ids.size() <= e.boundary) continue;
+            if (pfx_hash(ids, e.boundary) != e.hash) continue;
+            if (!std::equal(e.ids.begin(), e.ids.end(), ids.begin())) continue;  // cheap content verify
+            best = (int)i;
+            best_b = e.boundary;
+        }
+        return best;
+    };
+
     auto prepare_req = [&](const ParsedGen& pg, ActiveReq& rq, std::string& err) -> bool {
         rq.active = true;
         rq.is_solo = (pg.cmd == "GEN");
@@ -831,6 +901,26 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 reuse = full_match;
             }
         }
+        // Cross-slot prefix cache: a prompt that shares a block-aligned prefix with an
+        // earlier request on ANY slot resumes there. Same-slot reuse above always wins; the
+        // cache covers fresh conversations sharing a system prompt / long instructions.
+        if (reuse == 0 && pg.images.empty()) {
+            const int hit = pfx_lookup(rq.prompt_ids);
+            if (hit >= 0) {
+                auto& ent = pfx_entries[hit];
+                backend.reset_slot(rq.slot);
+                rq.cached_prefix.clear();
+                rq.prompt_ckpt_prefix.clear();
+                rq.shared_prefix.clear();
+                if (backend.import_prompt_state(rq.slot, ent.boundary, ent.blob)) {
+                    reuse = ent.boundary;
+                    ent.last_use = ++pfx_clock;
+                    ++pfx_hits;
+                    pfx_bytes_saved += ent.blob.size();
+                    rq.cached_prefix.assign(ent.ids.begin(), ent.ids.end());
+                }
+            }
+        }
         if (reuse == 0) {
             backend.reset_slot(rq.slot);
             rq.cached_prefix.clear();
@@ -847,6 +937,8 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         // request's first pass, at the end of the prompt the client sends back, stays; this pass's longer prompt would replace it.
         rq.ckpt_at = pg.images.empty() ? prompt_ckpt_position(rq.prompt_ids, cfg.tail_role_token) : rq.prompt_len - 1;
         rq.ckpt_pending = (pg.images.empty() && !pg.no_ckpt && rq.prompt_len >= 16 && reuse < rq.ckpt_at);
+        rq.pxc_next = pfx_on ? ((reuse / pfx_block) + 1) * pfx_block : 0;
+        if (rq.pxc_next <= reuse) rq.pxc_next += pfx_block;
         rq.prefill_pos = reuse;
         rq.cur_pos = reuse;
         backend.hint_prompt_len(rq.slot, rq.prompt_len);   // upstream 28666d64d: sliding-window drafters skip stale prompt rows
@@ -1370,6 +1462,9 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                                 if (rq.shared_pending && rq.prefill_pos < rq.pin) {
                                     take = std::min(take, rq.pin - rq.prefill_pos);
                                 }
+                                if (rq.pxc_next > 0 && rq.prefill_pos < rq.pxc_next && rq.prefill_pos + take > rq.pxc_next) {
+                                    take = rq.pxc_next - rq.prefill_pos;
+                                }
                                 if (take <= 0) continue;
                                 const int img_base = static_cast<int>(merged_img_embeds.size()) / c.hidden;
                                 if (!rq.img_embeds.empty()) {
@@ -1447,6 +1542,13 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                             if (backend.save_prompt_checkpoint(rq.slot, rq.prefill_pos)) {
                                 rq.prompt_ckpt_prefix.assign(rq.prompt_ids.begin(), rq.prompt_ids.begin() + rq.prefill_pos);
                             }
+                        }
+                        if (rq.pxc_next > 0 && rq.prefill_pos == rq.pxc_next && rq.prefill_pos < rq.prompt_len) {
+                            std::vector<uint8_t> blob;
+                            if (backend.export_prompt_state(rq.slot, rq.prefill_pos, blob)) {
+                                pfx_store(rq.prefill_pos, rq.prompt_ids, std::move(blob));
+                            }
+                            rq.pxc_next += pfx_block;
                         }
                         if (rq.is_solo || !rq.admitted) {
                             const double ppts = spec_ms > 0.0 ? (vmerge_fed[s] * 1000.0 / spec_ms) : 0.0;
@@ -1634,6 +1736,9 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                     if (rq.shared_pending && rq.prefill_pos < rq.pin) {
                         take = std::min(take, rq.pin - rq.prefill_pos);
                     }
+                    if (rq.pxc_next > 0 && rq.prefill_pos < rq.pxc_next && rq.prefill_pos + take > rq.pxc_next) {
+                        take = rq.pxc_next - rq.prefill_pos;
+                    }
                     const int img_base = static_cast<int>(merged_img_embeds.size()) / c.hidden;
                     if (!rq.img_embeds.empty()) {
                         merged_img_embeds.insert(merged_img_embeds.end(), rq.img_embeds.begin(), rq.img_embeds.end());
@@ -1712,6 +1817,13 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                     if (backend.save_prompt_checkpoint(rq.slot, rq.prefill_pos)) {
                         rq.prompt_ckpt_prefix.assign(rq.prompt_ids.begin(), rq.prompt_ids.begin() + rq.prefill_pos);
                     }
+                }
+                if (rq.pxc_next > 0 && rq.prefill_pos == rq.pxc_next && rq.prefill_pos < rq.prompt_len) {
+                    std::vector<uint8_t> blob;
+                    if (backend.export_prompt_state(rq.slot, rq.prefill_pos, blob)) {
+                        pfx_store(rq.prefill_pos, rq.prompt_ids, std::move(blob));
+                    }
+                    rq.pxc_next += pfx_block;
                 }
                 if (rq.is_solo || !rq.admitted) {
                     const double ppts = step_ms > 0.0 ? (prefill_fed[s] * 1000.0 / step_ms) : 0.0;

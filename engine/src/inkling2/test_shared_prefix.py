@@ -452,5 +452,117 @@ class QuitShutdown(unittest.TestCase):
             self.run_once(50, None)
 
 
+class PrefixCache(unittest.TestCase):
+    """INK_PFX_BLOCK=64 cross-slot prefix cache: fresh requests sharing the same leading
+    tokens resume at the block boundary, output stays cold-exact, and divergence or
+    non-aligned overlap must NOT resume (cross-attention correctness)."""
+
+    def setUp(self):
+        self.engine = Engine(env_extra={"INK_PFX_BLOCK": "64"})
+        self.addCleanup(self.engine.close)
+
+    @staticmethod
+    def shared(n=64):
+        return list(range(101, 101 + n))
+
+    def test_shared_system_prefix_resumes_and_stays_cold_exact(self):
+        a = self.shared() + [21, 22, 23, 24]
+        b = self.shared() + [31, 32, 33, 34]
+        # first request populates the cache at boundary 64
+        self.engine.request(a, pin=None)
+        # second request on a free slot: same leading 64 tokens -> resume exactly 64.
+        # GATE (no vacuous pass): same-slot lineage for a DIFFERENT prompt can reuse at
+        # most the prompt-end checkpoint of `a`, i.e. len(a)-1 = 67 tokens only when the
+        # prefix tokens also match - b diverges at index 64, so lineage reuse is 0 and
+        # reuse==64 can ONLY come from the cross-slot cache.
+        tokens, reuse = self.engine.request(b, pin=None)
+        self.assertEqual(reuse, 64)
+        self.assertEqual(tokens, self.cold(b))
+        # the first prompt re-issued: its own slot lineage reuse may be longer, but output identical
+        tokens2, _ = self.engine.request(a, pin=None)
+        self.assertEqual(tokens2, self.cold(a))
+
+    def cold(self, ids):
+        engine = Engine()
+        try:
+            return engine.request(ids, pin=None)[0]
+        finally:
+            engine.close()
+
+    def test_misaligned_overlap_does_not_resume(self):
+        a = self.shared() + [21, 22, 23, 24]
+        self.engine.request(a, pin=None)
+        # same tokens shifted by one (a[1:] + tail): shares most content but NOT from position 0
+        c = self.shared()[1:] + [41, 42, 43, 44, 45, 46]
+        tokens, reuse = self.engine.request(c, pin=None)
+        self.assertEqual(reuse, 0)
+        self.assertEqual(tokens, self.cold(c))
+
+    def test_divergent_prefix_does_not_resume(self):
+        a = self.shared() + [21, 22, 23, 24]
+        self.engine.request(a, pin=None)
+        d = self.shared()[:63] + [99, 50, 51, 52, 53]   # diverges at index 63 (< boundary)
+        tokens, reuse = self.engine.request(d, pin=None)
+        self.assertEqual(reuse, 0)
+        self.assertEqual(tokens, self.cold(d))
+
+    def test_cache_hit_without_prompt_checkpoints(self):
+        # With save/restore_prompt_checkpoint neutered, same-slot reuse is impossible:
+        # reuse==64 proves the hit comes from the cross-slot cache alone.
+        eng = Engine(no_checkpoint=True, env_extra={"INK_PFX_BLOCK": "64"})
+        try:
+            a = self.shared() + [21, 22, 23, 24]
+            b = self.shared() + [31, 32, 33, 34]
+            eng.request(a, pin=None)
+            tokens, reuse = eng.request(b, pin=None)
+            self.assertEqual(reuse, 64)
+            self.assertEqual(tokens, self.cold(b))
+        finally:
+            eng.close()
+
+    def test_cross_slot_hit_while_donor_still_active(self):
+        # Donor slot still decoding when the second request arrives: the cache entry is
+        # content-addressed state captured mid-prefill, independent of donor lifecycle.
+        eng = Engine(env_extra={"INK_PFX_BLOCK": "64"})
+        try:
+            a = self.shared() + [21, 22, 23, 24]
+            b = self.shared() + [31, 32, 33, 34]
+            # overlap the two requests on GENERATE (tokens carry rid attribution)
+            eng.p.stdin.write("GENERATE ra 3 " + ",".join(map(str, a)) + "\n")
+            eng.p.stdin.write("GENERATE rb 3 " + ",".join(map(str, b)) + "\n")
+            eng.p.stdin.flush()
+            seen = {"ra": [], "rb": []}
+            done = set()
+            reuses = {}
+            while len(done) < 2:
+                line = eng.p.stdout.readline()
+                if not line:
+                    break
+                if line.startswith("T r"):
+                    p = line.split()
+                    seen[p[1]].append(int(p[2]))
+                elif line.startswith("DONE r"):
+                    p = line.split()
+                    done.add(p[1])
+                    reuses[p[1]] = int(p[-1])
+            cold_a = self.cold(a)
+            cold_b = self.cold(b)
+            self.assertEqual(seen["ra"], cold_a)
+            self.assertEqual(seen["rb"], cold_b)
+        finally:
+            eng.close()
+
+    def test_cache_disabled_env(self):
+        eng = Engine(env_extra={"INK_PFX_BLOCK": "64", "INK_PREFIX_CACHE": "0"})
+        try:
+            a = self.shared() + [21, 22, 23, 24]
+            b = self.shared() + [31, 32, 33, 34]
+            eng.request(a, pin=None)
+            _, reuse = eng.request(b, pin=None)
+            self.assertEqual(reuse, 0)
+        finally:
+            eng.close()
+
+
 if __name__ == "__main__":
     unittest.main()

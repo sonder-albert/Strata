@@ -61,6 +61,35 @@ public:
     bool selfcheck(std::string&) override { return true; }
     bool save_prompt_checkpoint(int s, int n) override { return save(s, n, prompt[s]); }
     bool restore_prompt_checkpoint(int s, int n) override { return restore(s, n, prompt[s]); }
+    // Cross-slot prefix cache blob: u32 seq_len + recurrent u64 + the exact prefix tokens.
+    // Import validity: the slot is fresh (global empty) - prefill rows rewrite global KV.
+    bool export_prompt_state(int s, int n, std::vector<uint8_t>& out) override {
+        if (std::getenv("INK_TEST_NO_PFXCACHE")) return false;
+        if (n <= 0 || (int)global[s].size() < n || position[s] != n) return false;
+        out.clear();
+        auto put = [&](const void* p, size_t sz) {
+            const uint8_t* b = static_cast<const uint8_t*>(p);
+            out.insert(out.end(), b, b + sz);
+        };
+        const uint32_t sl = (uint32_t)n;
+        put(&sl, 4);
+        put(&recurrent[s], 8);
+        put(global[s].data(), (size_t)n * 4);
+        return true;
+    }
+    bool import_prompt_state(int s, int n, const std::vector<uint8_t>& blob) override {
+        if (!global[s].empty()) return false;   // import target must be a fresh slot
+        if (blob.size() != 12 + (size_t)n * 4) return false;
+        uint32_t sl = 0;
+        std::memcpy(&sl, blob.data(), 4);
+        if ((int)sl != n) return false;
+        std::memcpy(&recurrent[s], blob.data() + 4, 8);
+        global[s].resize(n);
+        std::memcpy(global[s].data(), blob.data() + 12, (size_t)n * 4);
+        position[s] = n;
+        return true;
+    }
+    size_t prompt_state_bytes(int seq_len) const override { return 12 + (size_t)seq_len * 4; }
     bool supports_shared_checkpoint() const override { return !std::getenv("INK_TEST_NO_CHECKPOINT"); }
     bool save_shared_checkpoint(int s, int n) override { return save(s, n, shared[s]); }
     bool restore_shared_checkpoint(int s, int n) override { return restore(s, n, shared[s]); }

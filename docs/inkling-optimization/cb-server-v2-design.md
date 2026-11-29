@@ -106,3 +106,38 @@ baseline + TPROF pass-time evidence (not tok/s noise).
 - MX-format weight layout experiments — SQ-10 pack is our format
 - `MK_PREFILL=fast` GEMM prefill default: keep exact; revisit under
   prefill pass-skip (ctrlgate/loopgate) work
+
+## 2026-11-29 update: cut 2 SUPERSEDED + cut 4 implemented
+
+**cut 2 (SNAP snapshots) downgraded**: analysis of the Metal backend shows the
+rollback/pin machinery is stronger than this document assumed - the O(1)
+verify/tree rings and the prompt-end checkpoint (#6627) already handle every
+rollback the scheduler performs. SNAP conv snapshots only matter for preemption
+(cut 5), and the original 64-position cadence is too expensive (conv state ~
+14MB/position/slot: 48 visits x (3*1024 kv + 3*2304 hidden) floats); sparse
+snapshots force costly replays. Revisit only when preemption is implemented,
+with per-position cost measured first.
+
+**cut 4 (prefix cache) implemented** (INK_PREFIX_CACHE=1 default, INK_PFX_BLOCK=512,
+INK_PFX_BUDGET_MB=512): content-addressed cross-slot prompt-state cache.
+- Backend primitives: `export_prompt_state` / `import_prompt_state` /
+  `prompt_state_bytes` (ink_backend.h). Metal serializes the checkpoint state
+  (SWA rings, ShortConv histories, DSpark frnn + ring layers) into a heap blob
+  (magic 'PST1'). NO global KV copy: positions < boundary are read-only for a
+  given token prefix, and the remaining prefill rows rewrite the same tokens
+  by construction - correctness rests on the resume tokens being identical,
+  verified host-side before import.
+- CRITICAL correctness constraint (analysis this session): reuse is only sound
+  when the two requests share the prefix FROM POSITION 0. Mid-aligned overlap
+  must NOT resume: cross-attention at later positions reads global KV of the
+  pre-boundary tokens, which a mid-aligned import cannot reconstruct.
+- Save: when chunked prefill crosses a block boundary (take is capped so the
+  boundary lands exactly), export_prompt_state captures into an LRU pool.
+- Restore: prepare_req falls through same-slot lineage reuse first (always
+  longer-or-equal for continuations), then pfx_lookup + import into the fresh
+  slot. LRU eviction by bytes.
+- Mock regressions (test_shared_prefix PrefixCache class, 33/33 total PASS):
+  cache hit without prompt checkpoints (anti-vacuity gate: reuse==64 is only
+  possible via the cross-slot cache), misaligned overlap rejected, divergent
+  prefix rejected, donor-still-active concurrent hit byte-exact vs cold.
+- GPU A/B pending (single-weight-process rule; bench occupying GPU).
