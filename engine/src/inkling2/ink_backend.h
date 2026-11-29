@@ -53,6 +53,12 @@ struct BackendStats {
     KvDtype kv_dtype = KvDtype::FP16;
     uint64_t expert_selections = 0;   // routed experts counted on the batched path (decode), 0 when the backend does not count
     uint64_t expert_misses = 0;       // of those, the ones not in the card
+    // LoopSpec-style early-exit counters (INK_EE): single-row decode forwards that skipped the remaining
+    // passes vs the total early-exit-eligible forwards, and how many loop passes were actually executed.
+    // ee_passes_run / ee_total is the mean pass count per eligible token; 0 when the backend has no early exit.
+    uint64_t ee_fired = 0;
+    uint64_t ee_total = 0;
+    uint64_t ee_passes_run = 0;
 };
 
 // Candidate rows of forward_batch_cand: row r (in the order of the wanted-logits rows) holds `k` = min(kInkCandidates, vocab)

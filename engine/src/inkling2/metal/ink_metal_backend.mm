@@ -95,6 +95,9 @@ public:
         s.active_slots = active_slots_;
         s.max_slots = runner_.max_slots;
         s.kv_dtype = kv_dtype_;
+        s.ee_fired = (uint64_t)runner_.ee_fired;
+        s.ee_total = (uint64_t)runner_.ee_total;
+        s.ee_passes_run = (uint64_t)runner_.ee_passes_run;
         return s;
     }
 
@@ -113,7 +116,8 @@ public:
         const int par = std::max(1, std::min(64, opts.parallel));
         const int batch_cap = std::max(256, std::max(opts.chunk, par));
         if (!runner_.init(cx_, mod_, par, std::max(256, opts.max_ctx), batch_cap,
-                          opts.enable_dspark, opts.vision_path, "", err)) {
+                          opts.enable_dspark, opts.vision_path, "", err,
+                          kv_dtype_ == KvDtype::FP8_E4M3 ? 1 : 0)) {
             return false;
         }
         snaps_.resize((size_t)par);
@@ -228,8 +232,11 @@ public:
             const size_t n = std::min<size_t>((size_t)seq_len, stride) * row;
             ck.swa_k[v].resize(n);
             ck.swa_v[v].resize(n);
-            std::memcpy(ck.swa_k[v].data(), runner_.kv_k[v].as<uint16_t>() + (size_t)slot * stride * row, n * 2);
-            std::memcpy(ck.swa_v[v].data(), runner_.kv_v[v].as<uint16_t>() + (size_t)slot * stride * row, n * 2);
+            // element bytes follow the cache dtype: fp8 rows are half of fp16; the uint16_t
+            // vectors are byte containers here (n elements x 2 bytes nominally, halved for fp8).
+            const size_t kv_eb = runner_.kv_fp8 ? 1 : 2;
+            std::memcpy(ck.swa_k[v].data(), runner_.kv_k[v].as<uint8_t>() + (size_t)slot * stride * row * kv_eb, n * kv_eb);
+            std::memcpy(ck.swa_v[v].data(), runner_.kv_v[v].as<uint8_t>() + (size_t)slot * stride * row * kv_eb, n * kv_eb);
         }
         for (int l = 0; l < 3; ++l) { ck.dsp_k[l].clear(); ck.dsp_v[l].clear(); }
         ck.frnn.clear();
@@ -266,8 +273,9 @@ public:
         for (int v = 0; v < c.n_visits; ++v) {
             if (ck.swa_k[v].empty()) continue;
             const size_t stride = (size_t)runner_.visit_kv_stride[v];
-            std::memcpy(runner_.kv_k[v].as<uint16_t>() + (size_t)slot * stride * row, ck.swa_k[v].data(), ck.swa_k[v].size() * 2);
-            std::memcpy(runner_.kv_v[v].as<uint16_t>() + (size_t)slot * stride * row, ck.swa_v[v].data(), ck.swa_v[v].size() * 2);
+            const size_t kv_eb = runner_.kv_fp8 ? 1 : 2;
+            std::memcpy(runner_.kv_k[v].as<uint8_t>() + (size_t)slot * stride * row * kv_eb, ck.swa_k[v].data(), ck.swa_k[v].size() * kv_eb);
+            std::memcpy(runner_.kv_v[v].as<uint8_t>() + (size_t)slot * stride * row * kv_eb, ck.swa_v[v].data(), ck.swa_v[v].size() * kv_eb);
         }
         if (runner_.use_dspark && !ck.frnn.empty()) {
             const size_t D = (size_t)c.hidden;
@@ -299,7 +307,8 @@ public:
         auto put64 = [&](uint64_t v) { put(&v, 8); };
         const uint32_t magic = 0x31545350u;  // 'PST1'
         const uint32_t sl = static_cast<uint32_t>(ck.seq_len);
-        const uint32_t dsp = runner_.use_dspark ? 1u : 0u;
+        // bit 0: use_dspark, bit 1: main KV is fp8 — a cross-dtype blob never restores (fail-fast)
+        const uint32_t dsp = (runner_.use_dspark ? 1u : 0u) | (runner_.kv_fp8 ? 2u : 0u);
         put(&magic, 4); put(&sl, 4); put(&dsp, 4);
         auto putv32 = [&](const std::vector<float>& v) {
             put64(v.size());
@@ -330,7 +339,8 @@ public:
         uint32_t magic = 0, sl = 0, dsp = 0;
         if (!get(&magic, 4) || !get(&sl, 4) || !get(&dsp, 4)) return false;
         if (magic != 0x31545350u || (int)sl != seq_len) return false;
-        if ((dsp != 0) != runner_.use_dspark) return false;
+        if (((dsp & 1u) != 0u) != runner_.use_dspark) return false;
+        if (((dsp >> 1) & 1u) != (uint32_t)runner_.kv_fp8) return false;  // dtype mismatch: recompute, never mix
         auto getv32 = [&](std::vector<float>& v) -> bool {
             uint64_t n = 0;
             if (!get64(n) || n > (1ull << 30)) return false;
@@ -380,8 +390,9 @@ public:
             const size_t n = std::min<size_t>((size_t)seq_len, stride) * row;
             tmp.swa_k[v].resize(n);
             tmp.swa_v[v].resize(n);
-            std::memcpy(tmp.swa_k[v].data(), runner_.kv_k[v].as<uint16_t>() + (size_t)slot * stride * row, n * 2);
-            std::memcpy(tmp.swa_v[v].data(), runner_.kv_v[v].as<uint16_t>() + (size_t)slot * stride * row, n * 2);
+            const size_t kv_eb = runner_.kv_fp8 ? 1 : 2;
+            std::memcpy(tmp.swa_k[v].data(), runner_.kv_k[v].as<uint8_t>() + (size_t)slot * stride * row * kv_eb, n * kv_eb);
+            std::memcpy(tmp.swa_v[v].data(), runner_.kv_v[v].as<uint8_t>() + (size_t)slot * stride * row * kv_eb, n * kv_eb);
         }
         if (runner_.use_dspark) {
             const size_t D = (size_t)c.hidden;

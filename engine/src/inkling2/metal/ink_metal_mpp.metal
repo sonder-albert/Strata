@@ -876,8 +876,12 @@ struct InkMppAttnArgs {
     int rel_extent;
     int kv_stride;
     float scale;
-    int pad;
+    int kv_fp8;   // 0 = main cache FP16, 1 = FP8_E4M3 (decompressed to FP16 at staging)
 };
+
+// Per-tensor constant FP8 KV scales (see ink_metal_ops.metal; must stay in sync!)
+#define INK_MPP_KV_FP8_KSCALE (22.627416997969522f / 448.0f)
+#define INK_MPP_KV_FP8_VSCALE (11.313708498984761f / 448.0f)
 
 // Pre-transpose Q [M, 24, 128] F32 -> Q_h [24, M_pad, 128] half (pre-scaled by 1/sqrt(128))
 // and R [M, 24, 16] F32 -> R_h [24, M_pad, 16] half
@@ -909,8 +913,8 @@ kernel void ink_mpp_relpos_gqa_pf(
     device const half* rel_proj_t   [[buffer(2)]],  // [1025, 16] transposed half (L1-hot!)
     device const float* sinks_buf   [[buffer(3)]],  // [M, 24]
     device const float* gate_buf    [[buffer(4)]],  // [M, 24, 128]
-    device const half* k_cache      [[buffer(5)]],  // [max_slots, kv_stride, 8, 128]
-    device const half* v_cache      [[buffer(6)]],  // [max_slots, kv_stride, 8, 128]
+    device const uchar* k_cache     [[buffer(5)]],  // [max_slots, kv_stride, 8, 128] half or fp8 (A.kv_fp8)
+    device const uchar* v_cache     [[buffer(6)]],  // [max_slots, kv_stride, 8, 128] half or fp8 (A.kv_fp8)
     device float* attn_out          [[buffer(7)]],  // [M, 24, 128]
     constant InkMppAttnArgs& A      [[buffer(8)]],
     uint2 tgp [[threadgroup_position_in_grid]],
@@ -963,6 +967,7 @@ kernel void ink_mpp_relpos_gqa_pf(
 
     for (int k0 = k_min; k0 < k_max; k0 += 64) {
         // 1. Stage K[64, 128] into sKV (128 threads x 8 uint4 = 64*128 halfs)
+        //    fp8: dequantize per element with the constant K scale folded in (half the DRAM bytes)
         for (int p = 0; p < 8; ++p) {
             const uint idx = uint(p * 128) + tid;
             const uint kr = idx >> 4;
@@ -972,7 +977,17 @@ kernel void ink_mpp_relpos_gqa_pf(
             if (kpos < k_max) {
                 const int kidx = A.is_swa ? (kpos & 1023) : kpos;
                 const size_t off = ((slot_kv_base + kidx) * 8 + kh) * 128 + kc;
-                kv = *((device const uint4*)(k_cache + off));
+                if (A.kv_fp8) {
+                    half4 hqa, hqb;
+                    for (int e = 0; e < 4; ++e) {
+                        hqa[e] = half(mpp_e4m3_to_f32(k_cache[off + uint(e)]) * INK_MPP_KV_FP8_KSCALE);
+                        hqb[e] = half(mpp_e4m3_to_f32(k_cache[off + uint(e + 4)]) * INK_MPP_KV_FP8_KSCALE);
+                    }
+                    kv.x = as_type<uint>(hqa.xy); kv.y = as_type<uint>(hqa.zw);
+                    kv.z = as_type<uint>(hqb.xy); kv.w = as_type<uint>(hqb.zw);
+                } else {
+                    kv = *((device const uint4*)(k_cache + off));
+                }
             }
             *((threadgroup uint4*)(sKV + kr * 128u + kc)) = kv;
         }
@@ -1057,7 +1072,17 @@ kernel void ink_mpp_relpos_gqa_pf(
             if (kpos < k_max) {
                 const int kidx = A.is_swa ? (kpos & 1023) : kpos;
                 const size_t off = ((slot_kv_base + kidx) * 8 + kh) * 128 + vc;
-                vv = *((device const uint4*)(v_cache + off));
+                if (A.kv_fp8) {
+                    half4 hqa, hqb;
+                    for (int e = 0; e < 4; ++e) {
+                        hqa[e] = half(mpp_e4m3_to_f32(v_cache[off + uint(e)]) * INK_MPP_KV_FP8_VSCALE);
+                        hqb[e] = half(mpp_e4m3_to_f32(v_cache[off + uint(e + 4)]) * INK_MPP_KV_FP8_VSCALE);
+                    }
+                    vv.x = as_type<uint>(hqa.xy); vv.y = as_type<uint>(hqa.zw);
+                    vv.z = as_type<uint>(hqb.xy); vv.w = as_type<uint>(hqb.zw);
+                } else {
+                    vv = *((device const uint4*)(v_cache + off));
+                }
             }
             *((threadgroup uint4*)(sKV + vr * 128u + vc)) = vv;
         }

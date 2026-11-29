@@ -25,8 +25,14 @@
 
 #include "ink_metal_common.h"
 #include "ink_metal_vision.h"
+#include "../ink_batch.h"
 
 namespace ink_metal {
+
+// Per-tensor constant FP8 KV scales — must stay in sync with INK_KV_FP8_KSCALE/VSCALE
+// in ink_metal_ops.metal / INK_MPP_KV_FP8_* in ink_metal_mpp.metal.
+constexpr float kFp8KvKScale = 22.627416997969522f / 448.0f;
+constexpr float kFp8KvVScale = 11.313708498984761f / 448.0f;
 
 inline bool InkMetalModel::read_section0_json(int fd, uint64_t off, uint64_t len, std::string& out, std::string& err) {
     if (len == 0) { out.clear(); return true; }
@@ -108,6 +114,7 @@ struct InkMetalRunner {
 
     int lib_codecs = -1, lib_ops = -1, lib_dspark = -1, lib_vis = -1, lib_mpp = -1;
     bool is_apple10 = false;
+    int kv_fp8 = 0;   // 0 = main KV cache FP16 (default), 1 = FP8_E4M3 (half capacity/bandwidth)
     bool trace_experts = std::getenv("INK_TRACE_EXPERTS") != nullptr;
     std::vector<std::pair<std::string, size_t>> prof_marks;   // INK_TIMELINE: (label, dispatch index)
     bool use_mpp = false, use_mpp_trunk_f16 = false, use_dspark_f16 = false;
@@ -263,12 +270,15 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
     std::unordered_map<int, FeatureHistory> feature_history;
     double last_gpu_ms = 0.0;
 
+    // kv_dtype_fp8: 1 allocates the main KV cache as FP8_E4M3 (half bytes/token, lossy);
+    // tree scratch KV and the DSpark KV stay FP16 (tree rows requantize on commit).
     bool init(mtl::Context& ctx, InkMetalModel& m, int slots, int ctx_len, int batch_cap,
               bool enable_dspark, const std::string& vision_path,
-              const std::string& kernel_dir, std::string& err) {
+              const std::string& kernel_dir, std::string& err, int kv_dtype_fp8 = 0) {
         cx = &ctx;
         mod = &m;
         is_apple10 = cx->has_family_apple(10);
+        kv_fp8 = kv_dtype_fp8 ? 1 : 0;
         max_slots = std::max(1, std::min(64, slots));
         max_ctx = std::max(256, ctx_len);
         max_batch = std::max(64, batch_cap);
@@ -495,12 +505,14 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             }
             const int min_slots = [] { const char* e = std::getenv("STRATA_INK_SLOTS"); return e ? std::max(1, std::atoi(e)) : 8; }();
             // Exact mirror of the allocation loop below: per-visit stride is swa_ring for SWA
-            // visits, max_ctx for global ones; K and V each n_kv*head_dim uint16 per slot.
+            // visits, max_ctx for global ones; K and V each n_kv*head_dim elements per slot
+            // (2 B fp16, 1 B fp8).
+            const uint64_t kv_elem_b = kv_fp8 ? 1ull : 2ull;
             uint64_t per_slot_b = 0;
             for (int v = 0; v < c.n_visits; ++v) {
                 const int ip = c.phys_for_visit(v);
                 const int stride = c.is_swa[ip] ? swa_ring : max_ctx;
-                per_slot_b += 2ull * (uint64_t)stride * c.n_kv * c.head_dim * 2ull;
+                per_slot_b += 2ull * (uint64_t)stride * c.n_kv * c.head_dim * kv_elem_b;
             }
             per_slot_b += (uint64_t)c.n_visits * 3ull * (2ull * c.n_kv * c.head_dim + 2ull * c.hidden) * 4ull;
             const uint64_t want = per_slot_b * (uint64_t)max_slots;
@@ -533,7 +545,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             const int ip = c.phys_for_visit(v);
             const int stride = c.is_swa[ip] ? swa_ring : max_ctx;
             visit_kv_stride[v] = stride;
-            const size_t kvb = (size_t)max_slots * stride * c.n_kv * c.head_dim * sizeof(uint16_t);
+            const size_t kvb = (size_t)max_slots * stride * c.n_kv * c.head_dim * (kv_fp8 ? sizeof(uint8_t) : sizeof(uint16_t));
             kv_k[v] = cx->alloc(kvb);
             kv_v[v] = cx->alloc(kvb);
             kv_bytes_tot += 2 * kvb;
@@ -872,11 +884,11 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         }
 
         fprintf(stderr,
-                "[ink_metal] runner ready: slots=%d ctx=%d batch=%d dspark=%d vision=%s mpp=%d(trunk=%d,hot=%d) | KV=%.1f MiB SC=%.1f MiB TotalAlloc=%.2f GiB\n",
+                "[ink_metal] runner ready: slots=%d ctx=%d batch=%d dspark=%d vision=%s mpp=%d(trunk=%d,hot=%d) kv=%s | KV=%.1f MiB SC=%.1f MiB TotalAlloc=%.2f GiB\n",
                 max_slots, max_ctx, max_batch, (int)use_dspark,
                 vis.loaded ? "loaded" : (pending_vision_path.empty() ? "off" : "lazy"),
                 (int)use_mpp, (int)use_mpp_trunk_f16, mpp_decomp_cap,
-                kv_bytes_tot / (1024.0 * 1024.0), sc_bytes_tot / (1024.0 * 1024.0),
+                kv_fp8 ? "fp8" : "fp16", kv_bytes_tot / (1024.0 * 1024.0), sc_bytes_tot / (1024.0 * 1024.0),
                 cx->allocated() / (1024.0 * 1024.0 * 1024.0));
         return true;
     }
@@ -897,8 +909,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         std::string manifest;
         char mbuf[256];
         std::snprintf(mbuf, sizeof mbuf,
-                      "{\"slot\":%d,\"npos\":%d,\"n_kv\":%d,\"head_dim\":%d,\"max_ctx\":%d,\"swa_ring\":%d,\"dtype\":\"fp16-bits\",\"layout\":\"row-major [pos][head][dim]\",\"visits\":[",
-                      slot, npos, c.n_kv, c.head_dim, max_ctx, swa_ring);
+                      "{\"slot\":%d,\"npos\":%d,\"n_kv\":%d,\"head_dim\":%d,\"max_ctx\":%d,\"swa_ring\":%d,\"dtype\":\"fp16-bits\",\"fp8_cache\":%d,\"layout\":\"row-major [pos][head][dim]\",\"visits\":[",
+                      slot, npos, c.n_kv, c.head_dim, max_ctx, swa_ring, kv_fp8);
         manifest = mbuf;
         bool first = true;
         for (int v : visits) {
@@ -906,15 +918,26 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             const int stride = visit_kv_stride[v];
             const int take = std::min(npos, stride);
             const size_t row_bytes = (size_t)c.n_kv * c.head_dim * sizeof(uint16_t);
+            std::vector<uint16_t> rowbuf((size_t)c.n_kv * c.head_dim);
             for (int kORv = 0; kORv < 2; ++kORv) {
                 const mtl::Buffer& buf = kORv == 0 ? kv_k[v] : kv_v[v];
-                const uint16_t* base = buf.as<uint16_t>() + (size_t)slot * stride * c.n_kv * c.head_dim;
+                const float kv_scale = (kORv == 0) ? kFp8KvKScale : kFp8KvVScale;
+                const uint8_t* base8 = buf.as<uint8_t>() + (size_t)slot * stride * c.n_kv * c.head_dim;
                 char path[1024];
                 std::snprintf(path, sizeof path, "%s/kv_v%02d_%s.bin", dir.c_str(), v, kORv == 0 ? "k" : "v");
                 FILE* f = std::fopen(path, "wb");
                 if (!f) { err = std::string("dump_kv: cannot open ") + path; return false; }
-                for (int p = 0; p < take; ++p)
-                    std::fwrite(base + (size_t)p * c.n_kv * c.head_dim, 1, row_bytes, f);
+                for (int p = 0; p < take; ++p) {
+                    const uint8_t* row = base8 + (size_t)p * c.n_kv * c.head_dim * (kv_fp8 ? 1 : 2);
+                    if (kv_fp8) {
+                        // decode fp8 -> fp16 bits so the dump dtype stays "fp16-bits" regardless of cache dtype
+                        for (size_t i = 0; i < rowbuf.size(); ++i)
+                            rowbuf[i] = ink2::f32_to_fp16(ink2::fp8_e4m3_to_f32(row[i]) * kv_scale);
+                        std::fwrite(rowbuf.data(), 1, row_bytes, f);
+                    } else {
+                        std::fwrite(row, 1, row_bytes, f);
+                    }
+                }
                 std::fclose(f);
             }
             const int ip = c.phys_for_visit(v);
@@ -1139,10 +1162,10 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
     struct InkMppAttnArgs {
         int M, M_pad, slot, pos0, is_swa, swa_win, rel_extent, kv_stride;
         float scale;
-        int pad;
+        int kv_fp8;
     };
     struct InkTreeAttnArgs {
-        int M, slot, anchor_pos, is_swa, swa_win, rel_extent, kv_stride, pad;
+        int M, slot, anchor_pos, is_swa, swa_win, rel_extent, kv_stride, kv_fp8;
         float scale;
         int pad2;
     };
@@ -1781,7 +1804,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     dkv.args = {mtl::Arg::B(b_k), mtl::Arg::B(b_v),
                                 mtl::Arg::B(kv_k[visit]), mtl::Arg::B(kv_v[visit]),
                                 mtl::Arg::B(b_slot_ids), mtl::Arg::B(b_pos),
-                                mtl::Arg::V(swa_i), mtl::Arg::V(visit_kv_stride[visit])};
+                                mtl::Arg::V(swa_i), mtl::Arg::V(visit_kv_stride[visit]), mtl::Arg::V(kv_fp8)};
                     ds.push_back(std::move(dkv));
                 }
             }
@@ -1797,6 +1820,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     ta.swa_win = c.swa_win;
                     ta.rel_extent = c.rel_extent;
                     ta.kv_stride = visit_kv_stride[visit];
+                    ta.kv_fp8 = kv_fp8;
                     ta.scale = 1.0f / std::sqrt((float)c.head_dim);
                     mtl::Dispatch d1;
                     d1.p = &p_relpos_tree_gqa_splitk;
@@ -1840,6 +1864,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         ma.rel_extent = c.rel_extent;
                         ma.kv_stride = visit_kv_stride[visit];
                         ma.scale = sc;
+                        ma.kv_fp8 = kv_fp8;
                         mtl::Dispatch da;
                         da.p = &p_mpp_relpos_gqa_pf;
                         da.grid[0] = (uint32_t)(M_pad / 32); da.grid[1] = 24; da.tg[0] = 128;
@@ -1856,7 +1881,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         aa.swa_win = c.swa_win;
                         aa.rel_extent = c.rel_extent;
                         aa.kv_stride = visit_kv_stride[visit];
-                        aa.kv_fp8 = 0;
+                        aa.kv_fp8 = kv_fp8;
                         aa.scale = 1.0f / std::sqrt((float)c.head_dim);
                         int max_p = 0;
                         for (int m = 0; m < M; ++m) if (step.pos[m] > max_p) max_p = step.pos[m];
@@ -1906,7 +1931,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 aa.swa_win = c.swa_win;
                 aa.rel_extent = c.rel_extent;
                 aa.kv_stride = visit_kv_stride[visit];
-                aa.kv_fp8 = 0;
+                aa.kv_fp8 = kv_fp8;
                 aa.scale = 1.0f / std::sqrt((float)c.head_dim);
                 aa.pad = swa_ring;  // tap output ring width (positions indexed mod swa_ring)
                 mtl::Dispatch dt;
@@ -3370,7 +3395,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 d.args = {mtl::Arg::B(tree_k[v]), mtl::Arg::B(tree_v[v]),
                           mtl::Arg::B(kv_k[v]), mtl::Arg::B(kv_v[v]),
                           mtl::Arg::B(b_tree_path), mtl::Arg::V(slot), mtl::Arg::V(anchor_pos),
-                          mtl::Arg::V(swa_i), mtl::Arg::V(visit_kv_stride[v])};
+                          mtl::Arg::V(swa_i), mtl::Arg::V(visit_kv_stride[v]), mtl::Arg::V(kv_fp8)};
                 ds.push_back(std::move(d));
             }
             auto push_sc_commit = [&](const mtl::Buffer& raw_b, const mtl::Buffer& hist_b, int C_ch) {

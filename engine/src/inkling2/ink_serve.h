@@ -1929,15 +1929,24 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         }
 
         struct SampleProf {
-            bool on; double t0, fwd_ms; int rows;
+            bool on; double t0, fwd_ms; int rows; const InkBackend* bck;
             ~SampleProf() {
                 if (!on || rows == 0) return;
                 static double s_fwd = 0, s_smp = 0; static long s_n = 0, s_rows = 0;
                 s_fwd += fwd_ms; s_smp += (now_s() - t0) * 1000.0; ++s_n; s_rows += rows;
-                if (s_n % 64 == 0) fprintf(stderr, "[ink_serve PROF] %ld steps, %.1f logit rows avg: forward_batch %.2f ms, sampling+protocol %.2f ms per step\n",
-                                           s_n, (double)s_rows / s_n, s_fwd / s_n, s_smp / s_n);
+                if (s_n % 64 == 0) {
+                    const BackendStats bst = bck->stats();
+                    fprintf(stderr, "[ink_serve PROF] %ld steps, %.1f logit rows avg: forward_batch %.2f ms, sampling+protocol %.2f ms per step",
+                            s_n, (double)s_rows / s_n, s_fwd / s_n, s_smp / s_n);
+                    if (bst.ee_total > 0)
+                        fprintf(stderr, " | early-exit: fired %llu/%llu (%.0f%%), mean passes %.2f/3",
+                                (unsigned long long)bst.ee_fired, (unsigned long long)bst.ee_total,
+                                100.0 * (double)bst.ee_fired / (double)bst.ee_total,
+                                (double)bst.ee_passes_run / (double)bst.ee_total);
+                    fprintf(stderr, "\n");
+                }
             }
-        } smp_prof{std::getenv("STRATA_INK_PROF") != nullptr, now_s(), step_ms, n_want};
+        } smp_prof{std::getenv("STRATA_INK_PROF") != nullptr, now_s(), step_ms, n_want, &backend};
 
         // Sample next token for every slot that produced logits in this batch!
         for (int wi = 0; wi < n_want; ++wi) {
@@ -2026,6 +2035,15 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 gov_t_plain = (gov_t_plain <= 0.0) ? ms : 0.9 * gov_t_plain + 0.1 * ms;
             }
         }
+    }
+    {
+        const BackendStats bst = backend.stats();
+        if (bst.ee_total > 0)
+            fprintf(stderr, "[ink_serve EE] fired %llu/%llu (%.1f%%), mean passes %.3f/%d\n",
+                    (unsigned long long)bst.ee_fired, (unsigned long long)bst.ee_total,
+                    100.0 * (double)bst.ee_fired / (double)bst.ee_total,
+                    (double)bst.ee_passes_run / (double)bst.ee_total,
+                    c.num_passes);
     }
     return 0;
 }

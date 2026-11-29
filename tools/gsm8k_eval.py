@@ -83,7 +83,7 @@ def serve_batch(jobs, parallel, gen, env_extra, gen_kwargs=''):
     except Exception: pass
     if done_ct < target:
         print(f'WARNING: server ended early, {done_ct}/{target} done. stderr tail:\n{err_tail}')
-    return outs
+    return outs, err_tail
 
 def main():
     ap = argparse.ArgumentParser()
@@ -94,6 +94,8 @@ def main():
     ap.add_argument('--out', default='')
     ap.add_argument('--temp', type=float, default=0.0)
     ap.add_argument('--seed', type=int, default=0)
+    ap.add_argument('--env', action='append', default=[],
+                    help='extra env for the engine, KEY=VAL (repeatable), e.g. INK_PASSES=2 or INK_EE=0.95')
     args = ap.parse_args()
 
     from transformers import AutoTokenizer
@@ -115,10 +117,13 @@ def main():
     print(f'gsm8k eval: {len(jobs)} problems, lcd={args.lcd}, parallel={args.parallel}')
     t0 = time.time()
     env_extra = {'INK_LCD_W': str(args.lcd)} if args.lcd else {}
+    for kv_pair in args.env:
+        k, _, v = kv_pair.partition('=')
+        if k: env_extra[k] = v
     gk = ''
     if args.temp > 0:
         gk = 'temperature=%.3f seed=%d ' % (args.temp, args.seed)
-    outs = serve_batch(jobs, args.parallel, args.gen, env_extra, gk)
+    outs, err_tail = serve_batch(jobs, args.parallel, args.gen, env_extra, gk)
     dt = time.time() - t0
     correct = 0
     total = 0
@@ -137,7 +142,7 @@ def main():
     print(f'RESULT lcd={args.lcd} n={total} correct={correct} acc={acc:.4f} time={dt:.0f}s tok_total={ntok} tok/s={ntok/max(1,dt):.1f}')
     if args.out:
         with open(args.out, 'w') as f:
-            json.dump({'lcd': args.lcd, 'n': total, 'correct': correct, 'acc': acc, 'time_s': dt, 'tok_per_s': ntok/max(1,dt), 'detail': detail}, f)
+            json.dump({'lcd': args.lcd, 'n': total, 'correct': correct, 'acc': acc, 'time_s': dt, 'tok_per_s': ntok/max(1,dt), 'stderr_tail': err_tail, 'detail': detail}, f)
 
 if __name__ == '__main__':
     main()

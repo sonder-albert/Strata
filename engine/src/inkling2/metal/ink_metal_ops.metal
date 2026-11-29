@@ -24,6 +24,61 @@ using namespace metal;
 
 static inline float ops_bf16_to_f32(ushort b) { return as_type<float>(uint(b) << 16); }
 
+// ---- FP8 E4M3FN KV-cache codec (per-tensor CONSTANT scales, norm-bound derived) ----
+// K is L2-clipped to vector norm <= 22.627416997969522, so |K_i| <= 22.627417 always.
+// V is RMSNorm'ed to rms 1 over 128 dims, so |V_i| <= sqrt(128) = 11.313708499.
+// Constant per-tensor scales mean ZERO scale storage/bandwidth: FP8 KV is exactly half
+// the FP16 footprint. Offline SNR on real KV dumps (/tmp/ink_kv_dump, 2026-11-29):
+//   const-bound 31.5 dB both K/V vs per-token-per-head 32.2/33.5 dB -> v1 keeps it simple.
+// No saturation in practice: observed max |K| = 21.75 of 22.63 bound, |V| = 11.25 of 11.31.
+#define INK_KV_FP8_KSCALE (22.627416997969522f / 448.0f)
+#define INK_KV_FP8_VSCALE (11.313708498984761f / 448.0f)
+
+// IEEE FP8 E4M3FN decode (NaN bit pattern decodes to 0, matching the weight-side LUT)
+static inline float ops_fp8e4m3_to_f32(uint c) {
+    const uint mag = c & 0x7Fu;
+    if (mag == 0x7Fu) return 0.0f;
+    const uint exp = mag >> 3;
+    const uint man = mag & 7u;
+    float v = (exp == 0u) ? (float(man) * (1.0f / 512.0f))
+                          : as_type<float>(((exp + 120u) << 23) | (man << 20));
+    return (c & 0x80u) ? -v : v;
+}
+
+static inline float4 ops_fp8x4_to_f32(uchar4 q) {
+    return float4(ops_fp8e4m3_to_f32(q.x), ops_fp8e4m3_to_f32(q.y),
+                  ops_fp8e4m3_to_f32(q.z), ops_fp8e4m3_to_f32(q.w));
+}
+
+// FP32 -> FP8 E4M3FN encode, round-to-nearest-even, saturating to +-448 (zero NaN emission).
+// Matches the host reference f32_to_fp8_e4m3() in ink_batch.h except exact ties, which
+// round to even here vs half-up there (measure-zero for continuous KV values).
+static inline uchar ops_f32_to_fp8e4m3(float x) {
+    if (!(x == x)) return uchar(0);
+    const uint sign = (x < 0.0f) ? 0x80u : 0x00u;
+    const float ax = fabs(x);
+    if (ax >= 448.0f) return uchar(sign | 0x7Eu);
+    if (ax < (1.0f / 1024.0f)) return uchar(sign);
+    const uint u = as_type<uint>(ax);
+    const int exp = int((u >> 23) & 0xFFu) - 127;
+    if (exp < -6) {
+        // subnormal: step 2^-9; round-half-away matches lround(ax*512) for ax >= 2^-10
+        const int man = int(floor(ax * 512.0f + 0.5f));
+        if (man > 7) return uchar(sign | 0x08u);
+        return uchar(sign | uint(man & 7));
+    }
+    int e4 = exp + 7;
+    // round-to-nearest-even on the top 3 mantissa bits
+    const uint m = u & 0x7FFFFFu;
+    const uint man3 = m >> 20;
+    const uint rem = m & 0xFFFFFu;
+    uint man = man3;
+    if (rem > 0x80000u || (rem == 0x80000u && (man3 & 1u))) ++man;
+    if (man >= 8u) { man = 0u; ++e4; }
+    if (e4 > 15 || (e4 == 15 && man >= 7u)) return uchar(sign | 0x7Eu);
+    return uchar(sign | (uint(e4) << 3) | (man & 7u));
+}
+
 static inline float ops_tg_sum(float v, threadgroup float* sh, uint tid, uint nthr) {
     v = simd_sum(v);
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -703,18 +758,19 @@ kernel void ink_qr_clip_tau(
     }
 }
 
-// K L2 clip + V parameterless RMSNorm + KV Cache Write (FP16)
-// kv_cache_k, kv_cache_v: [max_slots, kv_stride, 8, 128] half
+// K L2 clip + V parameterless RMSNorm + KV Cache Write (FP16 or FP8_E4M3)
+// kv_cache_k, kv_cache_v: [max_slots, kv_stride, 8, 128] half (kv_fp8=0) or uchar (kv_fp8=1)
 // grid (M, 8, 1), 128 threads
 kernel void ink_kv_norm_store_f16(
     device const float* k_in   [[buffer(0)]],
     device const float* v_in   [[buffer(1)]],
-    device half* k_cache       [[buffer(2)]],
-    device half* v_cache       [[buffer(3)]],
+    device uchar* k_cache      [[buffer(2)]],
+    device uchar* v_cache      [[buffer(3)]],
     device const int* slot_ids [[buffer(4)]],
     device const int* pos_buf  [[buffer(5)]],
     constant int& is_swa       [[buffer(6)]],
     constant int& kv_stride    [[buffer(7)]],
+    constant int& kv_fp8       [[buffer(8)]],
     uint2 tgp [[threadgroup_position_in_grid]],
     uint tid  [[thread_index_in_threadgroup]]) {
     threadgroup float sh[4];
@@ -734,8 +790,13 @@ kernel void ink_kv_norm_store_f16(
     const float vfac = rsqrt(vss / float(INK_HD) + INK_RMS_EPS);
 
     const size_t dst_off = (((size_t)slot * kv_stride + kpos) * INK_NKV + kh) * INK_HD + tid;
-    k_cache[dst_off] = half(kv * kfac);
-    v_cache[dst_off] = half(vv * vfac);
+    if (kv_fp8 != 0) {
+        k_cache[dst_off] = ops_f32_to_fp8e4m3((kv * kfac) * (1.0f / INK_KV_FP8_KSCALE));
+        v_cache[dst_off] = ops_f32_to_fp8e4m3((vv * vfac) * (1.0f / INK_KV_FP8_VSCALE));
+    } else {
+        ((device half*)k_cache)[dst_off] = half(kv * kfac);
+        ((device half*)v_cache)[dst_off] = half(vv * vfac);
+    }
 }
 
 // ============================================================================
@@ -774,8 +835,8 @@ kernel void ink_relpos_sink_gqa(
     device const half* rel_proj_t    [[buffer(2)]],  // [1025, 16] transposed half (L1-hot coalesced!)
     device const float* sinks_buf    [[buffer(3)]],  // [M, 24]
     device const float* gate_buf     [[buffer(4)]],  // [M, 24, 128]
-    device const half* k_cache       [[buffer(5)]],  // [max_slots, kv_stride, 8, 128]
-    device const half* v_cache       [[buffer(6)]],  // [max_slots, kv_stride, 8, 128]
+    device const uchar* k_cache      [[buffer(5)]],  // [max_slots, kv_stride, 8, 128] half or fp8 (A.kv_fp8)
+    device const uchar* v_cache      [[buffer(6)]],  // [max_slots, kv_stride, 8, 128] half or fp8 (A.kv_fp8)
     device const int* slot_ids       [[buffer(7)]],  // [M]
     device const int* pos_buf        [[buffer(8)]],  // [M]
     device float* attn_out           [[buffer(9)]],  // [M, 24, 128]
@@ -799,7 +860,10 @@ kernel void ink_relpos_sink_gqa(
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     // Load Q[4] into registers (each lane handles dims 4*lane .. 4*lane+3)
-    const float4 qv = ((device const float4*)(q_buf + ((size_t)m * INK_NH + h) * INK_HD))[lane] * A.scale;
+    // fp8: fold the constant K dequant scale into Q once (linear in the dot product)
+    const float q_sc = A.scale * (A.kv_fp8 ? INK_KV_FP8_KSCALE : 1.0f);
+    const float v_sc = A.kv_fp8 ? INK_KV_FP8_VSCALE : 1.0f;
+    const float4 qv = ((device const float4*)(q_buf + ((size_t)m * INK_NH + h) * INK_HD))[lane] * q_sc;
     const int k_start = A.is_swa ? max(0, qpos - A.swa_win + 1) : 0;
     const int k_end = qpos + 1;
 
@@ -814,7 +878,14 @@ kernel void ink_relpos_sink_gqa(
     for (int k = k_start + int(sg); k < k_end; k += 4) {
         const int kidx = A.is_swa ? (k % A.kv_stride) : k;
         const size_t kv_off = ((slot_kv_base + kidx) * INK_NKV + kh) * INK_HD;
-        const float4 kv = float4(((device const half4*)(k_cache + kv_off))[lane]);
+        float4 kv, vv;
+        if (A.kv_fp8) {
+            kv = ops_fp8x4_to_f32(((device const uchar4*)(k_cache + kv_off))[lane]);
+            vv = ops_fp8x4_to_f32(((device const uchar4*)(v_cache + kv_off))[lane]) * v_sc;
+        } else {
+            kv = float4(((device const half4*)(k_cache + kv_off))[lane]);
+            vv = float4(((device const half4*)(v_cache + kv_off))[lane]);
+        }
         float sc = simd_sum(dot(qv, kv));
 
         // RelPos bias: coalesced 32-byte L1-hot load from rel_proj_t[dist, 0..15]!
@@ -828,7 +899,6 @@ kernel void ink_relpos_sink_gqa(
         const float p = exp(sc - mn);
         l_sum = l_sum * corr + p;
         m_max = mn;
-        const float4 vv = float4(((device const half4*)(v_cache + kv_off))[lane]);
         o_acc = o_acc * corr + p * vv;
     }
 
@@ -866,8 +936,8 @@ kernel void ink_relpos_gqa_splitk(
     device const float* q_buf        [[buffer(0)]],  // [M, 24, 128]
     device const float* r_buf        [[buffer(1)]],  // [M, 24, 16]
     device const half* rel_proj_t    [[buffer(2)]],  // [1025, 16]
-    device const half* k_cache       [[buffer(3)]],  // [max_slots, kv_stride, 8, 128]
-    device const half* v_cache       [[buffer(4)]],  // [max_slots, kv_stride, 8, 128]
+    device const uchar* k_cache      [[buffer(3)]],  // [max_slots, kv_stride, 8, 128] half or fp8 (A.kv_fp8)
+    device const uchar* v_cache      [[buffer(4)]],  // [max_slots, kv_stride, 8, 128] half or fp8 (A.kv_fp8)
     device const int* slot_ids       [[buffer(5)]],  // [M]
     device const int* pos_buf        [[buffer(6)]],  // [M]
     device float* part_o             [[buffer(7)]],  // [M, 24, S_PARTS, 128]
@@ -892,9 +962,12 @@ kernel void ink_relpos_gqa_splitk(
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    const float4 q0 = ((device const float4*)(q_buf + ((size_t)m * INK_NH + h0 + 0) * INK_HD))[lane] * A.scale;
-    const float4 q1 = ((device const float4*)(q_buf + ((size_t)m * INK_NH + h0 + 1) * INK_HD))[lane] * A.scale;
-    const float4 q2 = ((device const float4*)(q_buf + ((size_t)m * INK_NH + h0 + 2) * INK_HD))[lane] * A.scale;
+    // fp8: fold the constant K dequant scale into Q once; V scale folds into o_acc on writeback
+    const float q_sc = A.scale * (A.kv_fp8 ? INK_KV_FP8_KSCALE : 1.0f);
+    const float v_sc = A.kv_fp8 ? INK_KV_FP8_VSCALE : 1.0f;
+    const float4 q0 = ((device const float4*)(q_buf + ((size_t)m * INK_NH + h0 + 0) * INK_HD))[lane] * q_sc;
+    const float4 q1 = ((device const float4*)(q_buf + ((size_t)m * INK_NH + h0 + 1) * INK_HD))[lane] * q_sc;
+    const float4 q2 = ((device const float4*)(q_buf + ((size_t)m * INK_NH + h0 + 2) * INK_HD))[lane] * q_sc;
 
     const int k_lo = A.is_swa ? max(0, qpos - A.swa_win + 1) : 0;
     const int k_hi = qpos + 1;
@@ -911,8 +984,14 @@ kernel void ink_relpos_gqa_splitk(
     for (int k = p_start + int(sg); k < p_end; k += 4) {
         const int kidx = A.is_swa ? (k % A.kv_stride) : k;
         const size_t kv_off = ((slot_kv_base + kidx) * INK_NKV + kh) * INK_HD;
-        const float4 kv = float4(((device const half4*)(k_cache + kv_off))[lane]);
-        const float4 vv = float4(((device const half4*)(v_cache + kv_off))[lane]);
+        float4 kv, vv;
+        if (A.kv_fp8) {
+            kv = ops_fp8x4_to_f32(((device const uchar4*)(k_cache + kv_off))[lane]);
+            vv = ops_fp8x4_to_f32(((device const uchar4*)(v_cache + kv_off))[lane]) * v_sc;
+        } else {
+            kv = float4(((device const half4*)(k_cache + kv_off))[lane]);
+            vv = float4(((device const half4*)(v_cache + kv_off))[lane]);
+        }
         const int dist = min(qpos - k, A.rel_extent);
         const float rp = (lane < 16) ? float(rel_proj_t[(size_t)dist * 16 + lane]) : 0.0f;
 
@@ -1023,7 +1102,7 @@ kernel void ink_attn_tap_ref(
     device const float* r_buf        [[buffer(1)]],  // [M, 24, 16] post-clip rel vec
     device const half* rel_proj_t    [[buffer(2)]],  // [1025, 16] half, per-layer offset applied by host
     device const float* sinks_buf    [[buffer(3)]],  // [M, 24]
-    device const half* k_cache       [[buffer(4)]],  // [max_slots, kv_stride, 8, 128]
+    device const uchar* k_cache      [[buffer(4)]],  // [max_slots, kv_stride, 8, 128] half or fp8 (A.kv_fp8)
     device const int* slot_ids       [[buffer(5)]],  // [M]
     device const int* pos_buf        [[buffer(6)]],  // [M]
     device float* tap_out            [[buffer(7)]],  // [slot, row_cap, 24, swa_ring] fp32 probs (zero-filled gaps)
@@ -1047,7 +1126,8 @@ kernel void ink_attn_tap_ref(
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    const float4 qv = ((device const float4*)(q_buf + ((size_t)m * INK_NH + h) * INK_HD))[lane] * A.scale;
+    const float q_sc = A.scale * (A.kv_fp8 ? INK_KV_FP8_KSCALE : 1.0f);
+    const float4 qv = ((device const float4*)(q_buf + ((size_t)m * INK_NH + h) * INK_HD))[lane] * q_sc;
     const int k_start = A.is_swa ? max(0, qpos - A.swa_win + 1) : 0;
     const int k_end = qpos + 1;
     const size_t slot_kv_base = (size_t)slot * A.kv_stride;
@@ -1056,7 +1136,8 @@ kernel void ink_attn_tap_ref(
     auto score_of = [&](int k) -> float {
         const int kidx = A.is_swa ? (k % A.kv_stride) : k;
         const size_t kv_off = ((slot_kv_base + kidx) * INK_NKV + kh) * INK_HD;
-        const float4 kv = float4(((device const half4*)(k_cache + kv_off))[lane]);
+        const float4 kv = A.kv_fp8 ? ops_fp8x4_to_f32(((device const uchar4*)(k_cache + kv_off))[lane])
+                                   : float4(((device const half4*)(k_cache + kv_off))[lane]);
         float sc = simd_sum(dot(qv, kv));
         const int dist = min(qpos - k, A.rel_extent);
         float rb = (lane < 16) ? (sh_r[lane] * float(rel_proj_t[(size_t)dist * 16 + lane])) : 0.0f;
@@ -1562,16 +1643,21 @@ kernel void ink_kv_store_tree_f16(
 }
 
 // Commit winning path[0..L-1] from tree_k/v into kv_k/v[slot, kpos(anchor_pos + i)] (grid (L, 8, 1), 128 threads)
+// kv_fp8=1: destination cache is FP8_E4M3 uchar rows; tree scratch stays FP16 and is
+// requantized on commit. The double rounding (fp16 then fp8) differs from the direct
+// fp32->fp8 store path by at most the fp16 rounding error (~0.05%), negligible against
+// the fp8 quantization error itself (~3%).
 kernel void ink_kv_tree_commit_f16(
     device const half* tree_k  [[buffer(0)]],
     device const half* tree_v  [[buffer(1)]],
-    device half* k_cache       [[buffer(2)]],
-    device half* v_cache       [[buffer(3)]],
+    device uchar* k_cache      [[buffer(2)]],
+    device uchar* v_cache      [[buffer(3)]],
     device const int* path_ids [[buffer(4)]],
     constant int& slot         [[buffer(5)]],
     constant int& anchor_pos   [[buffer(6)]],
     constant int& is_swa       [[buffer(7)]],
     constant int& kv_stride    [[buffer(8)]],
+    constant int& kv_fp8       [[buffer(9)]],
     uint2 tgp [[threadgroup_position_in_grid]],
     uint tid  [[thread_index_in_threadgroup]]) {
     const int i = int(tgp.x), kh = int(tgp.y);
@@ -1580,8 +1666,13 @@ kernel void ink_kv_tree_commit_f16(
     const int kpos = is_swa ? (pos % kv_stride) : pos;
     const size_t src_off = ((size_t)node * INK_NKV + kh) * INK_HD + tid;
     const size_t dst_off = (((size_t)slot * kv_stride + kpos) * INK_NKV + kh) * INK_HD + tid;
-    k_cache[dst_off] = tree_k[src_off];
-    v_cache[dst_off] = tree_v[src_off];
+    if (kv_fp8 != 0) {
+        k_cache[dst_off] = ops_f32_to_fp8e4m3(float(tree_k[src_off]) * (1.0f / INK_KV_FP8_KSCALE));
+        v_cache[dst_off] = ops_f32_to_fp8e4m3(float(tree_v[src_off]) * (1.0f / INK_KV_FP8_VSCALE));
+    } else {
+        ((device half*)k_cache)[dst_off] = tree_k[src_off];
+        ((device half*)v_cache)[dst_off] = tree_v[src_off];
+    }
 }
 
 struct InkTreeAttnArgs {
@@ -1592,7 +1683,7 @@ struct InkTreeAttnArgs {
     int swa_win;
     int rel_extent;
     int kv_stride;
-    int pad;
+    int kv_fp8;   // 0 = main cache FP16, 1 = main cache FP8_E4M3 (tree scratch stays FP16)
     float scale;
     int pad2;
 };
@@ -1603,8 +1694,8 @@ kernel void ink_relpos_tree_gqa_splitk(
     device const float* q_buf     [[buffer(0)]],
     device const float* r_buf     [[buffer(1)]],
     device const half* rel_proj_t [[buffer(2)]],
-    device const half* k_cache    [[buffer(3)]],
-    device const half* v_cache    [[buffer(4)]],
+    device const uchar* k_cache   [[buffer(3)]],  // main cache: half or fp8 (A.kv_fp8)
+    device const uchar* v_cache   [[buffer(4)]],  // main cache: half or fp8 (A.kv_fp8)
     device const half* tree_k     [[buffer(5)]],
     device const half* tree_v     [[buffer(6)]],
     device const int* pos_buf     [[buffer(7)]],
@@ -1649,8 +1740,14 @@ kernel void ink_relpos_tree_gqa_splitk(
     for (int k = p_start + int(sg); k < p_end; k += 4) {
         const int kidx = A.is_swa ? (k % A.kv_stride) : k;
         const size_t kv_off = ((slot_kv_base + kidx) * INK_NKV + kh) * INK_HD;
-        const float4 kv = float4(((device const half4*)(k_cache + kv_off))[lane]);
-        const float4 vv = float4(((device const half4*)(v_cache + kv_off))[lane]);
+        float4 kv, vv;
+        if (A.kv_fp8) {
+            kv = ops_fp8x4_to_f32(((device const uchar4*)(k_cache + kv_off))[lane]) * INK_KV_FP8_KSCALE;
+            vv = ops_fp8x4_to_f32(((device const uchar4*)(v_cache + kv_off))[lane]) * INK_KV_FP8_VSCALE;
+        } else {
+            kv = float4(((device const half4*)(k_cache + kv_off))[lane]);
+            vv = float4(((device const half4*)(v_cache + kv_off))[lane]);
+        }
         const int dist = min(qpos - k, A.rel_extent);
         const float rp = (lane < 16) ? float(rel_proj_t[(size_t)dist * 16 + lane]) : 0.0f;
         {
