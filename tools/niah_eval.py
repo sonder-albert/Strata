@@ -72,7 +72,7 @@ def main():
     if args.kv:
         cmd += ['--kv', args.kv]
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         stderr=subprocess.DEVNULL, text=True, env=env)
+                         stderr=open('/tmp/inkengine_niah.stderr', 'w'), text=True, env=env)
     t0 = time.time(); ready = False
     while time.time() - t0 < 900:
         line = p.stdout.readline()

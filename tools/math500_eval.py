@@ -113,7 +113,7 @@ def main():
         if k:
             env_extra[k] = v
     gk = 'temperature=%.3f seed=%d ' % (args.temp, args.seed) if args.temp > 0 else ''
-    outs, err_tail = serve_batch(jobs, args.parallel, args.gen, env_extra, gk)
+    outs, err_tail = serve_batch(jobs, args.parallel, args.gen, env_extra, gk, model=MODEL)
     dt = time.time() - t0
     correct = total = ntok = 0
     by_level = {}

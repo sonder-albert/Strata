@@ -2282,6 +2282,16 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                                   mtl::Arg::B(b_moe_done)};
                         ds.push_back(std::move(d));
                     }
+                    if (trace_experts) {
+                        // vacuity-audit fix (wave29): the capture previously existed ONLY in the
+                        // M==1 branch, so TRACE-B/C (which read M>=2 batches) consumed uninitialized
+                        // memory. Copy topk_idx into the per-visit trace rows here too.
+                        mtl::Dispatch tc;
+                        tc.p = &p_copy_f32;
+                        tc.grid[0] = (uint32_t)((M * c.top_k + 255) / 256); tc.tg[0] = 256;
+                        tc.args = {mtl::Arg::B(b_topk_idx), mtl::Arg::B(b_topk_trace, (size_t)visit * (size_t)max_batch * c.top_k * 4), mtl::Arg::V(M * c.top_k)};
+                        ds.push_back(std::move(tc));
+                    }
                 }
                 static const int moe_mm_min_override = [] {
                     const char* e = std::getenv("INK_MOE_MM_MIN_M");
@@ -2470,6 +2480,13 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 if (cnt_p[si] <= 1) { pure_prefill = false; break; }
             }
             if (pure_prefill) num_passes_eff = prefill_passes_cfg;
+            if (pure_prefill) {
+                static bool pp_witness = [] {
+                    std::fprintf(stderr, "[ink PREFILL-PASSES] reduced prefill passes active cfg=%d\n", prefill_passes_cfg);
+                    return true;
+                }();
+                (void)pp_witness;
+            }
         }
 
         static const float lcd_w_cfg = [] {

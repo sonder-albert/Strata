@@ -30,13 +30,15 @@ def gold(answer_field):
     m = re.search(r'####\s*\$?([\-0-9,\.]+)', answer_field)
     return m.group(1).replace(',', '').rstrip('.') if m else None
 
-def serve_batch(jobs, parallel, gen, env_extra, gen_kwargs=''):
-    """jobs: list of (rid, ids). Returns {rid: token list}"""
+def serve_batch(jobs, parallel, gen, env_extra, gen_kwargs='', model=None):
+    """jobs: list of (rid, ids). Returns {rid: token list}.
+    model: explicit pack path — callers reusing this driver (math500 etc.) must pass theirs;
+    default keeps the historical GSM8K_MODEL behavior."""
     env = dict(os.environ)
     env.update(env_extra)
     kv = env_extra.pop('GSM8K_KV', None)
     maxctx = env_extra.pop('GSM8K_MAXCTX', os.environ.get('GSM8K_MAXCTX', '2048'))
-    cli = [EXE, '--serve', '--native', MODEL, '--draft', 'off',
+    cli = [EXE, '--serve', '--native', model or MODEL, '--draft', 'off',
            '--parallel', str(parallel), '--max-context', str(maxctx)]
     if kv:
         cli += ['--kv', kv]

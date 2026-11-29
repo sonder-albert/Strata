@@ -20,7 +20,7 @@ def serve_batch(jobs, parallel, gen):
     cli = [EXE, '--serve', '--native', MODEL, '--draft', 'off',
            '--parallel', str(parallel), '--max-context', '4096']
     p = subprocess.Popen(cli, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         stderr=subprocess.DEVNULL, text=True, env=env)
+                         stderr=open('/tmp/inkengine_ifeval.stderr', 'w'), text=True, env=env)
     t0 = time.time()
     while time.time() - t0 < 900:
         line = p.stdout.readline()

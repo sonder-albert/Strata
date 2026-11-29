@@ -18,6 +18,8 @@ def main():
     ap.add_argument('--parallel', type=int, default=8)
     ap.add_argument('--gen', type=int, default=256)
     ap.add_argument('--tag', required=True)
+    ap.add_argument('--draft', default='off', choices=['off', 'on', 'auto'],
+                    help='verify windows only exist with drafting on; the verifyheavy leg needs it')
     args = ap.parse_args()
 
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -41,7 +43,7 @@ def main():
     env['STRATA_METAL_KEEPALIVE_MS'] = '0'
     errpath = '/tmp/experttrace_%s.engine.stderr' % args.tag
     errf = open(errpath, 'w')
-    p = subprocess.Popen([EXE, '--serve', '--native', MODEL, '--draft', 'off',
+    p = subprocess.Popen([EXE, '--serve', '--native', MODEL, '--draft', args.draft,
                           '--parallel', str(args.parallel), '--max-context', '2048'],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=errf, text=True, env=env)
