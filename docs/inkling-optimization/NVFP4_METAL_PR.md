@@ -3,6 +3,18 @@
 Status: BLOCKED on megakernel v2 validation (user gate: "把 megakernel 做完之后开一个 PR").
 GPU wedged 2026-11-29 ~01:30 local (v1 dn-spin deadlocked AGX); awaiting reboot.
 
+## Post-reboot recovery checklist (pre-staged, nothing else needed)
+
+1. `mk_run.sh` (tty s025, pid 26410/26422) auto-runs `INK_MOE_FUSE` A/B
+   on GPU recovery -> `/tmp/megakernel_ab/result.txt`.
+2. If A/B fails: `INK_FUSE_DEBUG` done-counter dump in log_fused.txt
+   (expected: all experts at 144, ticket == 216*nu, self+drained == parked).
+3. If A/B passes bit-exact + tok/s: this PR is unblocked; squash the
+   `inkling-metal-opt` delta into the upstream PR described below.
+4. Meanwhile `hf_wait_convert.sh` converts the nvfp4 ckpt to bf16 ->
+   `~/dageno-modelbench/hf-bf16/`; `engram_eval_local.py` then runs the
+   adapter PPL A/B once `engram_adapter_seed2.pt` arrives from Kaggle.
+
 ## What upstream has vs what this branch adds
 
 Upstream `main` supports NVFP4 routed experts on **NVIDIA only** (`docs/NVFP4.md`,
