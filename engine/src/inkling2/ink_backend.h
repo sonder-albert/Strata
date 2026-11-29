@@ -122,6 +122,11 @@ public:
     // Returns true when the on-device DSpark drafter is initialized and ready to serve drafts (#6633).
     virtual bool dspark_ready() const { return false; }
 
+    // The serve loop tells the backend where a request's prompt ends (called once per request after reset_slot, before
+    // the first prefill batch). A drafter that keeps a sliding window of the context (DFlash 2) can skip the prompt rows
+    // older than its window; default: ignored. Ported from upstream 28666d64d.
+    virtual void hint_prompt_len(int slot, int prompt_len) { (void)slot; (void)prompt_len; }
+
     // Batched 48-visit forward across 1..64 active slots!
     // logits_out: [batch.count_logits(), vocab_unpadded] FP32 (already softcapped by 30*tanh(z/30) and sliced to 200058).
     virtual bool forward_batch(

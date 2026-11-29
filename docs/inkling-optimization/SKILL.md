@@ -2592,3 +2592,16 @@ a request changing only the effort level reuses the whole conversation
 prefix. serve.h: ckpt_at field + prompt_ckpt_position(); pause sites and
 save gate retargeted. ink_main.cpp flag added; binary rebuilt (0.1.69,
 flag string verified). Off by default = unchanged behavior.
+
+## Upstream port suite CLOSED + regression-verified (2026-11-29)
+
+Final ports: hint_prompt_len hook (28666d64d, sliding-window drafter prompt
+skip; no-op until DFlash2 Metal lands). TailLevel + QuitShutdown test classes
+ported into test_shared_prefix.py with their deps (INK_TEST_TAIL_ROLE env in
+ink_prefix_mock, INK_TEST_SLOW_TEARDOWN_MS + scribble_stack dtor, time import).
+ink_prefix_mock built via STRATA_INK_BUILD_PREFIX_TESTS=ON build tree
+(engine/build/inkling-mock). **23/23 tests PASS** — mock-verifies: ServeInput
+shared-State shutdown fix (QUIT+stdin-close races, 0 exit every time),
+tail-role checkpoint positioning, shared-prefix reuse, merged decode+prefill.
+All serve.h ports now carry a GPU-free regression path; remaining upstream
+divergence is deliberate (M5 Max opt-in lane, DFlash2-only policy).
