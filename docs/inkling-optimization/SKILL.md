@@ -4223,3 +4223,20 @@ q14 双腿落定:ee0.95 = 80.0% @ 28.0 tok/s(1717s);ee0.98 = 80.0% @ 28.5 tok/s(
 **判决: fp8 KV 通过长度条件部署门槛,采用无附加 caveat**。剩余前置:canonical 质量回归(q21-24)+ safety 套件 compliance 不显著上升(baseline 0.35)。fp8 采用决策(E1)从「conditional」升级「confirmed-on-length」。
 
 **附带验证**: q15fix 重跑机制工作正常——牺牲/重排队列腿的修复路径(first blood:q15fix 链 q18fix 链 marker-patch)全部按设计执行。
+
+## Wave 29 — 文献扫荡三结论 + 代码解剖两修正(2026-11-30,report: research/survey-wave29.md + nanoattention-linger-code-review.md)
+
+**执行侧第二杠杆出现**:XShare(2602.07265,AWS)首个免训练 verify 窗口 expert 流量压缩——correlation-aware expert 协作选择,吞吐 +14%,可适配为 window-aware 变体;Cohere NeurIPS(2610.38981)实测 10 个稀疏 MoE 推翻"batch-1 投机收益低"凹形先验(batch-1 反而最高),IPF 框架 <4% 误差预测 verify unique expert 数。两者构成 verify 行宽摊销之外的专家相第二杠杆。
+
+**LoopTitan(2611.34821)训练侧重锤**:Muon 下参数复用本身零质量收益——17 模型预注册对照,此前 looped MoE 质量增益全来自网络形状+优化器+算力。任何 UpLoop/重训计划唯一合法理由是推理带宽经济(我们的处境),设计文档必须写对位置。fixed-point 论文(2611.31513)补偿:input injection = Halpern iteration,Sparrow = Muon 零开销 drop-in 带收敛证明。
+
+**Engram 32GB 约束唯一路径**:自训小表(FactorEngram 基向量分解)+ GateRQ gate 加权 bit 分配;压缩 DeepSeek 原表无意义(2-bit 仍 51GB);按频率分配 bit 比随机差(负结果)。
+
+**Integer-Exact MXFP4(2611.00486,M5 实测开源)**:decode 0.90-1.01× vs MLX——4-bit decode 在 Apple 纯字节读取 bound,kernel 到顶,加速只能来自更少读取。间接加固 spec decode 战场定位。
+
+**nanoattention 代码级修正**(见 research/nanoattention-linger-code-review.md):
+1. linger 与 LoopCD 完全无关(桌面 agent 产品,零 loopcd 代码);"Q2 91.7→95.5%" 数字全宇宙不存在(85.9 是 tok/s 讹传为正确率)
+2. "85.8 tok/s" 仓库零命中;真实:M3 Ultra base 58-64.5、spec+hidden 92-133 tok/s;按带宽换算 M1 Max 预期 base ~29-32、spec ~50-65
+3. LoopCD weak pass 不多读权重(hidden 快照 9KB/token,KV 零开销)——早前"weak pass 重读权重"前提错误;logits 模式不值得移植(他们自己数据里全面不如 hidden,且我们 unembed 是 q8/sk6 非 bf16)
+4. 明确否决 LoopCD 减半 pass(2-pass 实验 0/6 通过、needle 0/3)
+5. strata 已有 LoopCD-Hidden 固定强度版(INK_LCD_W);差距只是 per-slot 化 + adaptive 门控;LoopCD 在我们架构里是质量/接受率技术不是省 FLOPs 技术
