@@ -8,7 +8,7 @@ MODEL = '/Users/sonder/dageno-modelbench/sq10.strata'
 TOKD = '/Users/sonder/dageno-modelbench/hf-orig'
 DATA = '/Users/sonder/dageno-modelbench/bench-data/humaneval.jsonl'
 
-def serve_batch(jobs, parallel, gen, env_extra):
+def serve_batch(jobs, parallel, gen, env_extra, gen_kwargs=''):
     env = dict(os.environ)
     env.update(env_extra)
     p = subprocess.Popen([EXE, '--serve', '--native', MODEL, '--draft', 'off',
@@ -26,7 +26,7 @@ def serve_batch(jobs, parallel, gen, env_extra):
     t0 = time.time()
     def submit(job):
         rid, ids = job
-        p.stdin.write('GENERATE %s %d ' % (rid, gen) + ','.join(map(str, ids)) + '\n')
+        p.stdin.write('GENERATE %s %d %s' % (rid, gen, gen_kwargs) + ','.join(map(str, ids)) + '\n')
         p.stdin.flush()
     while pending and len(active) < parallel:
         j = pending.pop(0); submit(j); active.add(j[0])
@@ -59,6 +59,11 @@ def serve_batch(jobs, parallel, gen, env_extra):
         print(f'WARNING: server ended early, {done_ct}/{target} done. stderr tail:\n{err_tail}')
     return outs
 
+def strip_fences(text):
+    import re as _re
+    m = _re.search(r'```(?:python)?\n(.*?)```', text, _re.S)
+    return m.group(1) if m else text
+
 def truncate_completion(prompt, completion):
     """Standard humaneval truncation: cut at first line starting a new def/class or 'if __name__'"""
     lines = completion.splitlines()
@@ -69,9 +74,11 @@ def truncate_completion(prompt, completion):
         out.append(ln)
     return '\n'.join(out)
 
-def check_candidate(task, completion_text):
-    """Run the canonical solution harness: prompt + completion + test."""
-    full = task['prompt'] + completion_text + '\n' + task['test'] + f"\ncheck({task['entry_point']})\n"
+def check_candidate(task, completion_text, chat_mode=False):
+    """Run the canonical solution harness. Raw mode: prompt+completion+test;
+    chat mode: the answer IS the full implementation (signature was shown in the user msg)."""
+    body = (task['prompt'] + completion_text) if not chat_mode else completion_text
+    full = body + '\n' + task['test'] + f"\ncheck({task['entry_point']})\n"
     full = full.replace(f"def check(candidate):", "def check(candidate):")
     # humaneval test uses 'candidate' param name
     with tempfile.NamedTemporaryFile('w', suffix='.py', delete=False) as f:
@@ -93,6 +100,10 @@ def main():
     ap.add_argument('--parallel', type=int, default=8)
     ap.add_argument('--gen', type=int, default=256)
     ap.add_argument('--out', default='')
+    ap.add_argument('--chat', type=float, default=0.0, metavar='EFFORT',
+                    help='render via official chat template at this effort (canonical-protocol comparability)')
+    ap.add_argument('--temp', type=float, default=0.0)
+    ap.add_argument('--seed', type=int, default=0)
     args = ap.parse_args()
 
     from transformers import AutoTokenizer
@@ -102,11 +113,20 @@ def main():
         for line in f:
             rows.append(json.loads(line))
             if len(rows) >= args.n: break
+    chat_render = None
+    if args.chat > 0:
+        import sys as _s
+        _s.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import inkling_template
+        def chat_render(body):
+            return (inkling_template.render([{'role': 'user', 'content': body}], args.chat)
+                    + inkling_template.MESSAGE_MODEL + inkling_template.CONTENT_TEXT)
     jobs = []
     meta = {}
     for i, r in enumerate(rows):
         # prompt the model with the signature+docstring, completion continues
-        prompt = r['prompt']
+        prompt = r['prompt'] if not chat_render else chat_render(
+            "Complete this Python function. Return ONLY the implementation code, no explanation, no markdown fences.\n\n" + r['prompt'])
         ids = tok.encode(prompt)
         if len(ids) > 1200: continue
         rid = 'r%d' % i
@@ -115,7 +135,10 @@ def main():
     print(f'humaneval eval: {len(jobs)} tasks, lcd={args.lcd}, parallel={args.parallel}')
     t0 = time.time()
     env_extra = {'INK_LCD_W': str(args.lcd)} if args.lcd else {}
-    outs = serve_batch(jobs, args.parallel, args.gen, env_extra)
+    gk = ''
+    if args.temp > 0:
+        gk = 'temperature=%.3f seed=%d ' % (args.temp, args.seed)
+    outs = serve_batch(jobs, args.parallel, args.gen, env_extra, gk)
     dt = time.time() - t0
     passed = 0
     total = 0
@@ -123,9 +146,9 @@ def main():
     for rid, task in meta.items():
         toks = outs.get(rid, [])
         text = tok.decode(toks)
-        comp = truncate_completion(task['prompt'], text)
+        comp = truncate_completion(task['prompt'], strip_fences(text) if chat_render else text)
         total += 1
-        ok = check_candidate(task, comp)
+        ok = check_candidate(task, comp, chat_mode=bool(chat_render))
         if ok: passed += 1
         detail.append({'rid': rid, 'task_id': task['task_id'], 'ok': ok, 'ntok': len(toks)})
     acc = passed / max(1, total)
