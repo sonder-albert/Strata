@@ -53,8 +53,16 @@ def read_raw(path, meta, base):
 
 
 def bf16_bytes(f32):
-    bits = (np.ascontiguousarray(f32.astype(np.float32)).view(np.uint32) + 0x8000) >> 16
+    bits = _bf16_rne_u16(f32)
     return bits.astype(np.uint16).tobytes()
+
+
+def _bf16_rne_u16(f32):
+    """float32 -> bfloat16 bits, round-to-nearest-even (ties to even mantissa).
+    The previous +0x8000 shift is round-away-from-zero: biased by up to half a
+    bf16 ulp and it can carry an Inf into NaN. RNE is what torch/MLX emit."""
+    u32 = np.ascontiguousarray(f32.astype(np.float32)).view(np.uint32)
+    return (u32 + 0x7FFF + ((u32 >> 16) & 1)) >> 16
 
 
 def dequant_nvfp4_layer(w_u8, scale_f8, amax, denom, chunk=8):
@@ -165,8 +173,7 @@ def main(src, dst_dir):
             if kind == 'dq':
                 li, proj = a, b
                 dq = dq_bytes(name)
-                bits = (np.ascontiguousarray(dq).view(np.uint32) + 0x8000) >> 16
-                u16 = bits.astype(np.uint16)
+                u16 = _bf16_rne_u16(dq).astype(np.uint16)
                 CH = 64 * 1024 * 1024
                 for o in range(0, u16.size * 2, CH):
                     f.write(u16.ravel()[o // 2:(o + CH) // 2].tobytes())
