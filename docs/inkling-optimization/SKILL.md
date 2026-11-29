@@ -2545,3 +2545,14 @@ cross-slot verify merge — the actual CB payoff.
 - Correction to earlier audit note: spec_batch merged verify is DEFAULT ON
   (711a88c25), output coherent, not bit-exact on near-ties; spec_multi
   round-robin is the fallback when INK_SPEC_BATCH=0.
+
+## STRATA_INK_PREFILL_MIN_SLOT ported to Metal branch (2026-11-29)
+
+Upstream e473dc980 (min prefill tokens/slot under prompt bursts) never reached
+inkling-metal-opt; ported the mechanism only (virtual + env + oldest-first
+slot narrowing), NOT the admit_prof instrumentation. On Metal the CUDA
+rationale doesn't transfer — our forward_batch merges all rows into one
+weight streaming, so even-split vs oldest-first costs the same GPU rows;
+the value here is TTFT ordering under bursts (first prompts finish sooner
+instead of uniform delay). Backend default stays 0 (opt-in via
+STRATA_INK_PREFILL_MIN_SLOT=N); compile-verified, GPU A/B pending.

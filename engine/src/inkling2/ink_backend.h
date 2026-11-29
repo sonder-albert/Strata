@@ -79,6 +79,13 @@ public:
     virtual bool last_failure_is_kv_growth() const { return false; }
     virtual int kv_capacity_tokens() const { return 0; }
 
+    // Many prompts queued at once (a burst of simultaneous users): the serve loop splits its per-step token budget over
+    // every prefilling slot, which leaves a few tokens per slot, and a backend that runs one forward per slot pays its
+    // whole fixed cost (every layer's weights read once) for each of those few tokens.  A backend returns N > 0 here to
+    // have the loop serve fewer slots per step, oldest first, with at least N prompt tokens each (0 = the budget is
+    // split over all of them, as before).  Ported from upstream e473dc980 (was CUDA-only there).
+    virtual int min_prefill_tokens_per_slot() const noexcept { return 0; }
+
     // Load Section 1 trunk + DSpark + 3x loop-weighted Section 4 experts into device/host memory
     virtual bool init(const InkModelFile& model, const BackendOpts& opts, std::string& err) = 0;
 

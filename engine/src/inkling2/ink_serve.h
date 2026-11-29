@@ -543,6 +543,11 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
     // STRATA_INK_NO_CAND=1: always copy the full logit rows to the host (the old way) instead of the backend's candidate rows.
     bool cand_ok = !(std::getenv("STRATA_INK_NO_CAND") && std::getenv("STRATA_INK_NO_CAND")[0] == '1');
     if (const char* e = std::getenv("STRATA_INK_PREFILL_CAP"); e && *e) prefill_cap = std::max(0, std::atoi(e));
+    // STRATA_INK_PREFILL_MIN_SLOT=N (port of upstream e473dc980): with many prompts queued at once, serve only as many
+    // slots per step as the budget fills with at least N prompt tokens each, oldest request first, instead of a few
+    // tokens for every slot (0 = the old even split; default from the backend, 0 on Metal).
+    int min_slot_chunk = backend.min_prefill_tokens_per_slot();
+    if (const char* e = std::getenv("STRATA_INK_PREFILL_MIN_SLOT"); e && *e) min_slot_chunk = std::max(0, std::atoi(e));
     const bool use_dspark = (cfg.draft_mode != "off") && mf.m.dspark.present && backend.dspark_ready();
     // STRATA_INK_SPEC=block: measurement switch, greedy requests use the linear block-8 drafter + batch verify instead of the beam tree
     const char* spec_env = std::getenv("STRATA_INK_SPEC");
@@ -1494,7 +1499,18 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
             std::vector<int> pf_slots;
             for (int s = 0; s < P; ++s) if (reqs[s].active && reqs[s].prefill_pos < reqs[s].prompt_len) pf_slots.push_back(s);
             if (!pf_slots.empty()) {
-                const int per_slot = std::max(1, token_budget / static_cast<int>(pf_slots.size()));
+                int per_slot = std::max(1, token_budget / static_cast<int>(pf_slots.size()));
+                if (min_slot_chunk > 0 && per_slot < min_slot_chunk) {
+                    // Burst of prompts: serve only as many slots as the budget fills with at least
+                    // min_slot_chunk tokens each, oldest request first (the rest wait a later step).
+                    const int n_take = std::max(1, token_budget / min_slot_chunk);
+                    if (static_cast<int>(pf_slots.size()) > n_take) {
+                        std::stable_sort(pf_slots.begin(), pf_slots.end(),
+                                         [&](int a, int b) { return reqs[a].t_start < reqs[b].t_start; });
+                        pf_slots.resize(n_take);
+                    }
+                    per_slot = std::max(1, token_budget / static_cast<int>(pf_slots.size()));
+                }
                 for (int s : pf_slots) {
                     auto& rq = reqs[s];
                     const int rem = rq.prompt_len - rq.prefill_pos;
