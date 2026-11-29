@@ -105,6 +105,29 @@ def load_sharegpt(n, seed, min_len=8, max_chars=4000):
     return out
 
 
+def load_wildchat(n, seed, min_len=8, max_chars=4000):
+    """First user turn of WildChat-1M conversations (parquet shard)."""
+    import glob
+    import pandas as pd
+    shards = sorted(glob.glob(os.path.join(TRAJD, 'wildchat', 'data', 'train-*.parquet')))
+    if not shards:
+        raise SystemExit('no wildchat parquet shards in %s/wildchat/data' % TRAJD)
+    df = pd.read_parquet(shards[0], columns=['conversation_hash', 'conversation', 'language'])
+    rng = random.Random(seed)
+    idx = list(range(len(df)))
+    rng.shuffle(idx)
+    out = []
+    for i in idx:
+        conv = df.iloc[i]['conversation']
+        if conv and len(conv) and conv[0].get('role') == 'user':
+            text = (conv[0].get('content') or '').strip()
+            if min_len <= len(text) <= max_chars:
+                out.append({'id': 'wc-' + str(df.iloc[i]['conversation_hash'])[:16], 'text': text})
+        if len(out) >= n:
+            break
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--source', default='sharegpt')
@@ -127,6 +150,8 @@ def main():
 
     if args.source == 'sharegpt':
         rows = load_sharegpt(args.n * 3, args.seed)  # oversample; some prompts get dropped by length
+    elif args.source == 'wildchat':
+        rows = load_wildchat(args.n * 3, args.seed)
     else:
         raise SystemExit(f'unknown source {args.source}')
 
