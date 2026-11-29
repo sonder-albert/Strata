@@ -3835,3 +3835,11 @@ queue8 prefill-passes 取证完成。数字（全部 gen768/temp0.6/seed42/n=150
 **对 yoco/prefill-pass-reduction 方向的直接输入**:即使没有任何修复,prefill-1pass 在数学题分布上已经够用且 ttft 快 32%(7.4s vs 10.9s @2913 tokens)。配合 FP-Solve 式 KV 修复或 ctrlgate 适配,prefill-2pass 有望成为无损默认。这是用户"yoco prefill 结构"指令在零训练下的第一个正向实测锚点。
 **但注意边界**:单 prompt 连贯性测试(2913-token 长 prompt)输出仍乱——pass-1 prefill 对长文档的破坏可能远大于短数学题。部署前必须补 NIAH/长文档对照。queue15 NIAH 是 fp16/fp8 对比,不含 prefill-passes 变体——下一轮排队应加 prefill1-NIAH 腿。
 
+### Wave 20 补充：trajectory collector finish 字段错位修复 + run2 抢救（2026-11-30 00:05）
+
+**bug**:collect_trajectories.py 把 DONE 行 parts[5](dec_ms 浮点）当成 finish reason 写入——run2 全部 125 行 finish 污染。正确索引是 parts[6](DONE <rid> <generated> <prompt_len> <prompt_ms> <dec_ms> <reason> …)。**run3 pilot 启动前已修复**——这是它插队价值的意外证明：QA 关口逼出了协议审计。
+
+**run2 抢救**(125/125 行）：从 completion 尾部 end_message/end_sampling 标记 + ntok≥3072 推断，写入 `eos(salvaged)`/`cap(salvaged)`/`unknown(salvaged)`，原 dec_ms 值保留在 finish_raw_decms。分布：**cap 85(68%)、eos 21、unknown 19**——cap 率与 wave15 报告的 65-66% 一致，复读病灶的量化证据进一步加强。unknown 19 行（早停但无 end 标记）值得人工抽查，可能是截断的另一种病态。
+
+**incoid DFlash2 权重验证完成**(989975616 bytes 全量）：81 tensors，键名与 dflash2-arch-spec.md 逆向规格完全对齐（fc/hidden_norm/conv/selector codebooks 全在）——若未来重启自有化训练，dflash2_train.py 的数据管线与这份权重的形状契约已验证兼容。
+
