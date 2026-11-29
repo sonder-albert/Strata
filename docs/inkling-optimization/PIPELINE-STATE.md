@@ -1,6 +1,6 @@
 # Inkling-2-Mini adaptation pipeline — state + ops runbook
 
-Updated 2026-11-30 00:30. Standing order: arch mods+adaptation → prompt/trajectory
+Updated 2026-11-30 00:45. Standing order: arch mods+adaptation → prompt/trajectory
 capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 >20GB train → cloud (Kaggle now, rented platform pending); Muon everywhere.
 
@@ -19,12 +19,16 @@ skipped due to mid-run script edit (zsh byte-offset) — NEVER edit a running
 queue script in place; kill+requeue or insert a new chained script instead.
 Duplicate queue13 watcher + queue17 zombie cleaned 00:25.
 
-**Kaggle (2 slots full)**: loopgate + ctrlgate running. Watchdog leg2 push
-order: loopgate → ctrlgate → dsa-graft → latentmoe. fpsolve-repl has its own
-watcher (fpsolve-push screen). engram re-push = watchdog leg5. NOTE: dsa-graft
-is capability-motivated only (wave8 speed verdict NEGATIVE at 4K ctx) — NIAH
-(queue15) is its deployment evidence; if Kaggle GPU hours tighten, drop
-dsa-graft from the leg2 sequence before latentmoe.
+**Kaggle — 30h weekly quota EXHAUSTED (2026-11-29 23:50)**: loopgate kernel
+cancelled mid-training (conversion done, training lost); ctrlgate still running
+under same quota; engram/dsa-graft pushes rejected. Frozen until weekly reset —
+watchdog kaggle legs will keep failing, do not intervene. **AI Studio is now the
+only training platform**: plan in aistudio/A800-PLAN.md; hf-orig download +
+auto bf16 conversion chained on free CPU box; venv-py311 ready; V150S is
+Iluvatar (no CUDA for torch — useless, don't touch). gate-0 YELLOW: sglang main
+natively supports loop arch incl variable passes; attn_res sm90 kernel needs
+sm80 port (gate 0.5, Helmholtz porting). Official varloop research model
+TML-d24-varloop-research exists — variable-pass experiments should use it as base.
 
 **Colab**:全站 GPU 容量危机 (since 11-17, official acknowledgment); gpuacq
 daemon (screen `gpuacq`) hunting T4, auto-bootstraps on acquisition —
@@ -36,12 +40,18 @@ shared-prefix, #7246 batch-EOS, #7247 DFlash2-MLX, #7458 NVFP4-SF4,
 raw_repro_fixed evidence).
 
 ## Settled verdicts (do not reopen)
-LoopCD shelved. LoomKV dead. LatentMoE conversion dead (train-only).
-megakernel dead (slower+divergent). SWA→DSA negative. unbound pack innocent.
-fp8 KV ADOPTED (65.3% vs 68.7% noise; memory halves). fp16 regression
-root-caused+fixed (fp8-commit pointer arithmetic; fp16 control 68.7% confirms).
-HumanEval 57.3% post-fix. dspark distill verified (prefix_run 0.77→1.088).
-Variable-pass collapse directionally real, numbers pending passes*_fixed retest.
+LoopCD shelved. LoomKV dead. LatentMoE conversion DEAD×2 (wave13h experiment +
+wave23 weight-rank: flat spectra r90 47-65%, orthogonal expert subspaces —
+redirect to dedup/merge; output-side final verdict pending GPU). megakernel dead.
+SWA→DSA negative. unbound pack innocent. fp8 KV ADOPTED. fp16 fixed (68.7%).
+HumanEval 57.3%. dspark distill verified (prefix_run 1.088). LoopSpec zero-training
+early-exit DEAD (wave22). FlashLoop token-skip DEAD (wave23: diffuse+unstable Δh).
+Draft temperature calibration DEAD (wave23: greedy verify is argmax-invariant —
+only HSM/HSGD/NarrowSpec training moves acceptance). NVFP4 safetensors direct-load
+dead-end confirmed (raw_repro still garbled post-fp16-fix; PR #7458 kernel path
+is the only route). passcollapse mechanism pinned (passes2 = never-terminate
+metacommentary / instant structural collapse). Muon true advantage 1.03× not 1.5×
+(tuning gap; baselines must be tuned). NVFP4-PTQ: scale selection ≫ rotation.
 
 ## Key wave-14..18 inputs
 - GLM-5.4 = industrial loop flagship: per-pass gate is loopgate/ctrlgate's
