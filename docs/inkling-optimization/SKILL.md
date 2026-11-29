@@ -2637,3 +2637,31 @@ by construction, proving nothing. Replaced with tools/cp_ab_driver.py which
 drives `strata-inkling --serve` over the stdin GEN protocol: repeat-suffix
 prompt, tokens diff + drafts counters from DONE. Learned lesson: an A/B that
 can't fail isn't a gate — check the env var actually reaches a code path.
+
+## Survey wave 5 (2026-11-29): ARLoop + fixed-point/Muon-line optimizer
+
+**ARLoop (arXiv 2611.05234, fully-open, pretrained)** — attention residuals
+over depth for looped transformers: each layer's input is aggregated by
+attending over prior recurrent-depth outputs (the same family as Inkling's
+native `attn_res` learned-query Block-AttnRes). Two transferable findings:
+(a) **sliding-window depth attention matches/beats full-history at larger R**
+— Inkling's attn_res already reads a bounded 6-layer block, so the window is
+not a limitation, it's the winning regime; (b) gains hold at 1.2B×3R real
+pretraining (beats Huginn-3.5B open SOTA) and concentrate on math/coding —
+the tasks our "higher-order thinking" budget targets. For the ctrlgate/
+attn_res-delta adapt: shape per-pass deltas over the windowed query set, not
+the full stream; windowed attn_res is evidence-blessed, don't widen it.
+
+**Fixed-point training (arXiv 2611.31513)** — input injection in recurrent-
+depth models is provably Halpern iteration; a slowly vanishing stepsize
+converges with a backprop window polylogarithmic in depth. Lipschitz
+constraints differ per operator type: SwiGLU needs row+spectral-norm weight
+constraints, gates only row-norm. They derive **Sparrow**, a per-parameter-
+group optimizer, drop-in for Muon/MuonH with no overhead. Directly relevant
+to the standing "muon 统一优化器" order: for loop-gate/ctrlgate/engram
+adapt on a recurrent backbone, Sparrow is the Muon-line successor — same
+momentum-orthogonalization family, but with norm constraints matched to
+loop-model operator types. Candidate upgrade in kaggle-loopgate/ctrlgate
+payloads (Muon on matrices + Sparrow-style constraints on gate params);
+the polylog-depth backprop window also justifies our 2-rollout (detach
+last-KV) protocol over full unrolling.
