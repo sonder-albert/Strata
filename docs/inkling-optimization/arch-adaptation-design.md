@@ -153,14 +153,23 @@ streaming.
 
 ## Cross-cutting ordering (dependency-ordered, GPU-independent design)
 
-1. **engram** — already training; only needs fetch+eval (no arch code yet).
-2. **swa→dsa design+graft** — biggest arch value; needs index proj + recipe.
-   Blocked on: GPU for any verify; Kaggle for the graft+adapt.
-3. **yoco KV-share** — engine-only (no weights); couples to CB-server prefix
-   cache (cut #4). Design now, implement with CB.
-4. **latentmoe** — pure training/conversion; large win but needs the most
-   weight surgery. Queue after dsa recipe is proven.
-5. **attn_res × loop** — smallest; piggybacks on ctrlgate machinery.
+1. **engram** — kernel running (leg5 resubmits the FIXED dual-loader build on
+   drop); only needs fetch+eval. VERIFIED loader + eval path.
+2. **swa→dsa** — `train_dsa_graft_cloud.py` VERIFIED on real-arch tiny model
+   (20 sliding grafts, eager hook, KL distill, Muon). Queued `inkling-dsa-graft`.
+3. **yoco/prefill pass-skip** — `train_loopgate_cloud.py` (last-KV discipline =
+   the pass-skip enabler). Queued `inkling-loopgate-adapt`.
+4. **latentmoe** — `train_latentmoe_cloud.py` VERIFIED train-path on real-arch
+   (SVD in/out bases, 48 MoE distill losses, Muon). Queued `inkling-latentmoe-adapt`.
+   SVD init is lossy (needs finetune); DRY_RUN reports init recon error.
+5. **attn_res × loop** — Inkling ALREADY implements cross-pass residual
+   retrieval (`Inkling2LoopMessageAttentionResidual` per-loop-layer queries);
+   graft = retrain zero-init queries, same family as ctrlgate. No new payload.
+
+All payloads carry the ImageTextToText dual-loader (composite-ckpt fix).
+Every named arch mod now has a staged artifact or is covered by existing
+machinery. Remaining work is GPU-gated (Metal verify, CB server, megakernel,
+nvfp4 PR) or Kaggle-slot-gated (training runs).
 
 Draft alignment stays **last** per the standing order — dspark mirror changes
 (`dspark_is_swa`, `dspark_swa_win`, `dspark_block_size`) only after the target
