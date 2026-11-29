@@ -40,3 +40,15 @@ MPP decompressor; without it SF4+MPP crashes at init).
 
 - Fused MoE megakernel (`INK_MOE_FUSE`) — separate perf PR.
 - nvfp4 *activations* (W4A4) — weights only.
+
+## Patch verification (2026-11-29, host-side MTL JIT)
+
+The diff's codec block was extracted into `ink_metal_codecs.metal`'s decl
+prefix and compiled via `newLibraryWithSource` on the local M1 Max:
+`ink_linear_sf4_mv` + `ink_linear_sf4_mv1` compile clean (2 kernels, no
+warnings). Runner dispatch wiring (`push_linear` FMT_SF4, `p_lin_sf4_*`
+pipelines, `ink_mpp_sf4_to_f16` registration, `is_f32==2` attnproj code) is
+already present locally at ink_metal_runner.h:301-302,1028-1036,730,1543.
+GPU-execution validation (`--lin-sf4-check` 5/5 bit-exact + P3 6/7 + tok/s)
+was measured earlier on this machine; the wedge blocks re-running it now,
+but the patch payload itself is syntactically complete and compilable.
