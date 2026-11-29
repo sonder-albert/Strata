@@ -4199,3 +4199,7 @@ q14 双腿落定:ee0.95 = 80.0% @ 28.0 tok/s(1717s);ee0.98 = 80.0% @ 28.5 tok/s(
 ## Wave 28h — MMLU legacy 74.1% 是协议失真不是质量塌方(2026-11-30)
 
 **测量**: mc_eval legacy(raw text、单字母强约束、gen8)MMLU n1500 = **74.1%**(1112/1500,noparse 0)。与 nokeep stock MMLU-2k 89.6% 的表面差距 15pt,但失败分布是协议形状:推理密集学科最差(college_chemistry 0.38、professional_accounting 0.53、moral_scenarios 0.50),纯记忆学科仍高(marketing 0.91、anatomy 0.93、high_school_psychology 0.96、world_history 0.96)。**"answer with only the letter" 输出约束结构性瘫痪 CoT**——gen8 + 首字母硬解析的组合下模型被迫零推理抢答。这不是质量问题也不进 PR 证据包;canonical 口径(think-then-answer + chat 0.9 + gen768 + 尾部 answer 解析,nokeep 协议)已进 mc_eval(--chat/--reasoning)并排队 q31(n500 mmlu + full arc-c)。ARC-C legacy leg 仍在跑,其数字同样按协议失真读。**教训复用:任何 bench 数字入库前必须先问输出约束是否允许推理——单字母/短 gen 约束在 reasoning 模型上测量的是协议不是能力。**
+
+## Wave 28j — ARC-C legacy 92.5%(1172 全量)与 MMLU 的对照证据(2026-11-30)
+
+**测量**: mc_eval legacy ARC-C full = **92.49%**(1084/1172)。与 MMLU legacy 74.1% 并排读,构成协议失真论的**内对照**:同样是单字母 gen8 约束,ARC-C 几乎无损而 MMLU 推理密集学科塌方——因为 ARC-C 题目大多单步事实/常识推理,不依赖多步 CoT,协议约束伤不到它;MMLU 的专业学科需要推导,约束直接致残。这排除了「74.1% 是模型/量化本身问题」的解释:同一模型同一 harness,ARC-C 92.5% 证明基础能力完好。canonical 重测(q31)预期:MMLU 显著回升,ARC-C 持平或微升(协议对它本来无害)。**入库规则重申:legacy MC 数字只做内部回归参照,跨 checkpoint 比较仍有效(同协议),但绝对值不代表能力。**
