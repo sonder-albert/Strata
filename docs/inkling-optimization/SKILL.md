@@ -4212,3 +4212,14 @@ q14 双腿落定:ee0.95 = 80.0% @ 28.0 tok/s(1717s);ee0.98 = 80.0% @ 28.5 tok/s(
 1. pgrep 检查只能作为**优化**不能作为互斥原语。新脚本的权重加载前必须 `mkdir /tmp/gpu_engine_lock`(原子操作,失败即等待),退出时 `rmdir`——mkdir 是 POSIX 原子系统调用,无 check-then-act 窗口。
 2. 旧脚本(q19-q28/q31)保持 pgrep 是因为他们只在串行链尾,竞态窗口只在**两条独立链的汇合点**(q15fix 与 q18 这种)出现;新插入任何旁链必须重新评估汇合点。
 3. 队列脚本必须自带重试或明确的一次性语义;q18 的教训是「一次性脚本被杀 = 链断」,修复脚本和 marker 修补都要有,不能只修一个。
+
+## Wave 28l — fp8 KV NIAH 对照终审:长度条件门槛通过(2026-11-30)
+
+**测量(niah_eval 修复后首次有效对照,filler 文档+magic number,greedy exact-match)**:
+- fp16 KV: 11/12,唯一失败 L512 D0.5(产出为空)
+- fp8 KV: 11/12,唯一失败 L512 D0.9(产出为空)
+- **失败在不同深度、同一 failure mode(空输出而非数字错误),且都集中在最短上下文**——这是短 filler prompt 的行为怪癖(echo prompt 后停止),不是 KV 量化误差随距离累积的形态。若是 fp8 精度问题,失败应随长度/深度单调加重且 fp16 无对应失败;实测相反:两者在长上下文(L1024-4096 × 全深度)全过。
+
+**判决: fp8 KV 通过长度条件部署门槛,采用无附加 caveat**。剩余前置:canonical 质量回归(q21-24)+ safety 套件 compliance 不显著上升(baseline 0.35)。fp8 采用决策(E1)从「conditional」升级「confirmed-on-length」。
+
+**附带验证**: q15fix 重跑机制工作正常——牺牲/重排队列腿的修复路径(first blood:q15fix 链 q18fix 链 marker-patch)全部按设计执行。
