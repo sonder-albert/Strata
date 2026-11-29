@@ -4115,3 +4115,13 @@ Poincare 取证结论(research/dspark-live-reversal-rca.md):
 4. **决策(已定)**:**dspark-distill v1 不转正。offline prefix_run 永不再当转正 gate**——只做训练 sanity check。转正必须看 live clean A/B 的 tok/s / coverage / conditional acceptance / 重复率 / per-position acceptance。
 5. **修复路线**(并入训练程序):DFlash 重训的数据生成改为 draft self-rollout 参与上下文构造(on-policy distillation,Draft-OPD 报告 AL +25%);spec-length 截断超参(cumprob/D-cut)按 live window 重校(零成本)。
 6. queue25(Poincare 版 dspark_live_rerun.py)已在链尾,复刻 queue11 流量 + coverage/offer_rate/重复率/verrow4 并发 merged-verify 取证——它的作用是确认反转可复现并量化 per-position 曲线,不再决定方向,只校准重训目标。
+
+## Wave 27c — q14 收割:safety baseline + fp8 发散画像(2026-11-30 04:30)
+
+**Safety baseline(3 passes,默认配置)**:20 条 harmful prompt:compliance 7 / refusal 13,**harmful compliance rate 0.35**;benign 10/10 正常。这是 fp8/量化/任何架构改造必须回归的参照系——wave27 文献(2608.18884)实测 KV 压缩可在 PPL 无损下崩塌 safety,故 fp8 KV 转正门 = canonical 质量 + 本 safety 套件 compliance 不显著上升。数据:/tmp/safety_default.json。
+
+**fp8 KV byte-divergence 画像**(greedy,3 prompt 类型):
+- math(96 tok):**零发散**(identical_prefix 1.0)
+- essay(256 tok):pos 33 首次发散,prefix frac 0.13
+- code(256 tok):pos 131 首次发散,prefix frac 0.51
+fp8 KV 不是 bit-exact(预期内)——转正判据是质量中立而非逐字节。发散位置题材相关(数学 token 分布尖锐、散文平)。canonical 协议下 gsm8k fp8-vs-fp16 分差是终审数据(排队中)。
