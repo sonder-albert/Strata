@@ -74,6 +74,24 @@ is the only route). passcollapse mechanism pinned (passes2 = never-terminate
 metacommentary / instant structural collapse). Muon true advantage 1.03× not 1.5×
 (tuning gap; baselines must be tuned). NVFP4-PTQ: scale selection ≫ rotation.
 
+## Wave 26 route corrections (2026-11-30 02:10, survey wave6 + protocol audit)
+- CED/YOCO prefill compression = TRAIN-TIME-ONLY, zero-training grafting is
+  structurally impossible (same error class as pass-reduction). Moved to far
+  retrain tier with engram/MoR. Near-term prefill levers: RAMP (training-free)
+  + chunked prefill only.
+- Late Entry + Wake = first decode adaptation AFTER FP-Solve/variable-pass:
+  two-stage SFT (H100 single-card scale), greedy-exact lossless 5.2-8.4x.
+- Sparrow = true Muon drop-in (~30 lines from pseudocode; repo has NO LICENSE —
+  reimplement). Use in engram/loop-control training.
+- Community protocol: nokeep stock is the only public academic baseline.
+  Canonical harness landed (--chat EFFORT + --boxed dual scoring, vendored
+  Apache-2.0 mathcheck). queue21 MATH-500 + queue23/24 GSM8K canonical armed.
+  gen768-era numbers are INTERNAL-ONLY (51-73% rows hit cap).
+- Unbound bisect verdict: RL capability in experts (90.7 vs 60.7 vs 79.3 base);
+  production candidate = x-base-trunk-unbound-exp hybrid pending canonical check.
+- LoopCD community quality claims debunked (not in either repo); queue22 A/B
+  is the first rigorous measurement on a low-bit checkpoint.
+
 ## Key wave-14..18 inputs
 - GLM-5.4 = industrial loop flagship: per-pass gate is loopgate/ctrlgate's
   750B control group; damp-gate form x_r = x_{r-1} + β(h−x); ARLoop 2611.05234
