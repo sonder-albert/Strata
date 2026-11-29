@@ -3975,3 +3975,12 @@ hf-bf16 1116 tensors 键名/形状审计（纯 header 读取，不加载权重�
 3. **方向改写**：权重输入子空间跨专家正交 ⇒ PEEP 式输出低秩在 Inkling 上更可能支持**专家去重/合并（dedup）**而非 latent 分解——若输出侧测量确认低秩，DPMA absorb（路由权重转发）是零训练廉价压缩路径；latent 化若仍要做，共享性必须由训练产生（训练路线保留但动机减弱）
 4. Router gate 本身中等低秩（r90 65-70/128，越深越集中）——路由决策低维但专家变换近满秩，两者不矛盾
 5. 输出侧测量（go/no-go 终审）排期：等 AI Studio A800 或 Kaggle 配额恢复，用 router 输出+专家输出采样测 PEEP stable/effective rank
+
+### Wave 23 补充 5：gate-0 sglang sm80 审计——YELLOW 可行，attn_res 移植是第 0.5 关（2026-11-30 00:20，Helmholtz）
+
+完整报告 `research/gate0-sglang-sm80-audit.md`。
+
+1. **上游 sglang main 原生支持 loop 架构（比 zip drop 更好）**：`INKLING2_ARCHS` 注册 `Inkling2LoopForConditionalGeneration`；triton attention、bf16 MoE、memory saver、loop controller 全部 sm80 兼容 VERIFIED；`--inkling2-loop-num-passes` + `share_cache` 上游直接支持**变 pass**——不只是固定 3-pass
+2. **唯一硬缺口：attn_res kernel 是 sm90+ CUTLASS TMA/PDL 专属，零 fallback**——不移植模型无法 forward；语义简单（per-token softmax 加权组合），100-200 行 triton/torch 移植可解，列为 spike 第 0.5 关（半天-1 天）
+3. **官方 varloop 研究模型坐实**：`thinkingmachines/TML-d24-varloop-research`（Apache 2.0）是官方可变 pass 模型，llama.cpp GGUF `--override-kv inkling2_loop.loop.count` 选 pass 数——**FP-Solve/变 pass 实验应该用官方 varloop 权重做底座而不是在 fixed-3-pass Mini 上硬改**，这是变 pass 研究线的重要资产
+4. 风险：上游 Inkling 支持很新（11 月下旬），与 NeMo RL 分支 pin 的 sglang/torch 版本有张力，依赖解析是环境构建主要工程量；triton attention 正确性完整但 rel-bias 流重叠优化 FA4-only——sm80 吞吐下限按 1500 tok/s 心理准备
