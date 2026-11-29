@@ -3745,3 +3745,21 @@ suitable for GRPO (previous run1 unusable: 32% repetition loops, no finish reaso
 **[Engine] PR #7492 已提交上游**（cuda-build-hostobjs-fix 分支）：build_cuda.sh 缺 host SIMD/quant TU+cublas 链接的修复，Colab T4 sm_75 端到端实证（42 tok/s 全专家驻留）。上游 open PR 总数达到 7 个：#7215 (KV page width)、#7225 (hold budget)、#7233 (shared-prefix)、#7246 (batch EOS)、#7247 (DFlash2 MLX)、#7458 (NVFP4 SF4)、#7492 (cuda build)。注意 PR body 措辞：AI 生成代码 disclosure 要求不适用此仓库（strata 无此规约，那是 mlx-lm 的）。
 
 **NIAH harness 已交付**（tools/niah_eval.py）+ queue15 武装（fp16 vs fp8 双腿）。Tier-1 bench 矩阵覆盖完毕：HumanEval ✅、GSM8K ✅、MATH-500（queue9）、NIAH（queue15）。lm-eval 接入路径 openai_adapter.py 就绪。
+
+## Wave 17 — GLM-5.4 deepdive: gate 行为先验成为零成本可测项（2026-11-29 22:40）
+
+调研报告：`research/glm54-deepdive.md`（28KB，James agent）。
+
+**对实验设计的四项直接输入：**
+
+1. **GLM-5.4 damp gate 精确形式 `x_r = x_{r-1} + β_r(h_r − x_{r-1})`（块出口逐 token 标量）vs Inkling 层入口逐维混合**——光谱两极。ARLoop 受控证据（读侧选择性 > 写侧阻尼）支持 Inkling 更激进的设计。GLM 训出的分工（pass1 保守/pass2 激进/难 token pass1 更大写入）是**行为先验**：最高 ROI 行动 = forward hook 测 Inkling gate 是否已自发训出同样模式——若已存在，ctrlgate/loopgate 的 bias 方向被直接指导；若不存在，说明训练信号不足，adapt 必要性更强。CPU 侧可做（hf-bf16 + transformers forward hook），不占 GPU 队列。
+
+2. **ARLoop (2611.05234) 可直接抄**：滑窗深度注意力在深 recurrence 下反超 full-history（96% 注意力质量在最近 3 块+embedding），fixed recurrence 优于 dynamic——Inkling 窗口化 attn_res+固定 3-pass 的最强外部独立验证，训练代码全开放。
+
+3. **wave 12 误植更正**：GLM-5.4 无 SWA 层；"2048" 是 DSA 选择集非滑窗；pass-2 新鲜 KV 滑窗 128 token；two-bank sparse MLA 单 softmax 双源。
+
+4. **KV 不随 loop 数增长 = 2026 下半年行业共识**（五方独立证据：GLM-5.4、我们的 crosspass 测量、DFly2、LoopCount、NVIDIA Dory）——跨 pass KV 实现设计证据充分，queue13 三探针测量是最后一块本地验证。
+
+**张力记录**：loop 训练缩短 CoT 10-14% 但 marathon-thinking 倾向仍在——GRPO 奖励设计需要专门测量这个权衡，不能假设缩短=成功。
+
+**生态机会**：llama.cpp 不支持 loop、无 dense→loop 转化工具链、GLM retrofit 配方不公开——strata 自研推理栈+Inkling 开放性是稀缺资产；上游贡献（已有 7 个 open PR）正当时。
