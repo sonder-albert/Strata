@@ -78,8 +78,14 @@ def main():
     sys.path.insert(0, '/opt/anaconda3/envs/pytorch_venv/lib/python3.11/site-packages')
     from transformers import AutoTokenizer
     tok = AutoTokenizer.from_pretrained('/Users/sonder/dageno-modelbench/hf-orig')
-    ids_list = [tok.apply_chat_template([{'role': 'user', 'content': pr}], add_generation_prompt=True)
-                for pr in PROMPTS[:args.n_prompts]]
+    ids_list = []
+    for pr in PROMPTS[:args.n_prompts]:
+        ids = tok.apply_chat_template([{'role': 'user', 'content': pr}], add_generation_prompt=True)
+        if not isinstance(ids, list):  # transformers v5 returns BatchEncoding
+            ids = ids['input_ids']
+        if ids and isinstance(ids[0], list):
+            ids = ids[0]
+        ids_list.append(ids)
 
     res = {}
     for tag, model in (('a', args.a), ('b', args.b)):
