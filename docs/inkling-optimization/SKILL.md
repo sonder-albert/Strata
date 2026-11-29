@@ -3861,3 +3861,24 @@ queue8 prefill-passes 取证完成。数字（全部 gen768/temp0.6/seed42/n=150
 
 **探针 1/2 离线不可行的原因已钉死**:tap kernel 只落盘归一化概率+sink mass,K 只入寄存器、V 从不读、Q 不落盘——queue13 的 INK_KV_DUMP 需要扩展为 K/V/Q 直出模式才能让这两个探针落地。
 
+
+## Wave 22 — 运维取证：queue8 静默缺腿的根因 + 安全插入修复；AI Studio 免费 CPU 大实例（2026-11-30 00:30）
+
+### queue8 缺腿根因（运维教训，永久规则）
+
+queue8 日志只含 passes4-smoke/prefill-speed/prefpass1，缺 passcollapse/raw_repro/passes3-control/passes*_fixed。根因不是逻辑错误：**zsh 执行脚本时按字节偏移续读，运行中编辑脚本文件会导致偏移错位，整段代码被静默跳过**（不报错、不留痕迹）。本 session 为插入新腿编辑过运行中的 gpu_queue8.sh，恰好踩中。
+
+**新铁律**：运行中的队列脚本绝对禁止原地编辑。修正方式是 kill+重新入队，或新增独立 queue 脚本用 marker 链插入。
+
+### queue8fix 插入（2026-11-30 00:25 武装）
+
+新增 `tools/gpu_queue8fix.sh`，含 5 腿：raw_repro_fixed（nvfp4 判决 → safetensors-widen PR 决策）、passcollapse 取证、passes3 gen768 控制组、passes2 gen768 复测、passes1 **条件腿**（仅当 passes2 acc≥0.30 才跑，passes2 仍崩则精确 passes1 数字决策无关，省 35 分钟 GPU）。插入方式：kill 原 queue9 等待器，新 queue9 屏幕包装器 gate 在 `/tmp/gpu_queue8fix_done` 上——严格 FIFO、无 GPU 竞争窗口（queue9/10 的下游依赖链不变）。queue17（LoopCD 重测，已 shelved 负判决的重复）残留 wait-loop 僵尸和**重复 queue13 watcher**（两个实例等同一 marker，GPU 空闲时会双权重进程竞争）已清理。
+
+### AI Studio 免费 CPU 实例侦察（训练平台突破口）
+
+notebook 项目 10936391 当前跑在 normalSchedule（cost=0）：**112 核 / 468GB RAM / 2TB 磁盘 / hf-mirror.com 直连（HTTP 200）**。asclient.py（cookie+bdToken+Jupyter websocket）exec/文件通道已验证（runbook.md）。三个待解关键未知（Noether agent 在查）：
+1. 切换 schedule 时 /home/aistudio/work 持久性——决定能否在免费 CPU 上预下载 55GB hf-bf16 权重 + 预装 CUDA pip 栈，让 A800 付费小时（5000 A币/h）开机即用
+2. A币余额查询端点（resource summary 未见 acoin 字段）
+3. PaddlePaddle 3.3.0 基础镜像的 CUDA toolkit 版本——NeMo/SGLang 需要 CUDA 12.x + pytorch 2.x
+
+**策略定型**：免费 BI-V150S 32GB（每日 9h）用于迭代开发，A800 80GB 付费小时成批使用（DFlash2 accept-len 复测 + NeMo LoRA spike 一次做完）。预下载若可行，A800 有效训练时间占比可从 ~50% 提到 ~90%。
