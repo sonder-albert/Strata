@@ -53,12 +53,25 @@ Kernels are therefore not new research: SF4 decode IS the nvfp4 decode pattern.
 
 ## PR scope (proposed)
 
-1. SF4 dense + MoE matvec kernels in `ink_metal_codecs.metal` (already production-used).
-2. GGUF `block_nvfp4` -> SF4 lossless repack in the gguf loader (already used for
-   `is_nvfp4_to_sf4` auto-detect of Qwen nvfp4 packs).
-3. `inkling_sf4_repack.py` tool + doc page on serving NVFP4 checkpoints on Metal.
-4. Optional follow-up (NOT this PR): fused MoE megakernel (`INK_MOE_FUSE`),
-   which is the perf feature whose validation gates this PR.
+Upstream `main` already carries: the GGUF `block_nvfp4` -> SF4 lossless
+repack, `is_nvfp4_to_sf4` auto-detect, SF4 MoE kernels, `kE2M1` LUT and
+`e4m3_to_f32` helpers, and host `dot_sf4_f32_row`. What it does NOT have
+(checked 2026-11-29 vs upstream/main):
+
+1. `ink_linear_sf4_mv1` / `ink_linear_sf4_mv` dense SF4 GEMVs (the SF4
+   trunk matvec; MoE covers experts only).
+2. `push_linear` FMT_SF4 dispatch (dense tensors stored SF4 otherwise
+   exit(2)).
+3. `ink_attnproj_fused_mv1` is_f32 code 2 = SF4 (fused attention
+   projection path).
+4. `ink_mpp_sf4_to_f16` MPP decompressor (Metal 4 path only; without it
+   SF4+MPP crashes at init).
+5. `terminal/tools/inkling_sf4_repack.py` + doc page on serving NVFP4
+   checkpoints on Metal.
+
+Items 1-3 are the minimal self-contained slice for "nvfp4 ckpt attention
+runs on Metal" (item 4 is gated to Metal 4 anyway). The fused MoE
+megakernel (`INK_MOE_FUSE`) is a separate follow-up PR.
 
 ## Validation gate before opening
 
