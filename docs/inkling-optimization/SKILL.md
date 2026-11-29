@@ -2572,3 +2572,13 @@ commits never merged to inkling-metal-opt:
 Skipped (out of scope / no value): vision-reader lane (e62e8448d+4b473b3d5),
 CUDA engine merges, release-prep versions, tail-role-token, HIP/AMD merges,
 28666d64d hint_prompt_len (DFlash2-side, check need when dflash lands).
+
+## Serve binary rebuild + binary-path correction (2026-11-29)
+
+`strata-inkling-metal` (build_mac.sh output) is the BENCH CLI — it never
+includes ink_serve.h, so serve-loop flags don't appear in it. The serve
+binary is the CMake/Ninja build: `cd engine/build/inkling-mac && ninja`
+-> `engine/build/inkling-mac/src/inkling2/strata-inkling` (0.1.69).
+Rebuilt: INK_SPEC_BATCH_PREFILL, INK_VERROW_DUMP, STRATA_INK_PREFILL_MIN_SLOT,
+draft_plain_now, ServeInput shared-State fix, INK_COPY_PROP all present.
+Post-reboot A/B can use this binary directly.
