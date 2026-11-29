@@ -966,7 +966,7 @@ forward computation graph itself. This is firmly in the training-direction terri
 the user marked as long-term. Mixture-of-Loops (2611.34923) is a related engram-style
 mixture-of-depths/routes idea also requiring training.
 
-GLM 5.4: no technical report found on arxiv as of this date (searched). Zhipu's latest
+GLM 5.4: released 2026-11-23 (Coding Plan, 1M ctx, native vision); NO technical report on arxiv or z.ai as of 2026-11-29 — re-searched. Closest official arch doc remains the GLM-5 report (arXiv 2602.15763). Zhipu's latest
 public materials don't cover attention residuals for loops specifically.
 
 ## MoLT paper analysis (arXiv 2611.34923, Nov 2026) - attention residual family
