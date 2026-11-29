@@ -3468,3 +3468,12 @@ regress and greedy output must remain coherent; acceptance gain is already prove
 for any speed play that skips passes: dropping even one pass is catastrophic on math.
 Contrast with the speed data point: passes2 runs at 59.1 tok/s (vs ~31 at 3 passes no-spec)
 — the speed prize is real, which is exactly why the repair recipes matter.
+
+### Queue-chain gate bug found and fixed (2026-11-29 19:05)
+The `.invalid` quarantine discipline interacted fatally with queue gates: wave13b's OOM-poisoned
+legs left `gpu_queueN_done.invalid` files behind, but downstream gate conditions are
+`[ ! -f done ] || [ -f done.invalid ]` — the STALE invalid file alone blocks the chain forever,
+even after the redo chain re-runs the legs cleanly and writes fresh done markers. Chain would
+have deadlocked silently before queue8. Fix: stale invalids renamed `.wave13b-stale` (evidence
+preserved, gate semantics restored). Rule going forward: `.invalid` means "the CURRENT attempt
+failed"; when a redo is launched, the previous invalid must be archived in the same breath.
