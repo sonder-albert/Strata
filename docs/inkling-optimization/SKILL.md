@@ -2732,3 +2732,32 @@ gen_ids>=5 repeats; on solo GEN the spec path is the per-slot tree/draft
 calls, proposals route through copy_spec_step_greedy). Engine gained generic
 env_extra passthrough. Every serve.h feature now has a mock regression:
 prefix/ckpt/tail-role, merged verify + prefill exclusion, copy-prop, shutdown.
+
+## LoopCD-Hidden validated on strata (2026-11-29, post-reboot GPU)
+
+`INK_LCD_W` (hidden-space contrastive decoding, arXiv 2610.02185) is already
+implemented in the runner: pass-0 hidden snapshot into b_lcd_h1 + elementwise
+`h += w*(h - h1)` after the final loop pass, BEFORE coda layers. NOTE the
+placement differs slightly from nanoattention (they apply it after the last
+loop layer before output_query depth-attention; ours is before the coda —
+the coda sees the extrapolated hidden in both, ours additionally extrapolates
+what the depth-attention blocks accumulate downstream, worth an A/B someday).
+
+Measured on sq10.strata, M1 Max, serve protocol, draft off:
+- Determinism: same config twice -> byte-identical tokens (deterministic ✓).
+- Quality smoke: omega=0.5, math prompts (347*29; 17^3+24^3) — answers stay
+  numerically correct; outputs DIFFER from omega=0 on math (guidance active)
+  but can be identical on easy text (small hidden gap -> small perturbation).
+- Speed: ~noise-equal after warmup (~23-24 tok/s both) — the single
+  elementwise kernel is free, matching the design expectation. First-round
+  numbers carry warmup noise; do not trust single-run tok/s.
+- nanoattention reference: 104.35 tok/s hidden@0.5 vs 107 off (~2.5%) on M3
+  Ultra; their fused dual-unembed (single weight read for strong+weak) is
+  the recipe for LoopCD-Logits if we ever need it (hidden is free instead).
+- Open eval question: does omega 0.2-0.5 actually IMPROVE Inkling benchmark
+  scores (paper says biggest gains on low-bit checkpoints — SQ-10 qualifies)?
+  Needs a real harness (GSM-style exact-match set), not eyeball. Tools:
+  tools/lcd_ab.py (quality+speed), tools/lcd_determinism.py.
+- NOT combinable with 2-pass loop-count reduction on Inkling per nanoattention
+  measurements (syntax glitches + needle failures at 2p even with loopcd) —
+  3-pass stays the floor, so LoopCD here is a QUALITY lever, not a speed one.
