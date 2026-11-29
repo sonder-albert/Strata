@@ -1,20 +1,23 @@
 # Inkling-2-Mini adaptation pipeline — state + ops runbook
 
-Updated 2026-11-29 23:00. Standing order: arch mods+adaptation → prompt/trajectory
+Updated 2026-11-30 00:30. Standing order: arch mods+adaptation → prompt/trajectory
 capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 >20GB train → cloud (Kaggle now, rented platform pending); Muon everywhere.
 
 ## Current state (this hour)
 
-**GPU lane (M1 Max, post-reboot healthy)**: traj run2 collecting (gen3072,
-~105/200, ETA overnight) → run3 pilot queued (logprobs=1, n=40 QA gate) →
-queue8 (passcollapse forensics, raw_repro_fixed, passes*_fixed retest) →
-queue9 MATH-500 → queue10 unbound bisect → queue11 dspark promotion A/B →
-queue12 llama Prime → queue13 cross-pass KV 3-probe + VERROW near-tie →
-queue14 safety+fp8-byteprobe+EE → queue15 NIAH fp16/fp8 →
-queue16 MMLU(n1500)+ARC-C(full) generative MC harness (mc_eval.py, pushed 1f664b87b).
-(queue17 LoopCD sweep was armed then KILLED: duplicate of the shelved negative
-result at SKILL.md:2868-2870 — do not re-arm without a genuinely different protocol.)
+**GPU lane (M1 Max, post-reboot healthy)**: traj run2 DONE (125/200, cap 68%
+salvaged) → traj run3 pilot RUNNING (logprobs QA, screen traj-run3) →
+queue8fix (raw_repro/nvfp4 verdict + passcollapse + passes3-control +
+passes2-fixed + passes1-conditional) → queue9 MATH-500 → queue10 unbound
+bisect → queue11 dspark promotion A/B → queue12 llama Prime →
+queue13 cross-pass KV 3-probe + VERROW near-tie → queue14 safety+fp8+EE →
+queue15 NIAH fp16/fp8 → queue16 MMLU(n1500)+ARC-C(full) →
+queue18 IFEval(full 541) → queue19 prefill1-NIAH deployment gate.
+queue17 killed (shelved LoopCD dup). queue8 original legs were silently
+skipped due to mid-run script edit (zsh byte-offset) — NEVER edit a running
+queue script in place; kill+requeue or insert a new chained script instead.
+Duplicate queue13 watcher + queue17 zombie cleaned 00:25.
 
 **Kaggle (2 slots full)**: loopgate + ctrlgate running. Watchdog leg2 push
 order: loopgate → ctrlgate → dsa-graft → latentmoe. fpsolve-repl has its own
