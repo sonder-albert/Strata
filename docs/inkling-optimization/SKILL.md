@@ -2582,3 +2582,13 @@ binary is the CMake/Ninja build: `cd engine/build/inkling-mac && ninja`
 Rebuilt: INK_SPEC_BATCH_PREFILL, INK_VERROW_DUMP, STRATA_INK_PREFILL_MIN_SLOT,
 draft_plain_now, ServeInput shared-State fix, INK_COPY_PROP all present.
 Post-reboot A/B can use this binary directly.
+
+## --tail-role-token ported (2026-11-29, upstream 0bd162f43)
+
+Prompt checkpoint placement becomes content-aware: with --tail-role-token
+(id of <|message_system|>), a prompt ending in a short system turn (<=64
+tokens, starting after token 16) checkpoints one token BEFORE that turn —
+a request changing only the effort level reuses the whole conversation
+prefix. serve.h: ckpt_at field + prompt_ckpt_position(); pause sites and
+save gate retargeted. ink_main.cpp flag added; binary rebuilt (0.1.69,
+flag string verified). Off by default = unchanged behavior.
