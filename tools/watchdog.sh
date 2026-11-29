@@ -60,7 +60,7 @@ PY
   say "engram adapter $ADPT -> PPL eval"
   /opt/anaconda3/envs/pytorch_venv/bin/python tools/engram_eval_local.py \
     --adapter "$ADPT" --tables engram-tables-fp16 --ckpt hf-bf16 \
-    --texts /tmp/engram_heldout.jsonl --seq-len 256 --max-samples 8 \
+    --texts $HOME/dageno-modelbench/engram_heldout.jsonl --seq-len 256 --max-samples 8 \
     > /tmp/engram_eval.log 2>&1
   say "engram eval done"
 ) &
