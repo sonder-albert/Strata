@@ -2411,3 +2411,12 @@ construction, no park/drain protocol needed).
 default (GEMM prefill, ~5e-4 rel err, not step bits); MK_PREFILL=exact restores
 step-bit parity. Their eval accepts the fast path as a serving option — matches
 our "prefill pass-skip is low-risk" evidence direction.
+
+**Two-tier KV + SNAP rollback (mk_target.py, for CB-server KV design)**: big tier =
+one array per application for positions < base; recent tier = [napp,128,1024] u16
+covering base..pos. Commits only rewrite the small tier; a flush (~96 rows) moves
+to big tier once — amortizes slice-copy cost ~96x. Conv windows snapshotted every
+SNAP positions (64 default, 256 past 8K ctx) -> rollback(q) cuts to ANY snapshot
+position keeping K/V of positions < q. This is the prefix-cache + spec-rollback
+primitive in one: later requests sharing a hashed prefix keep KV + nearest conv
+snapshot. Directly relevant to our spec_multi slot rollback and shared_prefix path.
