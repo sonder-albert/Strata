@@ -3914,3 +3914,20 @@ hf-bf16 1116 tensors 键名/形状审计（纯 header 读取，不加载权重�
 2. **每 core 层 4 组 bottleneck controller**（attn/k/v/mlp × down_weight[64,4608]+forget_weight[2304,64]+gain_weight[2304,64]）：per-dim gain/forget 门控，rank-64 瓶颈——这就是 GLM-5.4 damp-gate 的细粒度对应物，ctrlgate kernel 加性偏置的作用面确认。4608 输入维 = 双倍 hidden，说明 controller 读**跨 pass 拼接表示**——pass 间信息流不仅有 attention 还有门控前馈。
 3. **pass 间区分无显式 embedding**：无 pass_embedding/loop_embedding tensor——模型靠静态输入特征+跨 pass 表示区分 pass。含义：prefill/loop 位置编码类改造不需要照顾显式 pass id，但变 pass 数的泛化（3→4/5）可能外推失败——wave20 的 passes4-smoke 显示连贯但复读加剧，与此一致。
 4. **动态 shortconv**：core 层 k/v sconv 是 weight_proj[32,2304] 输入相关投影（非静态卷积核），而 head 层（0-5）是静态 weight[1024,1,4]——core 的 conv 状态对输入更敏感，SNAP conv 快照恢复（CB server cut 方向）的精度风险高于静态核预期。
+
+## Wave 23 — survey wave13 导入：draft 对齐超参矩阵收窄、latentmoe go/no-go 测量启动、muon 期望修正（2026-11-30 01:00）
+
+完整报告 `research/survey-wave13.md`（Kuhn，16 个 arXiv 编号全部核验命中）。本波改变了什么：
+
+1. **wave22 判决守住但出现一个待裁决张力**：FlashLoop（2609.29812）training-free token-sparse 跨 loop 更新 + KV 残差低比特量化（1.64x/6x KV 削减）——其「状态变化集中于少数稳定 token」前提与 LoopSpec「失败弥散」观察机制层面矛盾。裁决手段纯 CPU：pass 间 Δh 能量集中度补测（Kuhn 执行中）。
+2. **dflash2_train 超参矩阵被外部证据系统性收窄**（全兼容 wave22 训练路线）：
+   - NarrowSpec（2611.23835）：draft 宽度砍到 1/4 接受率无损且端到端更快——draft width ∈ {1/4, 1/2} 进训练矩阵，32GB 内存经济学下 draft 体积缩 4-16x
+   - HSM/HSGD（2611.34092）：EAGLE 式递归 drafting train-inference mismatch 的零推理成本解（比 EAGLE-3 TTT 便宜）
+   - Draft Calibration（2611.33111）：draft 系统性 underconfident，温度标定零训练提升接受率——**离线版扫描执行中（Socrates）：tap3 投影重建 target 分布，纯 CPU 不需 GPU 排队**
+3. **latentmoe go/no-go 测量启动**：PEEP/DCEP（2610.41236）专家输出 stable rank 远低于名义数——权重侧代理测量（Descartes 执行中，mmap 单 tensor、RSS<3GB 红线）先行，输出侧测量等 AI Studio GPU。DPMA（2611.27759）输入：逐层非均匀压缩率应被学习；absorb（路由权重转发）是零训练廉价压缩路径。
+4. **NVFP4 两侧锚点齐**：推理侧（2611.32873）rotation 在 NVFP4 上收益小、**scale 选择才是大头**——PR #7458 审查输入，别把 rotation 当银弹；训练侧（2610.24343）selective high-precision layers 必要——与 loop 控制面 FP32 纪律互证。
+5. **muon 期望修正（2611.02529）**：Muon-SW 优势 90% 是 tuning gap，双方调参后真实差距 1.03x（但随规模增长）。训练决策不变，但 Kaggle 预算定价不能按「省一半 compute」做计划；**AdamW 基线必须先调参再对比**。
+6. **跨 pass 聚合「局部窗口/相邻 pass」先验获第三、第四家独立证据**（ARLoop sliding-window depth attention 1.2B/0.5T 验证、Loopback 几何衰减 recency 先验）——wave21「index 复用限相邻 pass」从测量结果升级为架构先验的必然表现。LSTM-Style Looped（2610.33360）给了 consistency-loss 具体配方（最后 10% token 预算启用）——wave21 决策 A 容忍训练的直接实现参考，消除 81-89% mismatch 惩罚。
+7. **prefill 解耦方向仍无外部理论支撑**——wave20 锚点的原创性继续是真的（机会与风险并存）；FlashLoop Δh 补测若阳性可间接补上机制解释。
+
+**执行状态**：洞察清单 1/2/3 已全部在执行（Descartes/Kuhn/Socrates），4（dflash2_train v2 配置扩展）待训练排期，5-8 归档备查。
