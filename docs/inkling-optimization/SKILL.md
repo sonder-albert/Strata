@@ -2488,3 +2488,15 @@ latent experts is the only path, queued behind engram/loopgate.
 4. kaggle legs via watchdog (loopgate push on slot-free; engram/dspark fetch+eval)
 All arms via `screen -dmS watchdog ~/dageno-modelbench/watchdog.sh` + tty
 watchers. Rebuilt binary: ~/dageno-modelbench/strata-ink67-fp8/strata-inkling-metal.
+
+## DSA indexer economics survey (2026-11-29 wave 4)
+
+MLI (2611.03768) is the deployable idea: adjacent-layer top-k overlap (Jaccard
+~0.42) lets each layer attend the PREVIOUS indexer's selection while its own
+indexer runs concurrently — hides scan latency, no retrain, SGLang/vLLM-able.
+Inkling's IndexShare already does cross-layer + cross-loop-pass index reuse
+(GLM-5.4 pattern); the novel piece is pipelining indexer_{t+1} against
+attention_t. IndexCache=skip-indexer-on-layers (retention), ADIndex=distilled
+layer-adaptive indexing, SPIN=index-on-index sparsity. NOT the bottleneck at
+Inkling's 4K ctx (weight-bound); candidate only if ctx grows or if a single
+index can serve all 3 loop passes (needs INK_TRACE index-correlation check).
