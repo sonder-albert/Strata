@@ -86,7 +86,7 @@ decode rows unbounded (1/slot), prefill fills to `token_budget`.
 
 | # | Item | Gate | Payoff |
 |---|------|------|--------|
-| 0 | Verify-row numerics audit: per-row pos/context in forward_batch + near-tie (prob<0.4) diff protocol | precondition for any merge | unblocks 3 |
+| 0 | Verify-row numerics audit: StepBatch already carries per-row (slot,pos,tok,want_logits) — the bug is in verify-row logits distribution (prob<0.4 near-tie diff protocol per SKILL.md 2026-11-28) | precondition for any merge | unblocks 3 |
 | 1 | PassComposer v1: decode+prefill row merge only (no verify); byte-exact check vs today | A/B bit-exact | scheduling headroom |
 | 2 | SNAP snapshots + snapshot-aligned rollback | unit: rollback(63,64,65) equivalence | unblocks 4,5 |
 | 3 | Verify-row merge across slots (spec_batch fixed, not revived) | bit-exact + acc% unchanged + tok/s | the real CB win |
