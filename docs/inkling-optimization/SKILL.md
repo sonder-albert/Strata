@@ -3536,3 +3536,17 @@ failed"; when a redo is launched, the previous invalid must be archived in the s
   move — ctx attention projections (k_proj_ctx/v_proj_ctx rel-Frobenius 0.25–0.30), markov
   rnn_proj 0.25, fuse_weight 0.24; norms barely move (0.004), hidden_out exactly 0 (untouched).
   The distill targeted the right degrees of freedom; nothing structural drifted.
+
+### D-cut verify economics calibrated on M1 Max measurements (wave 13i)
+Inverse-solving from measured numbers (nospec 31 tok/s = 32ms/token; dspark spec 42 tok/s at
+prefix_run 0.77): the full verify cycle for 7 drafted tokens costs only ~1.31× one plain decode —
+rows ARE nearly free because expert streaming amortizes (~1.4ms/row combined draft+marginal
+overhead implied). Consequences:
+- **Distilled drafter projection: 1.088+1 tokens/cycle at the same cycle time → ~50 tok/s (+19%
+  over the current 42)**, IF offline acceptance translates on-engine (queue11 tests exactly this).
+- **Optimal chain length is SHORT: r*≈2** under per-position independent-acceptance compounding —
+  long chains mostly waste rows. Caveat: real chain acceptance is correlated (repetitive contexts
+  accept deep), so the scan overstates rejection; needs on-engine validation, cheap to test since
+  draft depth is a config knob. If confirmed, trimming chain depth is free speed.
+- nanoattention's r* shape (their D-cut) is the same math with different constants — validating
+  the transferability of the verify-economics framework from survey wave 6.
