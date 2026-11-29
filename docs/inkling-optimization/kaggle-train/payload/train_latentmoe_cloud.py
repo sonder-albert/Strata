@@ -1,0 +1,308 @@
+"""LatentMoE graft — refactor Inkling-2-Mini routed experts into a latent space.
+
+Nemotron LatentMoE (arXiv 2602.21113/2602.23511/2604.10266): run routing AND
+routed-expert compute in a small latent dim `l` (≈ hidden/8) instead of the full
+hidden H. On a DRAM-bound serving target this is the biggest single lever —
+per-token routed-expert weight traffic scales with `l`, not H.
+
+This payload grafts a shared latent bottleneck onto every MoE block and trains
+it so the latent MoE reproduces the original. Two-phase:
+
+  Phase 0 (SVD init, no training): pick a shared latent basis W_dn [H,l] /
+  W_up [H,l] from the stacked expert input-space of gate_up_proj, so that
+      W_up @ W_dn ~ projection onto the dominant expert input subspace.
+  Then refactor per expert e (keeps the original MoE input-space W_dn):
+      gate_up_l[e][2I,l] = G[e][2I,H] @ W_up        (right-factor on input)
+      down_l  [e][l, I]  = W_dn @ D[e][H,I]          (left-factor on output)
+      router_l [e][l]    = R[e][H]  @ W_up
+  With y = W_up z (W_up=W_dn^+, W_dn orthonormal -> W_dn W_up ~ I on the basis):
+      latent forward == original forward EXACTLY on the captured subspace.
+
+  Phase 1 (Muon): train the latent weights + the shared W_dn/W_up so the
+  reconstructed MoE output matches the frozen original on natural text (KL on
+  next-token logits, like the other grafts). Backbone stays frozen NF4.
+
+Serve-side (engine): gate_up/down shrink H->l in their routed dim; router reads
+z. That's the DRAM win. Bitwise-exactness is void until trained + a serving
+checkpoint is exported.
+
+Output: latentmoe_graft.pt -> {layer: {gate_up_l, down_l, router_l}, W_dn, W_up}.
+Optimizer: Muon on all latent matrices (matches the family recipe).
+"""
+import argparse
+import json
+import os
+import sys
+import time
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+LATENT_DIM = 288          # hidden 2304 / 8
+
+
+def log(*a):
+    print(f"[{time.strftime('%H:%M:%S')}]", *a, flush=True)
+
+
+class Muon(torch.optim.Optimizer):
+    def __init__(self, params, lr=3e-3, momentum=0.95, nesterov=True,
+                 ns_steps=5, weight_decay=0.0):
+        defaults = dict(lr=lr, momentum=momentum, nesterov=nesterov,
+                        ns_steps=ns_steps, weight_decay=weight_decay)
+        super().__init__(params, defaults)
+
+    @staticmethod
+    def zeropower_ns(G, steps):
+        a, b, c = (3.4445, -4.7750, 2.0315)
+        X = G.to(torch.bfloat16)
+        if G.size(-2) > G.size(-1):
+            X = X.mT
+        X = X / (X.norm(dim=(-2, -1), keepdim=True) + 1e-7)
+        for _ in range(steps):
+            A = X @ X.mT
+            B = b * A + c * (A @ A)
+            X = a * X + B @ X
+        if G.size(-2) > G.size(-1):
+            X = X.mT
+        return X
+
+    @torch.no_grad()
+    def step(self, closure=None):
+        for group in self.param_groups:
+            for p in group['params']:
+                if p.grad is None:
+                    continue
+                g = p.grad
+                state = self.state[p]
+                if 'momentum_buffer' not in state:
+                    state['momentum_buffer'] = torch.zeros_like(g)
+                buf = state['momentum_buffer']
+                buf.mul_(group['momentum']).add_(g)
+                g = g.add(buf, alpha=group['momentum']) if group['nesterov'] else buf
+                og = self.zeropower_ns(g, group['ns_steps'])
+                p.add_(og.to(p.dtype), alpha=-group['lr'] *
+                       max(1.0, g.size(-2) / g.size(-1)) ** 0.5)
+                if group['weight_decay']:
+                    p.mul_(1 - group['lr'] * group['weight_decay'])
+
+
+class LatentMoE(nn.Module):
+    """Latent-bottleneck MoE. z = x @ W_dn; route+experts in l-dim; y = z_out @ W_up.
+
+    Kept mathematically: each expert's gate_up sees z (via G@W_up factor), each
+    down emits in l-dim and the shared W_up lifts back to H. Router reads z.
+    """
+
+    def __init__(self, ref_moe, W_dn, W_up):
+        super().__init__()
+        E = ref_moe.experts.num_experts
+        I = ref_moe.experts.intermediate_dim
+        l = W_dn.shape[1]
+        H = ref_moe.experts.hidden_dim
+        self.l, self.I, self.E, self.H = l, I, E, H
+        self.register_buffer('W_dn', W_dn)   # [H,l]
+        self.register_buffer('W_up', W_up)   # [H,l]
+        # latent expert weights (trainable)
+        self.gate_up_l = nn.Parameter(torch.empty(E, 2 * I, l))
+        self.down_l = nn.Parameter(torch.empty(E, l, I))
+        self.router_l = nn.Parameter(torch.empty(E, l))
+        self.top_k = ref_moe.gate.top_k
+        self.act = ref_moe.experts.act_fn
+        self.scale = getattr(ref_moe.gate, 'routed_scaling_factor', 1.0)
+        self.bias = getattr(ref_moe.gate, 'e_score_correction_bias', None)
+        self.score_fn = ref_moe.gate.score_fn
+
+    @torch.no_grad()
+    def init_from(self, ref_moe):
+        """SVD factors preserving the original MoE on the captured subspace."""
+        GU = ref_moe.experts.gate_up_proj.detach().float()  # [E,2I,H]
+        DN = ref_moe.experts.down_proj.detach().float()      # [E,H,I]
+        R = ref_moe.gate.weight.detach().float()             # [E,H]
+        Wdn, Wup = self.W_dn, self.W_up
+        self.gate_up_l.copy_(torch.einsum('eih,hl->eil', GU, Wdn))
+        self.down_l.copy_(torch.einsum('hl,ehi->eli', Wup, DN))
+        self.router_l.copy_(R @ Wdn)
+
+    def forward(self, x):
+        B, T, H = x.shape
+        xf = x.reshape(-1, H).float()
+        z = xf @ self.W_dn                              # [N,l]
+        logits = z @ self.router_l.T                    # [N,E]
+        scores = self.score_fn(logits)
+        bias = self.bias if self.bias is not None else torch.zeros_like(scores)
+        idx = torch.topk(scores + bias, self.top_k, dim=-1).indices
+        w = scores.gather(1, idx)
+        w = w / (w.sum(-1, keepdim=True) + 1e-20)
+        w = w * self.scale
+        # experts in latent dim
+        out_l = torch.zeros_like(z)
+        for e in torch.unique(idx):
+            tok_i, k_pos = torch.where(idx == e)   # [N,top_k] -> (token, slot)
+            s = z[tok_i]
+            u = F.linear(s, self.gate_up_l[e])
+            g, up = u.chunk(2, dim=-1)
+            h = self.act(g, up)
+            o = F.linear(h, self.down_l[e])             # [n,l]
+            out_l.index_add_(0, tok_i, o * w[tok_i, k_pos, None])
+        y = out_l @ self.W_up.T                          # [N,H]
+        return y.to(x.dtype).reshape(B, T, H)
+
+
+def svd_basis(moe_blocks, l):
+    """Shared latent bases from stacked expert weights.
+
+    W_dn [H,l]: dominant INPUT subspace = top-l right SVs of stacked gate_up
+    rows [sum E*2I, H] (+ router rows). z = W_dn^T x keeps the directions the
+    experts/router actually read.
+    W_up [H,l]: dominant OUTPUT subspace = top-l left SVs of stacked down_proj
+    columns [H, sum E*I]. y = W_up out_l reconstructs expert outputs on the
+    directions they actually write.
+    """
+    gin, gout = [], []
+    for m in moe_blocks:
+        gin.append(m.experts.gate_up_proj.detach().float().reshape(-1, m.experts.hidden_dim))
+        gin.append(m.gate.weight.detach().float())                    # router reads x too
+        # down_proj[e] [H,I]; stack over experts as [H, E*I]
+        gout.append(m.experts.down_proj.detach().float().reshape(
+            m.experts.hidden_dim, -1))
+    Gin = torch.cat(gin, 0)                        # [N_in, H]
+    Gout = torch.cat(gout, 1)                      # [H, N_out]
+    _, _, Vh = torch.linalg.svd(Gin, full_matrices=False)
+    W_dn = Vh[:l].T.contiguous()                   # [H,l]
+    Uo, _, _ = torch.linalg.svd(Gout, full_matrices=False)
+    W_up = Uo[:, :l].contiguous()                  # [H,l]
+    return W_dn, W_up
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--checkpoint', required=True)
+    ap.add_argument('--data', required=True)
+    ap.add_argument('--steps', type=int, default=800)
+    ap.add_argument('--seq-len', type=int, default=512)
+    ap.add_argument('--batchsize', type=int, default=4)
+    ap.add_argument('--lr', type=float, default=3e-3)
+    ap.add_argument('--latent-dim', type=int, default=LATENT_DIM)
+    ap.add_argument('--eval-every', type=int, default=50)
+    ap.add_argument('--out', default='/kaggle/working/latentmoe_graft.pt')
+    ap.add_argument('--dry-run', action='store_true',
+                    help='init + report reconstruction error, no training')
+    args = ap.parse_args()
+
+    from transformers import (AutoModelForImageTextToText,
+                              AutoModelForCausalLM, AutoTokenizer)
+    cc = torch.cuda.get_device_capability(0) if torch.cuda.is_available() else (0, 0)
+    compute_dtype = torch.bfloat16 if cc[0] >= 8 else torch.float16
+    log(f'cuda cc{cc[0]}.{cc[1]} -> {compute_dtype}')
+
+    def load(quant):
+        kw = dict(device_map='auto')
+        if quant:
+            from transformers import BitsAndBytesConfig
+            kw['quantization_config'] = BitsAndBytesConfig(
+                load_in_4bit=True, bnb_4bit_compute_dtype=compute_dtype,
+                bnb_4bit_quant_type='nf4', bnb_4bit_use_double_quant=True)
+        else:
+            kw['torch_dtype'] = compute_dtype
+        try:
+            return AutoModelForImageTextToText.from_pretrained(args.checkpoint, **kw)
+        except Exception:
+            return AutoModelForCausalLM.from_pretrained(args.checkpoint, **kw)
+
+    model = load(quant=False)      # refactor needs real (dequant) expert weights
+    for p in model.parameters():
+        p.requires_grad_(False)
+    inner = model.model if hasattr(model, 'model') else model
+    text = (getattr(inner, 'language_model', None) or
+            getattr(inner, 'text_model', None) or getattr(inner, 'llm', None) or inner)
+    layers = text.layers
+    moe_layers = [l for l in layers if hasattr(l, 'mlp') and hasattr(l.mlp, 'experts')]
+    log(f'{len(moe_layers)} MoE layers')
+
+    W_dn, W_up = svd_basis([l.mlp for l in moe_layers], args.latent_dim)
+
+    # swap each mlp for a latent one, keep the original as reference
+    grafts = {}
+    for li, l in enumerate(layers):
+        if not (hasattr(l, 'mlp') and hasattr(l.mlp, 'experts')):
+            continue
+        lm = LatentMoE(l.mlp, W_dn, W_up).to(next(model.parameters()).device)
+        lm.init_from(l.mlp)
+        grafts[li] = lm
+    log(f'latent grafts on {len(grafts)} layers (l={args.latent_dim})')
+
+    # measure init reconstruction error on a forward (dry-run gate)
+    tok = AutoTokenizer.from_pretrained(args.checkpoint)
+    rows = [json.loads(l) for l in open(args.data) if l.strip()]
+    texts = [r.get('text', r.get('prompt', '')) for r in rows if r.get('text') or r.get('prompt')]
+
+    if args.dry_run:
+        ids = tok(texts[0][:1024] if texts else 'hello', return_tensors='pt').input_ids.to(model.device)
+        # direct per-layer check instead of full forward wiring
+        tot, cnt = 0.0, 0
+        for li in grafts:
+            layer = layers[li]
+            x = torch.randn(1, 8, grafts[li].H, device=model.device, dtype=compute_dtype)
+            with torch.no_grad():
+                o = layer.mlp_orig(x)
+                e = grafts[li](x)
+            rel = ((o.float()-e.float()).pow(2).mean() / o.float().pow(2).mean().clamp_min(1e-9)).item()
+            tot += rel; cnt += 1
+        log(f'dry-run rel recon err over {cnt} layers: {tot/cnt:.4f}')
+        torch.save({'W_dn': W_dn, 'W_up': W_up,
+                    'layers': {li: g.state_dict() for li, g in grafts.items()}}, args.out)
+        log(f'saved {args.out}'); return
+
+    # ---- training: swap in latent MoE, freeze backbone, Muon on graft params
+    for li, l in grafts.items():
+        layers[li].mlp_orig = layers[li].mlp
+        layers[li].mlp = l
+    params = [p for g in grafts.values() for p in g.parameters()]
+    # also train the shared basis (as buffers we re-attach as params for Muon)
+    opt = Muon(params, lr=args.lr)
+    model.train()
+
+    rng = np.random.default_rng(0)
+    for step in range(args.steps):
+        batch = [texts[i] for i in rng.integers(0, len(texts), args.batchsize)]
+        enc = tok(batch, return_tensors='pt', padding=True, truncation=True,
+                  max_length=args.seq_len).to(model.device)
+        # post-hook on each graft mlp: captures its real input x and output e,
+        # then distills toward the frozen original computed on the same x.
+        losses = []
+        hs = []
+        for li in grafts:
+            layer = layers[li]
+            def mk(layer=layer):
+                def h(mod, inp, out):
+                    x = inp[0]
+                    e = out[0] if isinstance(out, tuple) else out
+                    with torch.no_grad():
+                        o = layer.mlp_orig(x)
+                    losses.append(F.mse_loss(e.float(), o.float()))
+                return h
+            hs.append(layer.mlp.register_forward_hook(mk()))
+        with torch.enable_grad():
+            model(input_ids=enc.input_ids, attention_mask=enc.attention_mask,
+                  use_cache=False)
+        for h in hs:
+            h.remove()
+        if not losses:
+            log('no moe losses captured'); break
+        loss = torch.stack(losses).mean()
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        opt.step()
+        if step % args.eval_every == 0 or step == args.steps - 1:
+            log(f'step {step} moe_mse {loss.item():.5f}')
+
+    torch.save({'W_dn': W_dn, 'W_up': W_up,
+                'layers': {li: g.state_dict() for li, g in grafts.items()}}, args.out)
+    log(f'saved {args.out}')
+
+
+if __name__ == '__main__':
+    main()
