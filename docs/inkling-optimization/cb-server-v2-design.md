@@ -185,3 +185,26 @@ three outputs including the victim's.
 Starvation note (accepted, documented): a steady stream of new arrivals can
 starve a rescued victim indefinitely because it never triggers preemption
 itself. Aging is a follow-up if real traffic shows it.
+
+## Amendment 2026-11-29: CopyLoop-style shallow screening row type (survey wave 6)
+
+The PassComposer row priority order gains a screening stage informed by
+CopyLoop (arXiv 2610.38822): for slots with copy-proposal chains beyond
+the verify-row budget, propose chains may be PRE-SCREENED at reduced pass
+count (INK_PASSES=1 style, cheap) — the shallow pass acts as a rejection
+filter, not an oracle. Survivors enter the normal full-depth merged verify,
+so the output distribution stays exact even though the screening pass is
+out-of-distribution. Cost model: screening row ≈ 1/3 the weight streaming
+of a full verify row on the loop core; rejection saves the full-depth row
+entirely. Correctness invariant unchanged: greedy byte-identical, because
+screening only drops candidates, never alters acceptance semantics of
+screened-in ones. Open measurement: the false-reject rate at shallow depth
+determines whether this is net-positive on repetitive traffic (26% of
+real-traffic requests carry live copy proposals, 44% on repetitive seqs).
+
+Second amendment — D-cut verify economics (nanoattention, MIT):
+their r=8 verify costs 45.6ms vs r=1 16.8ms on M3 Ultra; the verify-row
+budget in the PassComposer should follow the online truncation rule
+r* = argmax U(r)/(t_draft + t_verify(r)) rather than a fixed cap of 16.
+The 16-cap stays as the hard ceiling; the composer picks r per pass
+from measured marginal row cost (we have ~15ms/row at M>=4 on M1 Max).
