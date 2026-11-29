@@ -4037,3 +4037,16 @@ hf-bf16 1116 tensors 键名/形状审计（纯 header 读取，不加载权重�
 **AI Studio venv 重建踩中 pip 配置陷阱**：实例全局 pip 配置 `install.user=true`，venv 内 user site-packages 不可见 → 所有 pip install 报 `Can not perform a '--user' install` 静默失败，`[venv2] done rc=0` 是**假完成**（脚本没 set -e）。修法：`pip install --no-user`。教训：venv 重建验证必须落到 `import torch/transformers/sglang` 实际执行，不能信 exit code。
 
 **hf-orig 重下进度**：01:17 启动，12 worker 分块下载，偶有 chunk 超时重试（rc=28），属正常波动；完成后自动接续 bf16 流式转换（v2 分块补丁版，绕 kubepods 隐藏 RSS 限）。
+
+## Wave 26 — 协议对齐审计颠覆性结论 + 社区可对比 harness 落地（2026-11-30 02:00）
+
+**Epicurus 协议审计（research/community-bench-protocols.md，9 来源逐条核实）改变了 bench 链的解释框架：**
+
+1. **官方无学术 bench 数字**——model card 全 agentic（SWEBench 79.2% 等），GSM8K/MATH/MMLU 一个没报。唯一公开学术基线是 nokeep stock：GSM8K-full strict 67.1%/number 96.3%、MATH-500 is_equiv 92.6%、MMLU-2k 89.6%、HumanEval 99.4%（temp0.6/effort0.9/think4096/answer8192/0-shot，协议全透明可复现）。
+2. **我们既有 harness 的数字永远不能和社区比**：gen768 截断（Inkling 思考中位数 318-344 token）、无 effort message 注入（官方原话 "an eval number without its effort value is not reproducible"）、raw prompt 不走 chat template。strict/number 差 29pp 几乎全是格式不是能力。**内部 A/B 判决依然有效（同协议控制），但对外 PR 证据必须用 canonical 协议重跑。**
+3. **temp 0.6 不偏离主流**（推理模型社区全用 0.6-1.0；temp 0 反而引发思考循环）——queue 的温度选择无罪，罪在 gen 长度和 prompt 格式。
+4. **LoopCD 流传数字证伪**：linger/nanoattention 的 "Q2 91.7→95.5%、Q3 85.9→96.5%" 在两个仓库 main 分支**完全找不到**（85.9 实为 tok/s 不是正确率）——视为未证实传闻。queue22 的自建质量门因此更重要：LoopCD 在 SQ-10 上的真实效果我们是第一个严格测量的人。
+5. **NIAH 降级为 1-8K KV 正确性烟测**（官方 MRCR 是 256K-512K 上下文，本机架构和显存够不到，不设社区分数目标）。AIME 30 题单遍噪声大，avg@8-16 才有意义，只在里程碑跑。
+6. **MMLU 用生成式口径（queue16 已是）可与 nokeep 89.6% 对照**；ARC-C 保留 lm-eval acc_norm 只作绝对参照。
+
+**已落地的对齐措施**：`--chat EFFORT`（官方 chat template 渲染，含 effort 注入，tokenizer 特符编码已验证 200002/200004/200010 正确解析）+ `--boxed`（nokeep boxed 指令 + vendored Apache-2.0 mathcheck strict/number 双评分）+ max-context 可配。**gpu_queue23 = canonical GSM8K**（chat0.9 boxed gen4096 temp0.6 seed42 n=150）。与 nokeep 的已知偏差（已记录）：无 cap-hit forced-answer 续写、全局 seed 而非 per-item crc32、n=150 非全量。
