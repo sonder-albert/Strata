@@ -6,6 +6,13 @@ capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 
 ## Current state (this hour)
 
+**02:40 update**: AI Studio bf16 conversion DONE (52.8GB, rc=0); engram tables building
+on-instance; dflash2+sglang chained, then Confucius boots A800. queue11 gsm8k-distill in
+flight. Sparrow landed (license-clean, 5/5). queue11 forensics: GEN-arg-order +
+transformers-v5 BatchEncoding (also patched dspark_speed_ab) + smoke TOKENS-deadlock fixed.
+Heartbeat prompt synced to wave26 state.
+
+
 **GPU lane (M1 Max, post-reboot healthy)**: queue8fix DONE → queue9 CRASHED
 (math500 prompt-format bug, fixed fdc5ff7cf, rerun = queue21) → queue10 unbound
 bisect RUNNING (leg1 unbound-experts = 90.7% vs 79.3% base — RL gains live in
