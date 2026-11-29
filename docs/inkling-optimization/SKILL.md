@@ -3597,3 +3597,15 @@ variable-pass quality table.**
 Same class as the vacuous copy-prop leg and the requant done-marker: a gate that can't
 fail isn't a gate, and a leg that can't run isn't a result. zsh -n is now mandatory
 pre-queue hygiene.
+
+## Wave 13k — survey wave 11 (serving 层, Beauvoir): CB v2 获工业背书 + spec×并发分档表 + LoopKV (2026-11-29 night)
+
+Beauvoir 调研报告 `research/survey-wave11.md`(arXiv 编号经官方 API 逐一核实)。要点:
+
+1. **PassComposer 行模型获工业级背书**:vllm-metal(vLLM 官方 Apple Silicon 插件)用 packed varlen 把 prefill/decode/verify 拼进单次 forward——与 PassComposer 完全同构,cut 1/3 方向无需再论证;SiliconBench 印证 packed prefill+decode merge 是 Apple Silicon 上 MoE serving 的最大单项收益。
+2. **spec×并发衰减官方分档**:vLLM Dynamic SD = 静态表 num_speculative_tokens_per_batch_size(EAGLE3 K=5→0 随 BS 递减);vllm-metal 实测 MTP 并发1 +20%、并发8 +0%——**verify-row budget 必须按并发分档,且我们 row 边际成本 ~15ms 远高于 GPU,分档要比 vLLM 更激进降 K**。在线 r* 截留作后续优化。
+3. **batch 1→4-8 是递减正收益**:Fiddler beam 11.57x 是复用率上限;我们实测 unique experts ~64/128 pairs(batch 1-4 已覆盖一半),复用收益只剩 ~2x 量级;"反而更慢"拐点公开文献未找到,真风险是 prefill 长尾(cut 3 已覆盖)。**下一步:traj 重放测 batch=1/2/4/8 unique-experts 曲线,给 verify row budget 定价。**
+4. **LoopKV (arXiv 2611.04137) 是唯一 serving looped transformer 的系统论文**:KV 体积是 looped 模型 batch scaling 的第一约束、逐 pass 敏感度不均匀可利用。**Inkling 跨 pass KV 拓扑测量提升为 CB v2 关键路径**——决定 PST1 blob 开销和 batch 上限;SGLang unified radix cache 的组件投票机制印证 cut 4 mid-alignment 拒绝逻辑正确,值得逐行精读其 tree_cache(SWA 尾部窗口约束需对照检查)。
+5. **agentic KV 分层只取两思想**:session-aware eviction(零成本)+ 写一次不可变块 session 连续布局;SnapKV/H2O 稀疏 eviction 判不适用(瓶颈是权重流不是 KV)。
+6. **fidelity 加外部基线**:byte-exact 只管调度不变性,cut 0 之外加跨实现 greedy 比对(PyTorch 参考)。
+7. 生态:DSpark/DFlash2 已被 vLLM Speculators 官方认领,跟踪 vllm-project/speculators 上游参考实现。
