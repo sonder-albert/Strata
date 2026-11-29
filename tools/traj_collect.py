@@ -119,7 +119,7 @@ def load_wildchat(n, seed, min_len=8, max_chars=4000):
     out = []
     for i in idx:
         conv = df.iloc[i]['conversation']
-        if conv and len(conv) and conv[0].get('role') == 'user':
+        if conv is not None and len(conv) and conv[0].get('role') == 'user':
             text = (conv[0].get('content') or '').strip()
             if min_len <= len(text) <= max_chars:
                 out.append({'id': 'wc-' + str(df.iloc[i]['conversation_hash'])[:16], 'text': text})
