@@ -3252,3 +3252,60 @@ their done-markers anyway, cascading false readiness downstream. queue3-leg1 act
 - redo chain (gpu-redo screen) re-runs passes 2/1, EE scan, raw-repro, fp8 A/B, humaneval,
   traj-v2 in order, each leg gated on a truly free GPU. queue8 re-runs the passes4 smoke,
   prefill-speed, and prefill-passes GSM8K legs after it.
+
+## Wave 13c — unbound pack forensics: pack proven innocent, bisect armed (2026-11-29 night)
+
+### CPU forensics on unbound-v3-sq10.strata (no GPU needed)
+
+Question: why does unbound pack score 38.7% on GSM8K vs base sq10 68.7%?
+Static audit results:
+
+1. **Config identical**: pack manifests of sq10 and unbound have byte-identical `config`
+   (same loop config, same everything). Trunk tensor names/shapes all match.
+2. **Trunk numerics healthy** (decoded vs hf-unbound safetensors source):
+   embed Q8_ROW 41.4dB SNR, wq_du 41.3dB, gate_attn 41.1dB, wk_dv 39.5dB, unembed S6_K 32.4dB
+   (same as sq10's unembed quantization — sq10 is fine with it). All F32 norm/clip/ctrl tensors
+   are bit-exact (SNR > 300dB). The pack is NOT numerically corrupt.
+3. **Experts byte-verbatim**: layer-0 expert-0 w13/s13/w2/s2 are byte-identical to the HF
+   source slices; amax headers match exactly (0.1211/2688.0, 0.2417/2688.0).
+   Zero-requant promise holds.
+4. **SF4 kernel suspicion ruled DOWN, not out**: unbound experts are uniformly code 15/15
+   (nvfp4/SF4) in all 24 layers. But sq10 also has SF4 experts in a few layers (104, 123-124
+   among others, mixed with S2/S3) and scores 68.7% — the SF4 expert kernel path IS exercised
+   in the healthy baseline. Caveat: unknown whether those sf4 experts are actually routed
+   in practice, so kernel guilt can't be fully excluded, but the trunk-vs-expert bisect
+   supersedes this question anyway.
+5. **One real precision difference found**: sq10 keeps k/v/rel projections of layers
+   5/11/17/23 in BF16 (12 tensors); the unbound pack quantizes everything to Q8_ROW.
+   39.5dB SNR — plausible small degradation, nowhere near enough for -30pp by itself.
+
+### Bisect experiment armed (the decisive test)
+
+`pack_unbound_strata.py` now supports `--expert-src` (cross packing). Two hybrid packs
+building in screen pack-hybrids (CPU-only):
+- `x-base-trunk-unbound-exp.strata`: base trunk + unbound experts
+- `x-unbound-trunk-base-exp.strata`: unbound trunk + base experts
+
+GSM8K matrix when GPU frees (gpu_queue10 after queue9):
+
+| pack | trunk | experts | prediction if regression in experts | prediction if in trunk |
+|---|---|---|---|---|
+| base sq10 | base | base | 68.7% (known) | 68.7% |
+| unbound | unbound | unbound | 38.7% (known) | 38.7% |
+| x-baseT-unbE | base | unbound | LOW | HIGH |
+| x-unbT-baseE | unbound | base | HIGH | LOW |
+
+HIGH ≈ 60-70% means the other half carries both the regression immunity AND tells us
+where unbound's RL gains live (trunk = attention/norm/controller path; experts = MoE).
+That determines the merge strategy for "用 unbound 提智能上限": if gains are in experts,
+we can adopt unbound experts with base trunk without further training.
+
+### Huygens GGUF metadata findings (research/unbound-gguf-metadata.md)
+
+- Unbound GGUF has ZERO lora keys — everything merged into dense weights.
+- GGUF experts are RE-quantized to q4_K/q5_0/q8_0 (llama K-quants) — a DIFFERENT lossy
+  quantization than nvfp4. So the GGUF control measures "unbound weights + q4K experts
+  + llama.cpp loop implementation", not "unbound + nvfp4".
+- llama.cpp master natively supports inkling2_loop (arch key verified in GGUF header).
+- Prime GGUF first download was corrupt (mixed downloader resume); clean re-download running.
+- Prime's first eval attempt was invalid too (server 503 for all 150 rows — server wasn't up).
