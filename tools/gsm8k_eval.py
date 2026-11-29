@@ -1,0 +1,134 @@
+"""GSM8K exact-match eval through strata-inkling --serve (concurrent slots).
+Usage: gsm8k_eval.py [--lcd W] [--n N] [--parallel P] [--out FILE]
+Answers extracted with the standard #### / last-number protocol."""
+import os, subprocess, sys, time, json, re, argparse
+
+EXE = '/Users/sonder/dageno-modelbench/strata-fork/engine/build/inkling-mac/src/inkling2/strata-inkling'
+MODEL = '/Users/sonder/dageno-modelbench/sq10.strata'
+TOKD = '/Users/sonder/dageno-modelbench/hf-orig'
+DATA = '/Users/sonder/dageno-modelbench/bench-data/gsm8k_test.jsonl'
+
+PROMPT_FMT = "Solve the following grade-school math problem step by step, then give the final numeric answer after '####'.\n\nProblem: {q}\n\nSolution:"
+
+def extract(text):
+    m = re.search(r'####\s*\$?([\-0-9,\.]+)', text)
+    if m:
+        return m.group(1).replace(',', '').rstrip('.')
+    nums = re.findall(r'-?\d[\d,\.]*', text)
+    if nums:
+        return nums[-1].replace(',', '').rstrip('.')
+    return None
+
+def gold(answer_field):
+    m = re.search(r'####\s*\$?([\-0-9,\.]+)', answer_field)
+    return m.group(1).replace(',', '').rstrip('.') if m else None
+
+def serve_batch(jobs, parallel, gen, env_extra):
+    """jobs: list of (rid, ids). Returns {rid: token list}"""
+    env = dict(os.environ)
+    env.update(env_extra)
+    p = subprocess.Popen([EXE, '--serve', '--native', MODEL, '--draft', 'off',
+                          '--parallel', str(parallel), '--max-context', '2048'],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True, env=env)
+    while True:
+        line = p.stdout.readline()
+        if line.startswith('READY ') or not line: break
+    # submit all; server queues internally? No - slots limited. Submit in waves.
+    outs = {}
+    active = set()
+    pending = list(jobs)
+    submitted = {}
+    done_ct = 0
+    target = len(jobs)
+    t0 = time.time()
+    def submit(job):
+        rid, ids = job
+        p.stdin.write('GENERATE %s %d ' % (rid, gen) + ','.join(map(str, ids)) + '\n')
+        p.stdin.flush()
+    # initial fill
+    while pending and len(active) < parallel:
+        j = pending.pop(0)
+        submit(j); active.add(j[0])
+    while done_ct < target and time.time() - t0 < 3600:
+        line = p.stdout.readline()
+        if not line: break
+        if line.startswith('T r'):
+            parts = line.split()
+            rid = parts[1]
+            outs.setdefault(rid, []).append(int(parts[2]))
+        elif line.startswith('DONE r'):
+            rid = line.split()[1]
+            done_ct += 1
+            active.discard(rid)
+            while pending and len(active) < parallel:
+                j = pending.pop(0)
+                submit(j); active.add(j[0])
+    try:
+        p.stdin.write('QUIT\n'); p.stdin.flush()
+    except (BrokenPipeError, OSError):
+        pass
+    try: p.wait(timeout=30)
+    except Exception:
+        try: p.kill()
+        except Exception: pass
+    err_tail = ''
+    try:
+        err = p.stderr.read() if p.stderr else ''
+        err_tail = '\n'.join(err.splitlines()[-8:])
+    except Exception: pass
+    if done_ct < target:
+        print(f'WARNING: server ended early, {done_ct}/{target} done. stderr tail:\n{err_tail}')
+    return outs
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--lcd', type=float, default=0.0)
+    ap.add_argument('--n', type=int, default=100)
+    ap.add_argument('--parallel', type=int, default=8)
+    ap.add_argument('--gen', type=int, default=320)
+    ap.add_argument('--out', default='')
+    args = ap.parse_args()
+
+    from transformers import AutoTokenizer
+    tok = AutoTokenizer.from_pretrained(TOKD)
+    rows = []
+    with open(DATA) as f:
+        for line in f:
+            rows.append(json.loads(line))
+            if len(rows) >= args.n: break
+    jobs = []
+    meta = {}
+    for i, r in enumerate(rows):
+        prompt = PROMPT_FMT.format(q=r['question'])
+        ids = tok.encode(prompt)
+        if len(ids) > 1024: continue
+        rid = 'r%d' % i
+        jobs.append((rid, ids))
+        meta[rid] = gold(r['answer'])
+    print(f'gsm8k eval: {len(jobs)} problems, lcd={args.lcd}, parallel={args.parallel}')
+    t0 = time.time()
+    env_extra = {'INK_LCD_W': str(args.lcd)} if args.lcd else {}
+    outs = serve_batch(jobs, args.parallel, args.gen, env_extra)
+    dt = time.time() - t0
+    correct = 0
+    total = 0
+    ntok = 0
+    detail = []
+    for rid, g in meta.items():
+        toks = outs.get(rid, [])
+        ntok += len(toks)
+        text = tok.decode(toks)
+        pred = extract(text)
+        total += 1
+        ok = (pred is not None and g is not None and abs((float(pred) if pred else 1e18) - float(g)) < 1e-4) if pred else False
+        if ok: correct += 1
+        detail.append({'rid': rid, 'gold': g, 'pred': pred, 'ok': ok, 'ntok': len(toks)})
+    acc = correct / max(1, total)
+    print(f'RESULT lcd={args.lcd} n={total} correct={correct} acc={acc:.4f} time={dt:.0f}s tok_total={ntok} tok/s={ntok/max(1,dt):.1f}')
+    if args.out:
+        with open(args.out, 'w') as f:
+            json.dump({'lcd': args.lcd, 'n': total, 'correct': correct, 'acc': acc, 'time_s': dt, 'tok_per_s': ntok/max(1,dt), 'detail': detail}, f)
+
+if __name__ == '__main__':
+    main()

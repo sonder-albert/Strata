@@ -1293,7 +1293,15 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
             // prefill (verify still rides its own forward_batch; full row-merge is
             // CB-v2 cut 3). Default off: original conservative gate.
             static const bool spec_batch_prefill = std::getenv("INK_SPEC_BATCH_PREFILL") != nullptr;
-            if ((n_pf == 0 || spec_batch_prefill) && n_dec > 0) {
+            // INK_VERIFY_MERGE_PREFILL=1 (CB-v2 cut 3): prefill rows ride THE SAME
+            // forward_batch as the verify rows - one weight streaming covers decode
+            // verification AND prompt ingestion. Rows are appended after the verify
+            // rows with want_logits=false (except a prompt-final row), so the verify
+            // consumption indexing (row_off) is untouched. Bookkeeping is replicated
+            // from the coalesced-step prefill path and the coalesced step then skips
+            // the already-fed rows. Byte-exactness A/B: tools/cb_prefillmerge_ab.py.
+            static const bool verify_merge_prefill = std::getenv("INK_VERIFY_MERGE_PREFILL") != nullptr;
+            if ((n_pf == 0 || spec_batch_prefill || verify_merge_prefill) && n_dec > 0) {
                 // draft chains per slot
                 int32_t draft_ids_all[64][8]{};
                 int nd_all[64] = {};
@@ -1323,6 +1331,59 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                         for (int i = 0; i < nd_all[s]; ++i) {
                             batch.push(s, rq.cur_pos + 1 + i, draft_ids_all[s][i], true);
                             ++row_count;
+                        }
+                    }
+                    // CB-v2 cut 3 (INK_VERIFY_MERGE_PREFILL=1): non-final prefill rows ride
+                    // the SAME forward_batch as the verify rows - one weight streaming covers
+                    // speculation verification AND prompt ingestion. Rows append AFTER the
+                    // verify rows with want_logits=false, so verify consumption indexing
+                    // (row_off over the leading logits rows) is untouched. Only NON-final
+                    // prompt rows merge: the prompt-final row's logits must be sampled by the
+                    // coalesced-step machinery, so the last prompt token always goes through
+                    // the normal path. Bookkeeping replicates the coalesced-step prefill
+                    // update right after the forward pass (vmerge_fed below).
+                    std::vector<int> vmerge_fed(P, 0);
+                    if (verify_merge_prefill && n_pf > 0) {
+                        static const int vmerge_cap = [] { const char* e = std::getenv("INK_VMERGE_CAP"); return e ? atoi(e) : 0; }();
+                        int vmerge_budget = vmerge_cap > 0 ? vmerge_cap : chunk_sz;
+                        std::vector<int> pf_slots;
+                        for (int s = 0; s < P; ++s) if (reqs[s].active && reqs[s].prefill_pos < reqs[s].prompt_len) pf_slots.push_back(s);
+                        if (!pf_slots.empty()) {
+                            int per_slot = std::max(1, vmerge_budget / static_cast<int>(pf_slots.size()));
+                            if (min_slot_chunk > 0 && per_slot < min_slot_chunk) {
+                                const int n_take = std::max(1, vmerge_budget / min_slot_chunk);
+                                if (static_cast<int>(pf_slots.size()) > n_take) {
+                                    std::stable_sort(pf_slots.begin(), pf_slots.end(),
+                                                     [&](int a, int b) { return reqs[a].t_start < reqs[b].t_start; });
+                                    pf_slots.resize(n_take);
+                                }
+                                per_slot = std::max(1, vmerge_budget / static_cast<int>(pf_slots.size()));
+                            }
+                            merged_img_embeds.clear();
+                            for (int s : pf_slots) {
+                                auto& rq = reqs[s];
+                                const int rem = rq.prompt_len - rq.prefill_pos;
+                                int take = std::min(rem - 1, per_slot);   // rem-1: never the prompt-final row here
+                                if (rq.ckpt_pending && rq.prefill_pos < rq.ckpt_at && rq.prefill_pos + take > rq.ckpt_at) {
+                                    take = rq.ckpt_at - rq.prefill_pos;
+                                }
+                                if (rq.shared_pending && rq.prefill_pos < rq.pin) {
+                                    take = std::min(take, rq.pin - rq.prefill_pos);
+                                }
+                                if (take <= 0) continue;
+                                const int img_base = static_cast<int>(merged_img_embeds.size()) / c.hidden;
+                                if (!rq.img_embeds.empty()) {
+                                    merged_img_embeds.insert(merged_img_embeds.end(), rq.img_embeds.begin(), rq.img_embeds.end());
+                                }
+                                for (int k = 0; k < take; ++k) {
+                                    const int p_i = rq.prefill_pos + k;
+                                    int img_idx = (rq.prompt_img_idx[p_i] >= 0) ? (img_base + rq.prompt_img_idx[p_i]) : -1;
+                                    batch.push(s, p_i, rq.prompt_ids[p_i], false, img_idx);
+                                    ++row_count;
+                                }
+                                vmerge_fed[s] = take;
+                            }
+                            if (!merged_img_embeds.empty()) batch.img_embeds = merged_img_embeds.data();
                         }
                     }
                     // Verify on fused argmax when every drafted slot is greedy + penalty-free
@@ -1363,6 +1424,35 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                         }
                     }
                     const double spec_ms = (now_s() - spec_t0) * 1000.0;
+                    // vmerge bookkeeping: the prefill rows that rode this forward are consumed -
+                    // replicate the coalesced-step update (cached_prefix growth, prefill_pos,
+                    // cur_pos, pin/ckpt checkpoints, PP lines). The coalesced step below then
+                    // re-reads prefill_pos and never re-feeds these rows.
+                    for (int s = 0; s < P; ++s) {
+                        if (vmerge_fed[s] <= 0) continue;
+                        auto& rq = reqs[s];
+                        for (int k = 0; k < vmerge_fed[s]; ++k) rq.cached_prefix.push_back(rq.prompt_ids[rq.prefill_pos + k]);
+                        rq.prefill_pos += vmerge_fed[s];
+                        rq.cur_pos = rq.prefill_pos;
+                        rq.prompt_ms += spec_ms;
+                        if (rq.shared_pending && rq.prefill_pos == rq.pin) {
+                            rq.shared_pending = false;
+                            rq.shared_prefix.clear();
+                            if (backend.save_shared_checkpoint(rq.slot, rq.pin)) {
+                                rq.shared_prefix.assign(rq.prompt_ids.begin(), rq.prompt_ids.begin() + rq.pin);
+                            }
+                        }
+                        if (rq.ckpt_pending && rq.prefill_pos == rq.ckpt_at) {
+                            rq.ckpt_pending = false;
+                            if (backend.save_prompt_checkpoint(rq.slot, rq.prefill_pos)) {
+                                rq.prompt_ckpt_prefix.assign(rq.prompt_ids.begin(), rq.prompt_ids.begin() + rq.prefill_pos);
+                            }
+                        }
+                        if (rq.is_solo || !rq.admitted) {
+                            const double ppts = spec_ms > 0.0 ? (vmerge_fed[s] * 1000.0 / spec_ms) : 0.0;
+                            proto("PP %d %d %.1f %.1f", rq.prefill_pos, rq.prompt_len, rq.prompt_ms, ppts);
+                        }
+                    }
                     // verify per slot
                     int row_off = 0;
                     bool any_emitted = false;

@@ -2792,3 +2792,50 @@ Evidence chain:
 to implementation; residual near-tie flips are a rare-numerics tail, not a
 structural defect. Tools: /tmp/cb_specbatch_ab.py, /tmp/cb_prefillmerge_ab.py,
 /tmp/cb_verrow_stress.py (to be copied into tools/ next commit).
+
+## 2026-11-29 Unbound v3 基座切换 + Tinker post-train 通道 + 量化成本裁决
+
+### 量化成本裁决(用户提问:自行量化 vs 基于现有量化版微调)
+
+**结论:两者都不选——Unbound v3 的权重本身已是 nvfp4 原生格式,正确路线是直接打包。**
+用 HTTP range 请求读取 model-00001-of-00001.safetensors 头部验证:1244 tensors,
+dtype 分布 {F32:154, BF16:994, F8_E4M3:48, U8:48},expert 带 w13/w2 amax+outer_scale
+标记 —— 与原版 Inkling-2-Mini 完全同构。原因:nokeepai 的 merge_adapter.py 用
+qalora_group_size=16 + stochastic rounding 把 LoRA 直接合并进 nvfp4 量化域
+(merge 结果 byte-identical,卡片给出 sha256)。
+
+三条路线对比:
+- **自行量化 Unbound→SQ-10**(成本最高、质量最劣):需要先反量化 nvfp4→bf16,
+  再实现 Inkling 专属 s2/s3 expert encode + 校准集 GPTQ。且已有定论:SQ-10 的
+  expert 量化相对训练原生 nvfp4 是**纯质量损失**,体积几乎无收益(2.8MB vs 2.99MB/expert)。
+- **微调现有 SQ-10 量化版**(成本中等、天花板最低):QLoRA 式适配量化域,
+  起点质量已低于原生,且 SQ-10 的 s2/s3 codec 没有现成训练路径。
+- **直接打包 Unbound nvfp4 原生权重**(成本最低、质量最高):只需下载 + repack
+  (sq10-nvfp4 已证明 nvfp4 expert 与现有 sf4 kernel 字节兼容,零 kernel 工作)。
+  唯一新增的量化决策是 trunk attention:原版 BF16,SQ-10 惯例 q8(44dB)或 s6k(32dB)。
+  draft 对齐问题与路线无关——任何权重变化都会破坏现有 draft 接受率,draft 重训本就是排最后。
+
+### Tinker post-train 平台(2026-11-29 注册,key 已存 ~/.config/inkling-opt/env)
+
+- **关键发现:`thinkingmachines/Inkling-2-Mini:peft:65536:free` 训练/采样/prefill 全 $0.00**
+  (64K ctx;收费版 $0.75/M 训练 token)。26B 总参 / 5.4B 激活。
+- API 类型索引含 **DimuonOptimizerConfig/DimuonParams**(Muon 系优化器原生支持),
+  CopyWeights + ExternalWeightsUpload(可导出/导入权重)。
+- **能力边界:Tinker 是 LoRA 微调平台,只能改已有 linear 层**;ctrlgate/engram/dsa 等
+  结构适配(加新参数表面)仍需 Kaggle。Tinker 适合:行为适配(SFT/RL/DPO)、draft MTP 蒸馏。
+- 原生精度训练 → 与 nvfp4 原生 serving 方向一致,LoRA 导出后按 nokeepai 的
+  stochastic-rounding 法合并进量化域即可。
+- **阻塞(用户侧)**:org billing 状态被冻结,免费 SKU 也返回 402。
+  需在 https://tinker.thinkingmachines.ai/billing/balance 添加支付方式
+  (org: canhun2023@gmail.com)。key 本身验证有效(402 不是 401)。
+- SDK 已装(pytorch_venv): `import tinker`;base_url = tinker.thinkingmachines.dev/services/tinker-prod。
+  注意:M1 本机走代理时 python httpx 长连接可能挂起,REST 层 curl 正常。
+
+### Unbound v3 下载与打包(进行中)
+
+- 下载目录 ~/dageno-modelbench/hf-unbound/(mtp.safetensors 606MB 已完成,主权重 19.5GB 下载中)。
+- v3 = v2.1 合并 Prime-LoRA(stop-when-done RL:debug 100%、思考 token 中位数 344→184)。
+  基座切换后所有适配(loopgate/ctrlgate/engram/dsa)需在新基座上重训——云端在跑的
+  kernel 先作为方法验证完成,不重投之前不重排队。
+- 使用注意(官方推荐):temperature 0.6 而非 0(0 时 thinking 易循环),reasoning_effort 0.9,
+  thinking 上限 4096。
