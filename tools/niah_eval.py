@@ -88,7 +88,7 @@ def main():
         p.stdin.write('GENERATE n_%s 24 temperature=0 seed=1 %s\n' % (rid, ','.join(map(str, ids))))
         p.stdin.flush()
     while pend and len(act) < args.parallel:
-        j = pend.pop(0); submit(j); act.add(j[0])
+        j = pend.pop(0); submit(j); act.add('n_' + j[0])
     tstart = time.time()
     while done < len(cases) and time.time() - tstart < 7200:
         line = p.stdout.readline()
@@ -98,10 +98,9 @@ def main():
             outs.setdefault(parts[1], []).append(int(parts[2]))
         elif parts and parts[0] == 'DONE' and len(parts) > 1 and parts[1].startswith('n_'):
             done += 1
-            act.discard(parts[1][2:] if False else parts[1])
-            # rid in stream includes the n_ prefix consistently
+            act.discard(parts[1])
             while pend and len(act) < args.parallel:
-                j = pend.pop(0); submit(j); act.add(j[0])
+                j = pend.pop(0); submit(j); act.add('n_' + j[0])
     try:
         p.stdin.write('QUIT\n'); p.stdin.flush(); p.wait(timeout=20)
     except Exception:
