@@ -3527,3 +3527,12 @@ failed"; when a redo is launched, the previous invalid must be archived in the s
   native-NVFP4 + adapter-serving, exactly our architecture. Track for LoRA×NVFP4 dequant semantics.
 - FlyingStart/Anderson REJECT-DEFER (premise requires convergent dynamics Inkling doesn't have);
   MoR/AdaPonder/STARS REJECT (pretraining-scale budget).
+
+### dspark distill forensics (wave 13i addendum)
+- Training curve (150 logged points): mean loss 4.98 → 3.90 over 3000 steps, mean train-window
+  acc 0.256 → 0.32 — real descent, late plateau. Offline eval still improved (0.42 → 0.498 acc1):
+  the noise is window-to-window variance, not divergence.
+- Tensor delta anatomy: movement concentrates exactly where a context-dependent drafter should
+  move — ctx attention projections (k_proj_ctx/v_proj_ctx rel-Frobenius 0.25–0.30), markov
+  rnn_proj 0.25, fuse_weight 0.24; norms barely move (0.004), hidden_out exactly 0 (untouched).
+  The distill targeted the right degrees of freedom; nothing structural drifted.
