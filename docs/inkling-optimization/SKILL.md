@@ -4105,3 +4105,13 @@ hf-bf16 1116 tensors 键名/形状审计（纯 header 读取，不加载权重�
 6. GLM-5.4 writeback-gate + 索引复用工业先例把 ctrlgate 风险评级下调:它是「有先例的适配」而非纯发明。
 
 **可直接做成 skill 的候选**(实施步骤明确):shallow-logits 草稿质量探针、on-policy tap 采集协议、serving exactness 分级测量协议(2609.34780)、length-penalty reward 配方。优先级按上表,等 GPU 队列空窗插入 shallow-logits 探针。
+
+## Wave 27b — dspark live 反转 RCA 定案:不转正,重训管线改 on-policy(2026-11-30 04:20)
+
+Poincare 取证结论(research/dspark-live-reversal-rca.md):
+1. **数字可信**:queue11 shell 尾部确被原地编辑损坏(02:26 编辑 vs 03:01 速度 A/B),但 `/tmp/distill_speedab.json` 在错位前完整写完——反转不是坏数据假象。精确值:base conditional acceptance 56.34% @ 25.97 tok/s;distill 40.49% @ 23.74 tok/s(speed ratio 0.914)。
+2. **更致命的口径修正——coverage**:accepted/generated 才是真实覆盖率:base 50.7% vs **distill 20.5%**。distill 不只命中率低,offer rate 也只有 50.5%(base 90.1%):更少出手、更短链、更多失败链。
+3. **根因**:训练/推理状态分布 mismatch——离线 gold-window teacher forcing vs live student 自链预测 + verify-repair/rollback 污染修复状态(Draft-OPD 文献框架完全吻合)。distill draft 本身也欠训练:offline greedy argmax-match 只有 0.362,+41% 是弱基线上的相对提升。
+4. **决策(已定)**:**dspark-distill v1 不转正。offline prefix_run 永不再当转正 gate**——只做训练 sanity check。转正必须看 live clean A/B 的 tok/s / coverage / conditional acceptance / 重复率 / per-position acceptance。
+5. **修复路线**(并入训练程序):DFlash 重训的数据生成改为 draft self-rollout 参与上下文构造(on-policy distillation,Draft-OPD 报告 AL +25%);spec-length 截断超参(cumprob/D-cut)按 live window 重校(零成本)。
+6. queue25(Poincare 版 dspark_live_rerun.py)已在链尾,复刻 queue11 流量 + coverage/offer_rate/重复率/verrow4 并发 merged-verify 取证——它的作用是确认反转可复现并量化 per-position 曲线,不再决定方向,只校准重训目标。
