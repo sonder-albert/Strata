@@ -2627,3 +2627,13 @@ Fetched origin/main (c23477403), applied the diff in a scratch worktree:
   anchor — compiles clean (all deps kE2M1/e4m3_to_f32/simd_sum exist upstream).
 Patch + body in docs/inkling-optimization/patches/ is PR-ready; only the GPU
 A/B (bit-exact + tok/s) remains before opening.
+
+## megakernel_ab.sh copy-prop leg fixed (2026-11-29): was vacuous
+
+The leg ran strata-inkling-metal (bench CLI) with --draft dspark — but
+copy_spec_step_greedy only exists in the serve backend (ink_metal_backend.mm,
+via ink_serve.h's host matcher). Both legs ran plain dspark: identical output
+by construction, proving nothing. Replaced with tools/cp_ab_driver.py which
+drives `strata-inkling --serve` over the stdin GEN protocol: repeat-suffix
+prompt, tokens diff + drafts counters from DONE. Learned lesson: an A/B that
+can't fail isn't a gate — check the env var actually reaches a code path.

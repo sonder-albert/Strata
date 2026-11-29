@@ -30,24 +30,10 @@ diff $OUT/h0.txt $OUT/h1.txt && echo "LOGITS BIT-EXACT"
 echo "=== fuse debug (last lines) ==="
 grep FUSEDBG $OUT/log_fused.txt | tail -3
 
-# copy-prop A/B (feature landed 2026-11-29, gated on this A/B passing bitwise)
-# only meaningful on a prompt with a repeated >=5-token suffix; use the same
-# prompt for both legs (the matcher fires on rq.gen_ids).
-echo "=== copy-prop A/B (INK_COPY_PROP) ==="
-EXE2=/Users/sonder/dageno-modelbench/strata-ink67-fp8/strata-inkling-metal
-CP_PROMPT="1,2,3,4,5, 10,11,12,13,14, 1,2,3,4,5"   # trailing 5-token repeat
-run2() { # $1=copy 0|1  $2=tag
-  local t0=$(python3 -c 'import time;print(time.time())')
-  INK_COPY_PROP=$1 INK_LOGITS_HASH=1 \
-    $EXE2 --native $MODEL --prompt-ids "$CP_PROMPT" --gen 32 --draft dspark \
-    > $OUT/cp_tokens_$2.txt 2> $OUT/cp_log_$2.txt
-  local t1=$(python3 -c 'import time;print(time.time())')
-  echo "$2 wall=$(python3 -c "print(f'{$t1-$t0:.2f}s')")"
-}
-run2 0 cp_off
-run2 1 cp_on
-diff $OUT/cp_tokens_cp_off.txt $OUT/cp_tokens_cp_on.txt && echo "COPY TOKENS IDENTICAL"
-grep logits-hash $OUT/cp_log_cp_off.txt > $OUT/cp_h0.txt
-grep logits-hash $OUT/cp_log_cp_on.txt > $OUT/cp_h1.txt
-diff $OUT/cp_h0.txt $OUT/cp_h1.txt && echo "COPY LOGITS BIT-EXACT"
-grep -i 'copy\|drafts' $OUT/cp_log_cp_on.txt | tail -5
+# copy-prop A/B (feature landed 2026-11-29, gated on this A/B passing bitwise).
+# copy_spec_step_greedy only exists in the SERVE backend (ink_metal_backend.mm);
+# the bench CLI (strata-inkling-metal) never calls it, so the old EXE2 leg was
+# vacuous. This drives --serve via stdin protocol.
+echo "=== copy-prop A/B (INK_COPY_PROP, serve protocol) ==="
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+/opt/anaconda3/envs/pytorch_venv/bin/python "$SCRIPT_DIR/cp_ab_driver.py" copy_ab
