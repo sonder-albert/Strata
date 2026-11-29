@@ -2401,6 +2401,28 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         int num_passes_eff = (passes_override >= 1 && passes_override <= c.alloc_passes)
                              ? passes_override : c.num_passes;
 
+        // INK_PREFILL_PASSES: run fewer loop passes on pure-prefill steps (every active
+        // slot contributes >1 tokens). Prefill cost in the loop core is ~num_passes x the
+        // single-pass cost, so 3->1 is nearly a 3x prompt-processing speedup. Quality
+        // caveats: (1) prompt-position keys/values at the skipped pass-2/3 visits are left
+        // as zeros/garbage, so decode-time pass-2/3 attention reads incorrect history over
+        // the prompt range — exactly the defect FP-Solve-style edited KV is meant to repair;
+        // (2) ShortConv 3-lag history at skipped visits is likewise stale. This is an
+        // EXPERIMENTAL measurement channel: use it to quantify the speedup/degradation
+        // tradeoff before deciding whether the repair stage is worth it. Steps that mix
+        // decode tokens with prefill chunks keep the full pass count (correctness first).
+        static const int prefill_passes_cfg = [] {
+            const char* e = std::getenv("INK_PREFILL_PASSES");
+            return e ? std::atoi(e) : 0;
+        }();
+        if (prefill_passes_cfg >= 1 && prefill_passes_cfg < num_passes_eff && n_active_slots > 0) {
+            bool pure_prefill = true;
+            for (int si = 0; si < n_active_slots; ++si) {
+                if (cnt_p[si] <= 1) { pure_prefill = false; break; }
+            }
+            if (pure_prefill) num_passes_eff = prefill_passes_cfg;
+        }
+
         static const float lcd_w_cfg = [] {
             const char* e = std::getenv("INK_LCD_W");
             return e ? std::atof(e) : 0.0f;
