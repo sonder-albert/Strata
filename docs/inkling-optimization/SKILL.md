@@ -2761,3 +2761,13 @@ Measured on sq10.strata, M1 Max, serve protocol, draft off:
 - NOT combinable with 2-pass loop-count reduction on Inkling per nanoattention
   measurements (syntax glitches + needle failures at 2p even with loopcd) —
   3-pass stays the floor, so LoopCD here is a QUALITY lever, not a speed one.
+
+## DSpark re-distill after-eval (2026-11-29, Kaggle mtp_ft, n=600 anchors)
+
+Before-repair baseline: acc/pos [0.42,0.33,0.24...], greedy prefix run 0.77/7.
+After kaggle dspark-distill (3000 windows x 77 taps):
+FINAL acc_per_pos=[0.498, 0.362, 0.313, 0.303, 0.290, 0.265, 0.255], prefix_run=1.088/7.
+=> pos-1 acceptance +18%, prefix run +41%. Distill recipe (DFlash position-decay
+weighting + student-in-the-loop exposure) works. Integration of mtp_ft.safetensors
+into the serve path + acceptance-under-traffic measurement is draft-alignment work,
+queued LAST per user priority (arch adapt -> infra -> draft).
