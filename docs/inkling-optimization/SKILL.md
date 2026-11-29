@@ -3622,3 +3622,47 @@ Beauvoir 调研报告 `research/survey-wave11.md`(arXiv 编号经官方 API 逐�
 
 ### 推论:评测口径修复优先级
 gen768(或 1536)+ 机制指标先行成为新纪律;GRPO reward 设计前必须先解决符号答案判定;trajectory 采集需要 logprobs 与 finish reason 字段(collect_trajectories.py 待改)。
+
+## Wave 13m — fp16 regression ROOT-CAUSED and fixed: fp8 commit broke fp16 cache reads (2026-11-29 20:00)
+
+**Root cause (commit pending in this push):** the fp8 KV commit (f2805f7b6) changed cache
+pointers `half*` → `uchar*` but the fp16 branches of every attention kernel kept adding
+**element offsets** to the now byte-typed pointer: `((half4*)(k_cache + kv_off))[lane]`
+reads at byte address `base + kv_off` instead of `base + 2·kv_off`. Every fp16 cache read
+landed at half the intended byte address — attention read interleaved garbage.
+**fp8 mode was unaffected** (its offsets are genuinely byte-scaled), store kernels were
+already correct (cast-then-index), tree scratch (separate fp16 buffers) unaffected,
+host memcpy paths unaffected (explicit byte arithmetic + dtype tags).
+
+**Evidence chain:** lcd0 64.7% at 12:59 (pre-fp8 binary) → all post-17:00 evals catastrophic
+→ EE=0 (semantic no-op) scoring 0/80 → raw-repro on broken binary: **sq10 itself produced
+garbage** (`':\n\). | / Prot...'`) — at that point H1 was near-certain and code inspection
+found the exact lines. Sites fixed: ink_relpos_sink_gqa, ink_relpos_gqa_splitk,
+ink_relpos_tree_gqa_splitk, ink_attn_tap_ref, ink_mpp prefill kernel.
+
+**Invalidate-and-redo bookkeeping:**
+- INVALID: passes2/passes1/EE×3 redo legs, the raw-repro leg that just ran (nvfp4 garbage
+  may be the loader bug OR this regression — unknown), the fp16 control leg of any fp8 A/B
+  started before the fix. The passes-table direction (collapse is real) still stands per
+  Pascal's forensics (EOS-loss + numeric repetition are behavioral, and the same collapse
+  was observed pre-fp8 in earlier probes) — but every NUMBER must be re-measured.
+- VALID: the fp8 leg currently running in redo leg4 — its byte-offset path never touched
+  the bug. The fp16 control leg will exec the FIXED binary (subprocess re-execs per leg).
+- queue8 gained: raw-repro rerun leg (post-fix, sq10+nvfp4) before prefill-speed.
+
+**Verification gap that allowed this:** mock backend + codec unit tests + MSL compile probes
+all passed — none exercise the real fp16 attention read path end-to-end. New iron rule:
+**any commit touching shared kernel buffer types requires one real-GPU greedy smoke of the
+UNCHANGED default configuration before landing, not just the new feature path.** Hegel's
+implementation was otherwise careful (dtype tags, tree requant, checkpoint fixes) — the bug
+is precisely in the one dimension nobody tested: the default path staying identical.
+
+### Colab T4 lane DELIVERED (Ramanujan, wave 13m addendum)
+- Full pipeline green on free Colab T4: build (with upstream build_cuda.sh fixes — now also
+  committed as a70fdc42b), ink_kernel_test ALL PASSED, coherent smoke generation
+  ("The Eiffel Tower is a famous landmark in Paris"), **41.9-42.5 tps plain decode, 47.5 tps
+  with DSpark adaptive** — comparable to M1 Max because all 3072 experts fit in 14.6GB VRAM
+  (zero host streaming). Free-tier quota exhausted ~12:00 UTC; one-command rebuild:
+  `python3 ~/dageno-modelbench/colab/rebuild_all.py --smoke` (weights re-download ~4min).
+- Upstream PR candidate #3 ready: `patches/cuda-build-hostobjs.diff` (build_cuda.sh missing
+  host AVX TUs + strata_quant layer + cublas link + -mavx2 baseline violation).
