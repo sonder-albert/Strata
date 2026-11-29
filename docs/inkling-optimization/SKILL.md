@@ -2435,3 +2435,15 @@ snapshot. Directly relevant to our spec_multi slot rollback and shared_prefix pa
   actual target or use a done-marker file, never a byte count.
 - mkengine_bench (megakernel-zoo ref engine) staged behind mk_run.sh: runs
   after strata A/B once GPU recovers, on hf-orig (native format).
+
+## LatentMoE weight-spectrum sweep COMPLETE (full ckpt, 2026-11-29)
+
+Ran `tools/latentmoe_svd.py` on the complete hf-orig (6 experts x 256 rows each):
+- layer 6  (nvfp4): w13 r90=204, w2 r90=196
+- layer 12 (nvfp4): w13 r90=205, w2 r90=195
+- layer 22 (mxfp8): w13 r90=209, w2 r90=197
+Spectra flat in every layer, BOTH storage formats (nvfp4 early layers and mxfp8
+late layers — rules out a quantization artifact explanation). Expert weight-side
+SVD is uniformly dead; combined with the activation-spectrum result
+(r90/2304 ~= 0.36-0.45) the latentmoe-as-conversion verdict is FINAL: training
+latent experts is the only path, queued behind engram/loopgate.
