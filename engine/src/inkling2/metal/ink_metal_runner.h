@@ -2559,6 +2559,12 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         // h_1 is pure pass-0 output preserved in b_bank_out (bank_n == 0 during last pass when num_passes == 3
         // because no further pass copies into it; we additionally snapshot h1 into b_lcd_h1 right after pass 0 ends).
         if (lcd_w_active) {
+            // One-shot activation witness: a vacuous env-gated feature is a non-gate.
+            static bool lcd_witness = [] {
+                std::fprintf(stderr, "[ink LCD] LoopCD-Hidden active w=%.3f (h'=h_R+w*(h_R-h_1) pre-coda)\n", lcd_w_cfg);
+                return true;
+            }();
+            (void)lcd_witness;
             mtl::Dispatch d;
             d.p = &p_axpby_lcd; d.grid[0] = (uint32_t)((M_stride + 255) / 256); d.tg[0] = 256;
             d.args = {mtl::Arg::B(b_cur), mtl::Arg::B(b_cur), mtl::Arg::B(b_lcd_h1),
