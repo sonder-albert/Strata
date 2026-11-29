@@ -187,6 +187,10 @@ def main():
     ap.add_argument('--lr', type=float, default=3e-3)
     ap.add_argument('--latent-dim', type=int, default=LATENT_DIM)
     ap.add_argument('--eval-every', type=int, default=50)
+    ap.add_argument('--ce-weight', type=float, default=1.0,
+                    help='next-token CE weight (canonical LatentMoE objective)')
+    ap.add_argument('--mse-weight', type=float, default=0.1,
+                    help='per-layer MoE-output MSE auxiliary weight')
     ap.add_argument('--out', default='/kaggle/working/latentmoe_graft.pt')
     ap.add_argument('--dry-run', action='store_true',
                     help='init + report reconstruction error, no training')
@@ -286,18 +290,24 @@ def main():
                 return h
             hs.append(layer.mlp.register_forward_hook(mk()))
         with torch.enable_grad():
-            model(input_ids=enc.input_ids, attention_mask=enc.attention_mask,
-                  use_cache=False)
+            out = model(input_ids=enc.input_ids, attention_mask=enc.attention_mask,
+                        use_cache=False)
         for h in hs:
             h.remove()
-        if not losses:
-            log('no moe losses captured'); break
-        loss = torch.stack(losses).mean()
+        # primary: next-token CE through the grafted model (canonical objective)
+        lg = out.logits.float()
+        V = lg.size(-1)
+        labels = enc.input_ids[:, 1:].clone()
+        labels[enc.attention_mask[:, 1:] == 0] = -100
+        ce = F.cross_entropy(lg[:, :-1].reshape(-1, V), labels.reshape(-1),
+                             ignore_index=-100)
+        mse = torch.stack(losses).mean() if losses else torch.zeros((), device=lg.device)
+        loss = args.ce_weight * ce + args.mse_weight * mse
         opt.zero_grad(set_to_none=True)
         loss.backward()
         opt.step()
         if step % args.eval_every == 0 or step == args.steps - 1:
-            log(f'step {step} moe_mse {loss.item():.5f}')
+            log(f'step {step} ce {ce.item():.4f} moe_mse {mse.item():.5f}')
 
     torch.save({'W_dn': W_dn, 'W_up': W_up,
                 'layers': {li: g.state_dict() for li, g in grafts.items()}}, args.out)
