@@ -883,8 +883,8 @@ kernel void ink_relpos_sink_gqa(
             kv = ops_fp8x4_to_f32(((device const uchar4*)(k_cache + kv_off))[lane]);
             vv = ops_fp8x4_to_f32(((device const uchar4*)(v_cache + kv_off))[lane]) * v_sc;
         } else {
-            kv = float4(((device const half4*)(k_cache + kv_off))[lane]);
-            vv = float4(((device const half4*)(v_cache + kv_off))[lane]);
+            kv = float4(((device const half4*)((device const half*)k_cache + kv_off))[lane]);
+            vv = float4(((device const half4*)((device const half*)v_cache + kv_off))[lane]);
         }
         float sc = simd_sum(dot(qv, kv));
 
@@ -989,8 +989,8 @@ kernel void ink_relpos_gqa_splitk(
             kv = ops_fp8x4_to_f32(((device const uchar4*)(k_cache + kv_off))[lane]);
             vv = ops_fp8x4_to_f32(((device const uchar4*)(v_cache + kv_off))[lane]) * v_sc;
         } else {
-            kv = float4(((device const half4*)(k_cache + kv_off))[lane]);
-            vv = float4(((device const half4*)(v_cache + kv_off))[lane]);
+            kv = float4(((device const half4*)((device const half*)k_cache + kv_off))[lane]);
+            vv = float4(((device const half4*)((device const half*)v_cache + kv_off))[lane]);
         }
         const int dist = min(qpos - k, A.rel_extent);
         const float rp = (lane < 16) ? float(rel_proj_t[(size_t)dist * 16 + lane]) : 0.0f;
@@ -1137,7 +1137,7 @@ kernel void ink_attn_tap_ref(
         const int kidx = A.is_swa ? (k % A.kv_stride) : k;
         const size_t kv_off = ((slot_kv_base + kidx) * INK_NKV + kh) * INK_HD;
         const float4 kv = A.kv_fp8 ? ops_fp8x4_to_f32(((device const uchar4*)(k_cache + kv_off))[lane])
-                                   : float4(((device const half4*)(k_cache + kv_off))[lane]);
+                                   : float4(((device const half4*)((device const half*)k_cache + kv_off))[lane]);
         float sc = simd_sum(dot(qv, kv));
         const int dist = min(qpos - k, A.rel_extent);
         float rb = (lane < 16) ? (sh_r[lane] * float(rel_proj_t[(size_t)dist * 16 + lane])) : 0.0f;
@@ -1745,8 +1745,8 @@ kernel void ink_relpos_tree_gqa_splitk(
             kv = ops_fp8x4_to_f32(((device const uchar4*)(k_cache + kv_off))[lane]) * INK_KV_FP8_KSCALE;
             vv = ops_fp8x4_to_f32(((device const uchar4*)(v_cache + kv_off))[lane]) * INK_KV_FP8_VSCALE;
         } else {
-            kv = float4(((device const half4*)(k_cache + kv_off))[lane]);
-            vv = float4(((device const half4*)(v_cache + kv_off))[lane]);
+            kv = float4(((device const half4*)((device const half*)k_cache + kv_off))[lane]);
+            vv = float4(((device const half4*)((device const half*)v_cache + kv_off))[lane]);
         }
         const int dist = min(qpos - k, A.rel_extent);
         const float rp = (lane < 16) ? float(rel_proj_t[(size_t)dist * 16 + lane]) : 0.0f;

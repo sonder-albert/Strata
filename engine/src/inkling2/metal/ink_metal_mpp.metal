@@ -986,7 +986,7 @@ kernel void ink_mpp_relpos_gqa_pf(
                     kv.x = as_type<uint>(hqa.xy); kv.y = as_type<uint>(hqa.zw);
                     kv.z = as_type<uint>(hqb.xy); kv.w = as_type<uint>(hqb.zw);
                 } else {
-                    kv = *((device const uint4*)(k_cache + off));
+                    kv = *((device const uint4*)((device const half*)k_cache + off));
                 }
             }
             *((threadgroup uint4*)(sKV + kr * 128u + kc)) = kv;
@@ -1081,7 +1081,7 @@ kernel void ink_mpp_relpos_gqa_pf(
                     vv.x = as_type<uint>(hqa.xy); vv.y = as_type<uint>(hqa.zw);
                     vv.z = as_type<uint>(hqb.xy); vv.w = as_type<uint>(hqb.zw);
                 } else {
-                    vv = *((device const uint4*)(v_cache + off));
+                    vv = *((device const uint4*)((device const half*)v_cache + off));
                 }
             }
             *((threadgroup uint4*)(sKV + vr * 128u + vc)) = vv;
