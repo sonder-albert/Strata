@@ -4125,3 +4125,13 @@ Poincare 取证结论(research/dspark-live-reversal-rca.md):
 - essay(256 tok):pos 33 首次发散,prefix frac 0.13
 - code(256 tok):pos 131 首次发散,prefix frac 0.51
 fp8 KV 不是 bit-exact(预期内)——转正判据是质量中立而非逐字节。发散位置题材相关(数学 token 分布尖锐、散文平)。canonical 协议下 gsm8k fp8-vs-fp16 分差是终审数据(排队中)。
+
+## Wave 27d — INK_HTAP 落地 + LoopSkim 测量语义修正 + serving exactness 纪律(2026-11-30 05:20)
+
+**引擎新能力(已提交)**:INK_HTAP=<file>[,visits=a,b,c] — 可配置 visit 的 hidden-state tap(b_cur at visit start,fp32 原样不落 norm)。默认 {6,18,30,42} = 浅层对照/pass0末/pass1末/pass2末。这就是 LoopSkim 准入测量缺的那块基建;mock 44/44 回归无损。分析器 tools/shallow_logits_probe.py 已重写(agree@final/hit-actual-next/width-2 链/熵,判决阈值预注册:pass1末 agree <10% 或 width2 <3% = LoopSkim 死刑;>30% 且 width2 >15% = 立项)。queue27 已入链。
+
+**测量语义修正(重要,防误读)**:wave22 的 loopspec-offline-probe 判死的是「85% 深度早退投机」,**不是** pass-boundary shallow drafting——现有固定 tap{5,23,41}没有一个落在 pass1 末尾(48 visit 的 pass 边界是 17/29/41,b_cur at visit START 意味着 pass-p 末尾输出 = visit 18/30/42 开头的快照)。LoopSkim 死刑目前仍是 Open问题,queue27 出数后终审。
+
+**serving exactness 分级纪律(写入铁律层,源自 serving-exactness-measurement.md skill)**:所有速度/质量报告必须带 ① 二进制 hash ② concurrency 列 ③ 机制指标(coverage/acceptance)先于 acc。证据分级 E0(作者声称)/E1(单测)/E2(受控 A/B)/E3(canonical 协议);时间测量分级 T0(tok/s 噪音)/T1(墙钟)/T2(TPROF pass-time)。**offline prefix_run 不得作为转正 gate**——RCA 已证其度量的是错误的状态分布。
+
+**Avicenna skill 模块已就位**(~/.codex/skills/loop-model-inference-optimization/):shallow-logits-probe / on-policy-tap-collection / serving-exactness-measurement / length-penalty-reward-recipes。on-policy 采集的首要 gate:必须先验证离线重放与 live decode 的数值一致性(实测整段 prefill 与逐 token decode 在 28/28 位置有数值差异——OPD 管线建在沙上的风险)。
