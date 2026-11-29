@@ -1,6 +1,6 @@
 # Inkling-2-Mini adaptation pipeline — state + ops runbook
 
-Updated 2026-11-30 06:30. Standing order: arch mods+adaptation → prompt/trajectory
+Updated 2026-11-30 06:50. Standing order: arch mods+adaptation → prompt/trajectory
 capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 >20GB train → cloud (Kaggle now, rented platform pending); Muon everywhere.
 
@@ -25,20 +25,25 @@ capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 q19 prefill1-NIAH -> q20 wire-probe -> q21 MATH-500 canonical -> q22 LoopCD omega ->
 q23/q24 gsm8k canonical -> q25 dspark live rerun -> q27 shallow-logits (terminal confirm) ->
 q28 EE verdict -> q29 OPD-A smoke (draft-induced context collapse, pre-registered >30% gate)
--> q30 INK_MOE_FUSE A/B. NOTE: niah harness slot-key deadlock fixed (wave28b) — silence
+-> q30 INK_MOE_FUSE A/B -> q31 canonical MC -> q32 trajectory collection (sharegpt/wildchat,
+traj_collect.py in tree) -> q33 expert-traffic correlation measurement (XShare precondition).
+Anti-vacuity: INK_LCD_W and INK_MOE_FUSE now emit one-shot witness lines; q22/q30 scripts
+invalidate the leg if the witness is missing. NOTE: niah harness slot-key deadlock fixed (wave28b) — silence
 without errors is a failure mode; long evals need progress heartbeats.
 
-**Tinker Prime GRPO 30/30 DONE** (Averroes): batch_acc peaked 0.64, think tokens compressed
-~1900 -> ~1200-1500 median, cap-hit 0.44 -> ~0.15-0.38 oscillating. Canonical comparison +
-merge pending. prime-state-step30 checkpoint saved.
+**Tinker Prime GRPO 30/30 DONE**; canonical compare DONE (deadlock fixed — nested semaphore
+in rollout_one, 30 problems x 24 permits). Verdict data: gsm8k think 341→249 median (-27%),
+strict 66.7→63.3%, number 96.7→96.7%; openr1 acc 70→60%, cap-hit 43→47% (worse). vs unbound
+Prime reference (318→174, cap-hit 49.5→5.7%) step30 is far from production — Averroes owns
+the continue-training verdict. prime-state-step30 checkpoint saved.
 
-**Sub agents active**: Confucius (A800 line), Mencius (modelscope FP-Solve — bus repo channel
-working end-to-end, BLOCKED on manual terminal paste of PASTE-THIS.txt into the DSW instance
-JupyterLab; chrome extension bridge timed out when automation attempted). Closed: Poincare/
-Pauli/Carver/Wegener/Dewey (deliverables in research/, all integrated into SKILL.md).
+**Sub agents active (06:50)**: Confucius (A800 DFlash2 accept-len retest prep),
+Averroes (Prime canonical verdict — compare data IN HAND: gsm8k think median 341→249,
+strict 66.7→63.3%, openr1 acc 70→60% — leaning continue-training), Mencius (modelscope
+FP-Solve, CLI token channel now working — user provided access token ms-f02…, paste-manual
+superseded), Locke/Lagrange completed (nanoattention code review + wave29 survey, integrated).
 
-**Manual user action pending**: paste ~/dageno-modelbench/fpsolve/modelscope-run/PASTE-THIS.txt
-into the modelscope DSW instance terminal (JupyterLab tab open in Chrome) to bootstrap FP-Solve.
+**Manual user action pending**: NONE (modelscope paste superseded by CLI token channel).
 
 **PR state**: nvfp4 PR #7458 all checks SUCCESS, awaiting maintainer. PR #7492 cuda open.
 
