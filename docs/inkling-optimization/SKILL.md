@@ -3725,3 +3725,17 @@ suitable for GRPO (previous run1 unusable: 32% repetition loops, no finish reaso
 4. **优化器定案：loopgate/ctrlgate（dense 小矩阵）用标准 Muon；LoRA-GRPO 阶段用 PoLoRA (2607.17620, 1.2-1.7x step 效率)。** Sparrow 无公开后续。
 
 **警示：本波发现至少 6 个流传的 arXiv 编号张冠李戴**（如 "GAAC 2611.32594" 实为超图 Ramsey 论文）——survey-wave12.md 末尾有完整勘误表，引用旧编号的笔记必须重指。memory-augmented loop 方向 H2 2026 文献停滞，engram 工程计划不变。
+
+## Wave 15 — Prime 复刻平台迁移 + GRPO logprobs 落地 + bench harness（2026-11-29 深夜）
+
+**用户决策：放弃 Tinker，改开其他算力平台。** Tinker spike 已终止。平台迁移计划在 `research/prime-replication-platform-plan.md`：配方核心（奖励设计/LoRA 配置/anchor/数据/合并）平台无关已固化；路线 A = NeMo RL 官方 loop 适配 + LoRA r32（单 A100 $150-400/3-6 天，spike 验证 LoRA×looped-MoE 组合）；路线 B = transformers 手写 GRPO（备胎）；DPO 备胎用 run1+run2 同题 pair 24h 出方向。用户开通平台后 24h 内可 spike。
+
+**GRPO logprobs 已落地并推送**（f7cee8d22）：GEN 协议 `logprobs=1` → T 行第四字段，采样分布口径（temp 缩放+截断+penalty 后），零额外扫描，与 draft 互斥降级。mock 44/44。collector 获得 `--logprobs`——**run3 采集将产出直接 GRPO 可用的轨迹资产**（token_ids+logprobs 等长+采样参数）。run2 是当前最后一批无 logprobs 数据。
+
+**OpenAI 兼容 shim 已交付**（tools/openai_adapter.py，mock 端到端验证）：GEN 协议 → /v1/completions + /v1/chat/completions，lm-eval-harness 等主流 bench 工具的接入路径打通。bench 覆盖计划在 docs/inkling-optimization/bench-coverage-plan.md：Tier1（PR 前置）= HumanEval ✅ + GSM8K ✅ + MATH-500（queue9）+ NIAH 长上下文（待排，fp8 KV 尤其需要）。
+
+**repetition 修复调研（Franklin，research/repetition-fix-survey.md）**：unbound shipped 配方的反直觉关键设计——**显式 loop 惩罚是关闭的**，GRPO 组内对比天然惩罚死循环；推理时惩罚对 reasoning 模型基本净负面（LZ penalty 是 greedy 下唯一无损例外，可做部署兜底 TEST）；loop 成因的系统证据（2512.12895）=学习误差+时间相关归纳偏置，解释 30 步即够。run2 病灶复测：cap 66%、严重 8-gram 复读 46%。
+
+**reward_judge 实战检验**：run2 已有数据 correct 18/judgeable 18——自然结束的 rollout 质量很高，问题集中在 cap/loop；DPO pair 普查：同题 chosen+rejected 4 组，rejected-only 98 题。
+
+**queue14 已武装**：safety 基线（变 pass 部署前置）+ fp8 greedy byte-divergence probe（fp8 最后 caveat）+ EE 修复后重测。
