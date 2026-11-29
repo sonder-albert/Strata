@@ -3403,3 +3403,39 @@ checkpoint (nvfp4 noise shared), not from independent bf16 masters. If true:
   (attention/controllers/loop semantics), since experts decode correctly and share noise;
 - x-unbT-baseE scoring HIGH would confirm; x-baseT-unbE scoring HIGH would refute and
   re-open the expert-content theory. The bisect remains the right experiment either way.
+
+## Wave 13f — pack-mx8 repair + Tinker/Prime replication feasibility + Colab lane verdict (2026-11-29 eve)
+
+### pack_unbound_strata requant-mx8: root-caused and fixed (commit 79d5e9360)
+The requant-mx8 pack crashed at line 361 (`TypeError: 'NoneType' object is not subscriptable`)
+because the nvfp4 outer scales (amax/denominator) were only loaded in the verbatim-copy branch —
+but requant needs them to DEQUANTIZE before MX8 re-encoding. Also vectorized
+`nvfp4_dequant_rows` (per-row Python loop projected ~3.5h for the full sweep; vectorized version
+verified **bitwise-identical** to the reference on randomized inputs). The pack launcher's
+done-marker was also vacuous (written regardless of exit code — same class of bug as the
+copy-prop A/B leg); launcher now writes `.invalid` on failure and quarantines corrupt output.
+Lesson reinforced: **a completion marker that can't fail isn't a gate**.
+
+### Tinker Prime-LoRA replication: feasible, cheap, but NOT the current bottleneck (Harvey report)
+Harvey's full analysis in `~/dageno-modelbench/research/tinker-inkling-feasibility.md`:
+- Tinker natively hosts `thinkingmachines/Inkling-2-Mini` with a **free LoRA tier** (requires positive prepaid balance);
+- nokeep's Prime adapter was literally trained on Tinker: r=32 attention+experts LoRA,
+  30 steps × 16 prompts × 8 rollouts, importance-sampling loss, rule-based rewards — full code public;
+- replication cost **$0–10 free-tier** / ~$35–50 paid; alternatives (NeMo full-param on 8×GB200,
+  Kaggle/Colab/local training) are all strictly worse or impossible;
+- the load-bearing merge detail: **stochastic rounding** — nearest rounding erases ~99.8% of the
+  expert delta on the NVFP4 grid, silently producing an attention-only adapter.
+Decision: no replication needed NOW — the Prime adapter is public (Apache-2.0), merged Prime GGUF
+is verified sha256-clean and queued for our GPU eval (`run-one.sh prime`). Custom reward shaping
+(e.g. FP-Solve-aware conciseness, or passes-2 repair rewards) is the only reason to train our own;
+revisit after the passes/bisect verdicts land, since reward design should target whatever failure
+mode survives. Blocker noted: free tier needs positive prepaid balance (user has no US card — TBD).
+
+### Colab T4 lane: scout report delivered but truncated (build/smoke section never filled)
+Herschel established: T4 (sm_75) IS a supported CUDA target (CI builds 13.0+75-real); the direct
+build script misses three host objects + `-lcublas` (an upstream bug worth a patch PR); the hybrid
+memory model means VRAM is not a hard constraint — PCIe streaming caps speed at ~3-5 tok/s, so the
+lane is for **correctness parity and parallel eval slots, not throughput**. VM stability is the real
+cost driver (VM died mid-build once; tunnel endpoint migrated once). Verdict: worth finishing as a
+low-priority parity lane ONLY because the M1 Max GPU queue is the project's critical resource —
+but all work must be checkpointable off-box. Dequeue until queue8/9/10 verdicts land.
