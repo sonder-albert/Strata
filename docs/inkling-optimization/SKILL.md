@@ -3027,3 +3027,36 @@ From research/engram-training-data.md (primary sources: arXiv 2605.20948, 2601.0
   Unbound "stop thinking" artifact = Prime LoRA r16 (attention o_proj L4-23), RL via proprietary
   Tinker; its repo has NO LICENSE file (Apache-2.0 covers weights only). Its self-distillation
   anchor trick is worth borrowing for our own behavior tuning.
+
+## Wave 10d (2026-11-29 evening): measurements landed before dinner checkpoint
+
+### Cross-pass attention index reuse — measured, direction clear (research/crosspass-attn-measure.md)
+- **Global layers YES**: L11 pass1 attention mass 0.761 on pass0's top-64 positions (pass2-on-pass1
+  0.786); recency-corrected excess +0.52/+0.57. At K=128 mass reaches 0.89-0.91. GLM-5.4-style
+  index reuse has direct empirical support on global layers.
+- **SWA layers partial, different mechanism**: L6 p1-on-p0top64=0.671 but recency baseline alone is
+  0.62 → position-specific excess only +0.05/+0.12. SWA layers share "everyone looks at recent
+  tokens", not precise positions. Engineering shape: window ∪ top-K union, not pure reuse.
+- Verdict: worth a small adaptation experiment (global-layer reuse first); do NOT copy GLM pure
+  reuse verbatim. Implementation: debug-only ink_attn_tap_ref kernel (production fused flash never
+  materializes weights), zero production-path change, probs+sink normalized exactly 1.000000.
+
+### KV compression verdicts (measured this session)
+- **LoomKV dead on FP16 KV**: real KV dump entropy analysis → high-byte entropy ~7.5/8 bits,
+  top-7 coverage only 29%, estimated ratio 1.04× (worse than raw). FP16's narrow 5-bit exponent
+  spreads high bytes unlike BF16. tools/kv_entropy.py + INK_KV_DUMP landed.
+- **fp8 KV is a stub on Metal**: kv_fp8 hardcoded 0 at all dispatch sites, kv_dtype_ unused beyond
+  stats. --kv fp8 is vacuous. Real fp8 KV (write path + fused attention) is a legit infra
+  contribution: 0.5× capacity AND bandwidth, needs GSM8K quality A/B after implementation.
+
+### Base model verdict (fair comparison, temp 0.6 seed 42 n=150)
+- sq10: **68.7%** (103/150) — actually IMPROVED vs greedy 64.7%
+- unbound-pack: **38.7%** (58/150) — 30pp regression, NOT temperature-related (greedy was 40.7%)
+- sq10 remains production base. Unbound question now: pack conversion bug vs model itself —
+  Huygens sub-agent running llama.cpp official-GGUF control. If GGUF scores high, our pack is
+  guilty; if low, Unbound's math is genuinely broken in completion protocol and the right move is
+  self-trained Prime-style LoRA on sq10 (recipe public, Tinker optional).
+
+### Automation
+- 30-min heartbeat automation `inkling-research-heartbeat` ACTIVE: keeps research/Kaggle/GPU-queue
+  moving, notifies only on real decisions or user-action-needed.
