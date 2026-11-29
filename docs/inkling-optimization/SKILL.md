@@ -3681,3 +3681,22 @@ pre-fix binary, which is VALID for fp8; the fp16 control leg now starting runs o
 binary — if it also lands ~65%, the fp16 fix is confirmed end-to-end.
 59.5 tok/s at parallel-8 (vs ~31 single) is the batch-amortization signature predicted by
 the CB-server analysis: expert streaming cost amortizes across rows.
+
+## Wave 13o — fp16 fix CONFIRMED + fp8 A/B verdict: adopt fp8 KV (2026-11-29 20:23)
+
+fp16 control leg on the fixed binary (same protocol): **acc 68.7% correct=103/150,
+crashed=0** (vs fp8 65.3%/98). The fp16 pointer fix is confirmed end-to-end: quality
+restored to baseline-or-better (68.7 vs the 64.7 gen320 baseline — new-protocol gen768
+numbers are the reference going forward, they are not cross-comparable).
+
+**fp8 KV verdict: ADOPT-able.** Δ = 3.4pp at n=150 (σ ≈ ±3.8pp each) — statistically
+indistinguishable; the mean attention-KL ≤0.003 nats allocation predicted exactly this.
+KV memory halves (8 slots: 1216 vs 2432 MiB), which doubles the batch ceiling for CB v2.
+Caveat before default-on: one greedy byte-divergence probe (spec-check rule) since the
+A/B used temp 0.6 — schedule in a queue gap, low priority.
+
+**Regression event closed.** Full circle: symptom (post-17:00 collapses) → anomaly
+(EE=0 0/80) → confirmation (sq10 garbage in raw-repro) → root cause (element-offset on
+byte-typed pointer) → fix (cast-then-add in 6 kernels) → end-to-end verification (68.7%).
+Every post-17:00 fp16 eval remains invalid; redo legs are queued in queue8
+(passes*_fixed, raw_repro_fixed, passcollapse probe).
