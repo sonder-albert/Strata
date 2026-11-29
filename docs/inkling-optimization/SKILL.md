@@ -2771,3 +2771,24 @@ FINAL acc_per_pos=[0.498, 0.362, 0.313, 0.303, 0.290, 0.265, 0.255], prefix_run=
 weighting + student-in-the-loop exposure) works. Integration of mtp_ft.safetensors
 into the serve path + acceptance-under-traffic measurement is draft-alignment work,
 queued LAST per user priority (arch adapt -> infra -> draft).
+
+## CB-server cut 0 CLOSED (2026-11-29, post-reboot GPU) — merged verify numerics clean
+
+Evidence chain:
+- spec_batch on/off A/B, 3 concurrent slots x 96 tok (code/tcp/math prompts):
+  byte-identical tokens on every slot.
+- verrow dump stress (4 slots x 128 tok, 370 cand rows): top1-top2 logit margin
+  p10=1.84 median=15.76 — ZERO rows below margin 0.01; near-tie positions are
+  absent on natural traffic at this scale (the documented prob<0.4 flips were
+  3/192 on adversarial teacher-forced probes, not traffic-realistic).
+- INK_SPEC_BATCH_PREFILL staggered-admission A/B (long-prompt slot0 + two late
+  arrivals): byte-identical — keeping merged verify live during other slots'
+  prefill does not disturb numerics.
+- Acceptance measured on 4-slot traffic: spec_batch=1 avg 36% accepted
+  (54/97,41/112,27/130,29/130) vs spec_batch=0 round-robin avg 23% — merged
+  verify both shares weight streaming AND lifts acceptance by keeping chains
+  in one batch (larger M -> mm paths).
+=> cut 0 precondition satisfied: verify+prefill row merge (cut 3) may proceed
+to implementation; residual near-tie flips are a rare-numerics tail, not a
+structural defect. Tools: /tmp/cb_specbatch_ab.py, /tmp/cb_prefillmerge_ab.py,
+/tmp/cb_verrow_stress.py (to be copied into tools/ next commit).
