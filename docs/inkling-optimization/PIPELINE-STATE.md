@@ -1,51 +1,49 @@
 # Inkling-2-Mini adaptation pipeline — state + ops runbook
 
-Updated 2026-11-30 01:56. Standing order: arch mods+adaptation → prompt/trajectory
+Updated 2026-11-30 04:45. Standing order: arch mods+adaptation → prompt/trajectory
 capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 >20GB train → cloud (Kaggle now, rented platform pending); Muon everywhere.
 
-## Current state (this hour)
+## Current state (2026-11-30 04:45, wave27)
 
-**02:40 update**: AI Studio bf16 conversion DONE (52.8GB, rc=0); engram tables building
-on-instance; dflash2+sglang chained, then Confucius boots A800. queue11 gsm8k-distill in
-flight. Sparrow landed (license-clean, 5/5). queue11 forensics: GEN-arg-order +
-transformers-v5 BatchEncoding (also patched dspark_speed_ab) + smoke TOKENS-deadlock fixed.
-Heartbeat prompt synced to wave26 state.
+**dspark-distill v1: NOT PROMOTED (final)** — RCA complete (research/dspark-live-reversal-rca.md):
+coverage 20.5% vs base 50.7%, offer rate 50.5% vs 90.1%, tok/s 23.7 vs 26.0. Root cause =
+teacher-forced/off-policy training vs live self-chained + verify-repair states. offline
+prefix_run demoted to sanity check forever. v2 on-policy redesign spec:
+docs/inkling-optimization/dspark-v2-onpolicy-design.md (mixed self-rollout windows,
+verify-repair injection, live-calibrated position weights, binding promotion gates).
 
+**Cross-pass KV verdicts (final, probes fixed)**: cross-pass same-position K cosine ~0.008-0.019
+(near-orthogonal) — GLM5.4-style KV SHARING is dead without training (it's a trained property);
+pass-axis sv_top1 0.51-0.55 — LLA codec compression archived. Index-level reuse only
+(global layers, adjacent passes, toleration distillation) — belongs to training design.
 
-**GPU lane (M1 Max, post-reboot healthy)**: queue8fix DONE → queue9 CRASHED
-(math500 prompt-format bug, fixed fdc5ff7cf, rerun = queue21) → queue10 unbound
-bisect RUNNING (leg1 unbound-experts = 90.7% vs 79.3% base — RL gains live in
-experts; leg2 reverse-cross in flight) → queue11 dspark promotion A/B →
-queue12 llama Prime →
-queue13 cross-pass KV 3-probe + VERROW near-tie → queue14 safety+fp8+EE →
-queue15 NIAH fp16/fp8 → queue16 MMLU(n1500)+ARC-C(full) →
-queue18 IFEval(full 541) → queue19 prefill1-NIAH deployment gate.
-queue20 wire-probe + run3 full recollect → queue21 MATH-500 rerun →
-queue22 LoopCD quality A/B (omega 0.5/0.25 vs 79.3% baseline — INK_LCD_W was
-already implemented but never bench-measured; wave11's open question).
-queue17 killed (shelved LoopCD dup). queue8 original legs were silently
-skipped due to mid-run script edit (zsh byte-offset) — NEVER edit a running
-queue script in place; kill+requeue or insert a new chained script instead.
-Duplicate queue13 watcher + queue17 zombie cleaned 00:25.
+**wave27 survey integrated** (research/survey-wave27.md): LoopSkim shallow-logits probe ARMED
+as queue26 (INK_TAPDUMP visits 5/23/41/48 x unembed, analyzer tools/shallow_logits_probe.py —
+threshold: pass2 agree_with_final > 0.6 adopt, < 0.3 dead); LazyDP length-penalty recipe routed
+to Tinker Prime replication; fp8 KV promotion now gated on safety regression suite (baseline
+0.35 harmful-compliance, /tmp/safety_default.json); MacPaw counterevidence noted (spec decode
+e2e gains on Apple Silicon are architecture-dependent).
 
-**Landed this hour (01:00-02:00)**: math500 harness fix + all-bench CPU-only
-pre-flight smoke (data loads, checker imports, prompt construction) — no more
-hours-of-queue-for-a-crash. AIME 2024/2025 harness + datasets (30+30, integer
-answers, mean-of-reps + greedy modes). Muon+EngramAdapter CPU unit suite 6/6
-PASS. Community negative-results report published
-(docs/inkling-optimization/community/negative-results-loop-inference.md).
-Personal skill synced through wave25.
+**GPU lane**: q14 EE sweep running (single-instance gen768, ~20min/leg) → q15 NIAH → q16
+MMLU+ARC-C → q18 IFEval → q19 prefill1-NIAH → q20 wire-probe → q21 MATH-500 canonical →
+q22 LoopCD omega → q23 gsm8k canonical sq10 → q24 canonical hybrid+unbound →
+q25 dspark live rerun (Poincare version, coverage+offer+verrow4) → q26 shallow-logits probe.
+llama Prime gsm8k harvested: 75.2% (gguf harness, non-canonical reference).
 
-**Sub agents active**: Confucius (AI Studio rebuild→A800→DFlash2 accept-len),
-Epicurus (community bench protocols), Leibniz (survey wave6: YOCO prefill path,
-Sparrow optimizer, Nov papers).
+**Sub agents active**: Confucius (A800 main line + V150S Iluvatar torch probe, timeboxed 1h),
+Averroes (Tinker Prime replication, LazyDP reward), Mencius (modelscope CLI — BLOCKED on user's
+MODELSCOPE_API_TOKEN), Avicenna (skill modules: shallow-logits/on-policy-tap/serving-exactness/
+length-penalty). Closed: Noether/Cicero/Helmholtz/Poincare/Pauli (deliverables in research/,
+attn-res-sm80-port/, survey-wave27.md).
 
-**Decode-allocation-bottleneck hypothesis RESOLVED negative**: TPROF M=1 decode
-wall 30ms = GPU 28.2ms + host encode 1.4ms (94% GPU busy); all buffers pooled
-at init, single command buffer per forward — already megakernel-shaped. Remaining
-speed levers are bandwidth-side (kernel fusion/recompute, fp8 KV done, nvfp4
-pending PR, LoomKV-style lossless compression recorded) not allocation.
+**PR state**: nvfp4 PR #7458 all checks SUCCESS, awaiting maintainer review. CI-failure emails
+in user inbox are stale SHAs — resolved. PR #7492 (cuda hostobjs) open.
+
+**ModelScope lane (new)**: user has free 24GB instance (36h total, 4h per-session auto-stop).
+Mencius built msclient.py + kernel_ms.py + CHANNEL.md in ~/dageno-modelbench/fpsolve/modelscope-run/;
+/mnt/workspace is the ONLY persistent dir; kernel FPSOLVE_WORK must point there.
+BLOCKED: needs user's modelscope access token (个人中心-访问令牌).
 
 **Kaggle — 30h weekly quota EXHAUSTED (2026-11-29 23:50)**: loopgate kernel
 cancelled mid-training (conversion done, training lost); ctrlgate still running
