@@ -3771,3 +3771,24 @@ suitable for GRPO (previous run1 unusable: 32% repetition loops, no finish reaso
 **我们的复刻 kernel 已有三档模式**（fpsolve_repl.py):`oneshot`(2 次前向，同步求解，Gram 矩阵一次性收集）/`layerwise`(13 次前向，层间级联）/`faithful`（完全复刻 eelbaz 逐矩阵）。kernel 按 probe sweep 时间自适应选择（est<150min 用 layerwise 否则 oneshot)。T4 上几乎必然落 oneshot——**这不是降级而是该硬件上唯一可行档位**,layerwise/oneshot 的对照数据恰好是论文未报告的重要消融（级联性对修复效果的贡献度）,kernel 结果出来时值得单独分析。
 
 **意义**：变 pass 生死判决（down2 arm）不受成本结构威胁——oneshot 的求解语义本身合法（X/Y 均来自原始模型，误差来源是并行编辑的交互项而非级联本身）。若 down2 失败，第一个该问的问题是 oneshot vs layerwise 而非放弃路线。
+
+## Wave 19 — 社区 DFlash2 (incoai) 调研与对接评估（2026-11-29 23:55）
+
+**事件**：用户问 incoai/Inkling-2-Mini-DFlash2（HF 官方仓库，Apache-2.0）是否测过。**答案：未测，且在 strata-Metal 上当前不可直接测。**
+
+**架构事实**（config.json + sglang 兼容补丁实证）：
+- 5 层 SWA-2048 block-diffusion drafter，block_size=8（每 verify 步出 7 草稿），`mask_token_id=200056`，非因果注意力，两 tap 动态深度卷积防尾块衰减
+- target_layer_ids=[5,23,41,48] 捕获 target 隐藏态（48=final norm visit）；selector rank-256 bilinear 链接打分，softcap-after-correction
+- **与我们此前逆向的 arch-spec 完全一致**（dflash2-arch-spec.md 的常量 H=2304/L=5/WIN=2048/RANK=256/BLOCK=8 全部对上）——该文档是按 upstream ink_metal_dflash2 逆向的，incoai 模型就是给这个架构训练的权重
+
+**官方实测**（H200 + SGLang + fa4，concurrency 1）：accept len GSM8K 4.96 / MATH-500 4.97 / HumanEval 4.80（vs MTP-DSpark 3.5-3.66）；吞吐 speedup 2.5-2.77× over AR（MTP 只有 1.97-2.17×）；concurrency 8 时优势扩大至 1.6-1.8×（MTP 1.26-1.37×）。**draft 质量证据是强的一手数据**。
+
+**为什么 Metal 上不能直接测**：
+1. serve 需要 SGLang 的 DFLASH worker + fa4 backend（NVIDIA only）。本 fork 无 ink_metal_dflash2.{h,metal}（逆向 spec 来自上游仓库，代码未移植）
+2. 权重 bf16 990MB —— 正是 11-27 搁置理由（额外 1GB 常驻），但注意：该搁置是在 draft 只占 cycle 12% 的测算下做的；**若 accept len 3.5→4.9 为真，verify pass 次数下降 ~29%，draft 成本占比公式改变，值得重估**
+3. 测试路径只有两条：(a) AI Studio A800 上跑官方 SGLang 镜像验证 accept 数字真实性（最便宜的真相测试）；(b) Metal 移植 ink_metal_dflash2 上游代码 + 接 serve verify 路径（工程量大，draft 对齐阶段的活）
+
+**决策记录**：用户优先级 draft 对齐最后。行动序列：
+1. A800 打通后第一件事跑官方镜像 accept-length 复测（半天）——若复现 4.8+，Metal 移植立项提前
+2. 权重已下载 ~/dageno-modelbench/dflash2-analysis/（990MB），sglang patch 已存
+3. 不做平行训练：incoai 已训好且 Apache-2.0，自有化训练（dflash2_train.py）只有在接受率对 sq10 量化 target 分布偏移失效时才启动
