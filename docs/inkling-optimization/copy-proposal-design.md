@@ -57,3 +57,18 @@ parent[i]=i-1, depth[i]=i, .build()} then the same steps 3-5 minus
 `dspark_->ingest_taps_from` (copy path has no draft taps). Same verify engine,
 bit-parity inherited. Add when the tree verify is exercised on a CUDA box;
 local GPU is Metal so this is a doc-only port note, not shipped code.
+
+## Real-traffic hit-rate evidence (distill-sq10 trajectories, 600 reqs)
+
+Simulated copy_proposals() step-by-step over on-policy gen_ids:
+- 153/600 requests (26%) have at least one live copy proposal during decode.
+- 703 total hit-steps out of 74,400 decode steps = **0.9% of all steps** —
+  marginal on uniform traffic, BUT concentrated: top sequences hit 44% of
+  their steps (seq76: 54/129, seq376: 45/129, seq171: 40/129).
+- Proposals almost always max-length 8 (694/703 hits): the match found a long
+  continuation, not a 5-token stub.
+- Verdict: negligible cost when it doesn't fire (host matcher miss → normal
+  DSpark path), outsized acceptance-length gain on repetitive/looping natural
+  text — consistent with megakernel-zoo's natural-text wins (7.44→5.31ms).
+  The INK_COPY_PROP A/B will show whether the verify-width cost per fire is
+  repaid by acceptance on SQ-10 drafts.
