@@ -2521,3 +2521,13 @@ same data/eval cadence => direct A/B against the loopgate run. Saved as
 Pass-slot detection: each gate fires once per messaged pass, so a per-gate
 counter mod (NUM_PASSES-1) gives the slot; reset() once per training step.
 No reliance on cache ids for gating (KVRouter unchanged).
+
+## CB server v2 design (2026-11-29): docs/inkling-optimization/cb-server-v2-design.md
+
+Consolidated next-iteration design for the `--serve` continuous-batching loop:
+PassComposer (verify+decode+prefill rows in ONE weight streaming per cycle),
+SNAP-aligned conv snapshots (mk_target pattern: every 64 pos / 256 past 8K),
+512-token-block prefix hash cache, snapshot-anchored preemption. Cut order
+0..6 with per-item bit-exact gates; item 0 is the verify-row numerics audit
+(per-row pos in forward_batch + prob<0.4 near-tie protocol) which gates the
+cross-slot verify merge — the actual CB payoff.

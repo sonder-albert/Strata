@@ -1,0 +1,106 @@
+# CB Server v2 design (ink_serve.h -> pass-composed continuous batching)
+
+2026-11-29. Scope: the `--serve` loop in `engine/src/inkling2/ink_serve.h`
+(1..64 BGEN slots). North star from megakernel-zoo: every GPU cycle is a
+composed pass carrying rows from many sequences through one weight
+streaming; scheduling policy stays host-side on M1 Max (device-side
+`sched.h` is B200-scale, not our bound).
+
+Invariants (iron rules, unchanged):
+- greedy output byte-identical vs sequential serving, any schedule
+- spec paths bitwise-exact vs no-spec (same prompt, same tokens)
+- one weight-loading process at a time
+
+## Current state (code-anchored)
+
+What exists and works:
+- `run_serve_loop` interleaves chunked prefill with decode
+  (`chunk_sz`, `STRATA_INK_PREFILL_CAP` opt-in token budget)
+- spec_multi round-robin: one GPU tree-spec step per active slot per
+  round, rotated `spec_target` (default ON, commit 49897b6)
+- copy-prop (`INK_COPY_PROP=1`): host suffix matcher + merged linear
+  verify inside `forward_batch` (compile-verified, GPU A/B pending)
+- KV/SC slot-budget clamp for 64 slots; lazy paged KV
+- prefix reuse per slot: `cached_prefix` / `prompt_ckpt_prefix` /
+  `shared_prefix` + `pin` (#6627)
+- `rollback_slot(slot, pos)` primitive already used on partial accept
+- BSTAT/PSTAT telemetry, traj_log (INK_TRAJ_LOG) for adapt data
+
+Known defects / missing:
+1. **Verify rows only run inside a slot's own spec pass.** Cross-slot
+   merged verify (spec_batch) was broken (host-verify distribution
+   shift; post-fix note: block path byte-equal but not faster, and
+   probe showed near-tie prob<0.4 flips). This is THE reason decode
+   passes don't absorb verify work from other slots yet.
+2. **No content-addressed prefix cache.** Prefix reuse is per-slot
+   lineage only; two requests sharing a system prompt on different
+   slots re-prefill fully. mk_target hashes 512-token blocks with
+   page refcounts (B200 sched.h); we need the same over paged KV.
+3. **No conv-state snapshots.** `rollback_slot` cuts to ANY position,
+   but conv/linear-attn state is only correct at positions it was
+   computed at; mk_target keeps windows every SNAP (64/256) positions
+   (3.8MB each) so rollback targets are snapshot-aligned. Our spec
+   rollback currently stays correct only because the chain length is
+   bounded — mid-sequence reuse (pin/shared_prefix) needs SNAP points.
+4. **No pass composer.** Scheduling is an if-chain, not a priority
+   queue; adding verify-merge/preemption cleanly needs one place that
+   decides "which rows ride the next weight streaming".
+5. HTTP `timings` draft accounting under BGEN is approximate
+   (engine counters are right; server-side aggregation per request
+   merges admission+BDONE legs).
+
+## Design: PassComposer
+
+```
+while any slot active or queued:
+    rows = []
+    # 1. verify rows: slots with pending draft chains (<=16 rows/slot)
+    for s in slots_with_pending_chains: rows += verify_rows(s)
+    # 2. decode rows: every active slot's next position (1 row each)
+    for s in decoding_slots: rows += decode_row(s)
+    # 3. prefill chunks: fill remaining row budget with prompt chunks
+    #    (highest-lcp prefix first, then FIFO)
+    rows += prefill_rows(token_budget_left)
+    logits = forward_batch(rows)      # ONE weight streaming
+    dispatch rows -> verify/emit/continue per slot
+```
+
+Row budget: verify rows are the expensive ones (expert scatter at
+M>=4 ~15ms marginal/row measured; mzk slots amortize expert reads —
+unique experts per pass ~64 of 128 pairs). Cap verify rows at 16/pass,
+decode rows unbounded (1/slot), prefill fills to `token_budget`.
+
+## Design: KV + state primitives
+
+- **SNAP conv snapshots**: every 64 positions (256 beyond 8K ctx),
+  stash conv windows + linear-attn state. `rollback(q)` legal only at
+  snapshot positions; chain partial-accept rollback already lands on
+  recent snapshots (chain <= 16 < SNAP, take floor to last SNAP).
+- **Prefix cache**: hash of 512-token blocks -> page list + refcount;
+  admission looks up longest hash-chain match before assigning a slot.
+  mzk numbers: 0.5GB of snapshots at 32K ctx — at our 8K, trivial.
+- **Preemption** (later): lowest-priority slot rolls back to last SNAP,
+  pages returned to cache with refcount kept; resume = prefix-hit.
+
+## Cut order (each independently shippable)
+
+| # | Item | Gate | Payoff |
+|---|------|------|--------|
+| 0 | Verify-row numerics audit: per-row pos/context in forward_batch + near-tie (prob<0.4) diff protocol | precondition for any merge | unblocks 3 |
+| 1 | PassComposer v1: decode+prefill row merge only (no verify); byte-exact check vs today | A/B bit-exact | scheduling headroom |
+| 2 | SNAP snapshots + snapshot-aligned rollback | unit: rollback(63,64,65) equivalence | unblocks 4,5 |
+| 3 | Verify-row merge across slots (spec_batch fixed, not revived) | bit-exact + acc% unchanged + tok/s | the real CB win |
+| 4 | Prefix cache hash chain (512 blocks) | hit-rate counter on traj traffic | TTFT on shared sys prompts |
+| 5 | Preemption policy | queue-depth bench | tail latency under overflow |
+| 6 | (far) device-side scheduler | only if host sched shows in TPROF | dispatch overhead |
+
+Acceptance per item: byte-identical greedy streams vs sequential
+baseline + TPROF pass-time evidence (not tok/s noise).
+
+## What we deliberately do NOT copy from mkserve/mk_target
+
+- Host python scheduling loop at per-step granularity (they're offline
+  single-seq; our proto loop already multiplexes)
+- MX-format weight layout experiments — SQ-10 pack is our format
+- `MK_PREFILL=fast` GEMM prefill default: keep exact; revisit under
+  prefill pass-skip (ctrlgate/loopgate) work
