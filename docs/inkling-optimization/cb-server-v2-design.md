@@ -317,3 +317,16 @@ now decomposed:
 
 This amendment does not obsolete the priority-chain/cut-1-3 architecture;
 it corrects the cost inputs to the scheduling decisions inside it.
+
+
+## 2026-11-30 update 5: CopyLoop shallow screening — KILLED by wave28 shallow-logits verdict
+
+The CopyLoop-style screening amendment (propose chains pre-screened at INK_PASSES=1)
+is dead on the same mechanism that killed shallow-logits drafting: Inkling's fixed-3-pass
+checkpoint has no all-depth supervision, so pass-1 logits agree with final logits only
+1.9-2.4% of the time (measured, wave28). A rejection filter with that fidelity false-rejects
+the vast majority of GOOD proposals — the economics invert: screening cost (1/3 of a full
+row) is paid on every candidate while almost all survivors are random. The CopyLoop paper's
+screening works because CopyLoop's target model family trains shallow-exit consistency.
+Do not implement; if a shallow screen is ever wanted it requires the Floodgates adapter
+training line (folded into dflash2 retrain).
