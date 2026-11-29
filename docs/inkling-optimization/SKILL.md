@@ -4076,3 +4076,15 @@ hf-bf16 1116 tensors 键名/形状审计（纯 header 读取，不加载权重�
 5. **路线优先级（净）**：FP-Solve/variable-pass 总闸门 → Late-Entry/Wake(decode) → asymmetric prefill depth → 远期 CED/engram/MoR 重训。
 
 **bisect 截断取证（重要修正）**：x-baseT-unbE 的 90.7% 有 51% 的行撞上 gen768 上限、median tokens = 768（即一半行被截断）——内部 A/B 比较仍有效（两腿同等截断），但**绝对值是格式运气污染的噪音下限，不是能力测量**。canonical 协议（gen4096+chat）的 queue23/24 因此从「锦上添花」升级为「必要证据」——bisect 的 +11.4pp 是否真实存在，只有 canonical 重测能回答。unbT-baseE 撞 cap 73%（更高）与其 60.7% 一致于「unbound trunk 诱发更长更不收敛的推理」的方向性解读，但同样只是方向性。
+
+## Wave 26d — harness 修复链 + Sparrow 落地 + LoRA ablation 设计（2026-11-30 02:35）
+
+**queue11 修复链取证（三个独立静默坑，全部修复并验证）**：
+1. `GEN` 命令参数顺序错误（脚本写 `GEN ids 80 0.0`，协议是 `GEN max_new ids`）——解析失败静默丢弃，冒烟空转。
+2. transformers v5 `apply_chat_template` 返回 BatchEncoding（**不是 dict 子类**！isinstance dict 检查会漏）——`ids['input_ids']` 才是正确归一化。这是全管线的潜在地雷：任何用 chat template 的 eval 脚本都要检查。
+3. 冒烟脚本等 `TOKENS` 行但 solo GEN 协议只发 `T` + `DONE`——`TOKENS` 永远不会来，readline 死锁。**教训：写协议探测代码前先从 ink_serve.h 的 proto() 调用点确认真实发射格式，不要凭印象。**
+修复后冒烟通过：dsparkdistill pack greedy 生成完成（DONE 55 tok）。顺带确证 DONE 行 8 字段 vs 格式 7 字段的错位现场（queue20 wire-probe 对象）。
+
+**Sparrow 优化器落地（license-clean 重实现）**：`tools/sparrow.py` 按论文伪代码（arXiv 2611.31513 App C.1 eq.49）实现三种 LMO 方向：spectral（=Muon）、row（attention/SSM gate 纯行归一）、gate_value（tall SwiGLU 的 RowClip∘Spectral∘Row，r = s·min(1,√(d/m)) 形状固定）。repo 无 LICENSE 故零抄写。单元 5/5 过：行操作精确、方向几何正确、toy 收敛、方阵退化为 Muon NS 逐位相等、种类路由。用法注意：ctrlgate bias 不进 Jacobian 保持 AdamW；矩阵型 loop-control 训练才上 Sparrow。
+
+**LoRA experts-only ablation 设计完成**（research/lora-experts-only-ablation-prep.md）：wave26b bisect 的直接后续——Arm A unbound 配方（attn+experts）vs Arm B experts-only，同数据同 GRPO 同优化器，canonical 协议判决（gsm8k number accuracy + cap-hit 率 + think-token 中位数三指标）。若 B≥A-1pp 则采纳更便宜更低病害风险的 experts-only。决策规则、资产清单（reward_judge/openr1 池/canonical harness/sparrow 全就绪）、缺口（训练循环本体等 A800 spike）已文档化。
