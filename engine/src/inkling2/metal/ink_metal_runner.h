@@ -244,6 +244,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
     mtl::Buffer b_moe_done;             // fused gu+dn worker counters (128 per-expert + ticket)
     mtl::Buffer b_h_out, b_h_norm, b_h_gather, b_logits, b_argmax, b_argmax_p, b_ee_norm;
     mtl::Buffer b_taps4;                   // [4, max_batch, 2304] for DSpark taps [5, 23, 41, 48]
+    mtl::Buffer b_htap;                    // [8, max_batch, 2304] INK_HTAP: hidden-state taps at configurable visits
 
     // DSpark Block-8 scratch buffers (M=8)
     mtl::Buffer bd_cur, bd_res, bd_h, bd_q, bd_k, bd_v, bd_ao, bd_proj;
@@ -641,6 +642,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         bd_part_val = cx->alloc(16ul * 16384ul * 4);
         bd_part_idx = cx->alloc(16ul * 16384ul * 4);
         b_taps4     = cx->alloc(4 * MB * D * 4);
+        b_htap      = cx->alloc(8 * MB * D * 4);
 
         if (use_dspark) {
             const size_t dtkv = 32ul * c.n_kv * c.head_dim * sizeof(uint16_t);
@@ -1377,6 +1379,44 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             return p ? std::fopen(p, "ab") : nullptr;
         }();
 
+        // INK_HTAP=<file>[,visits=a,b,c]: hidden-state tap of b_cur at configurable visits
+        // (LoopSkim pass-boundary probe). Defaults to pass-boundary starts 18,30 (+6 shallow):
+        // b_cur at the START of a visit is exactly what a shallow draft readout consumes.
+        // fp32 rows are appended per batch row: [pos:int32 tok:int32 tag:int32 hidden fp32[D]] per target.
+        static FILE* htap_fp = [] {
+            const char* spec = std::getenv("INK_HTAP");
+            if (!spec || !spec[0]) return (FILE*)nullptr;
+            std::string fspec = spec;
+            const size_t comma = fspec.find(',');
+            std::string fpath = (comma == std::string::npos) ? fspec : fspec.substr(0, comma);
+            return std::fopen(fpath.c_str(), "ab");
+        }();
+        static const std::vector<int> htap_visits = [] {
+            std::vector<int> v;
+            const char* spec = std::getenv("INK_HTAP");
+            if (!spec) return v;
+            const char* vp = std::strstr(spec, "visits=");
+            if (vp) {
+                const char* s = vp + 7;
+                while (*s && (std::isdigit((unsigned char)*s) || *s == ',')) {
+                    v.push_back((int)std::strtol(s, (char**)&s, 10));
+                    if (*s == ',') ++s;
+                }
+            } else {
+                v = {6, 18, 30, 42};  // shallow control + pass0/pass1/pass2 boundary starts
+            }
+            return v;
+        }();
+        static std::vector<int> htap_slot_of;  // visit -> target index, built once
+        if (htap_fp && htap_slot_of.empty()) {
+            htap_slot_of.assign(64, -1);
+            for (int i = 0; i < (int)htap_visits.size() && i < 8; ++i) {
+                if (htap_visits[i] >= 0 && htap_visits[i] < 64) htap_slot_of[htap_visits[i]] = i;
+            }
+            std::fprintf(stderr, "[ink HTAP] capturing %zu visits -> %s\n", htap_visits.size(), std::getenv("INK_HTAP"));
+        }
+        const bool htap_on = htap_fp && !is_tree && M <= 8 && n_active_slots == 1;
+
         std::vector<int> visit_start;   // ds index where each visit begins, INK_SEGPROF
 
         // INK_ATTN_TAP=<dir>: debug-only attention-probability capture for cross-pass
@@ -1448,6 +1488,10 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         push_copy(mtl::Arg::B(b_cur), mtl::Arg::B(b_taps4, (size_t)ti * M_stride * 4), M_stride);
                     }
                 }
+            }
+            // Capture INK_HTAP hidden-state tap at configurable visits (b_cur at visit START)
+            if (htap_on && visit >= 0 && visit < 64 && htap_slot_of[visit] >= 0) {
+                push_copy(mtl::Arg::B(b_cur), mtl::Arg::B(b_htap, (size_t)htap_slot_of[visit] * M_stride * 4), M_stride);
             }
 
             const std::string p = "model.llm.layers." + std::to_string(ip);
@@ -3058,6 +3102,19 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     std::fwrite(b_taps4.as<float>()+(layer*M+row)*D, sizeof(float), D, tapdump_fp);
             }
             std::fflush(tapdump_fp);
+        }
+        if (htap_on) {
+            for (int row=0; row<M; ++row) {
+                const int pos=step.pos[row];
+                const int32_t tok = step.tok_ids[row];
+                for (int ti = 0; ti < (int)htap_visits.size() && ti < 8; ++ti) {
+                    std::fwrite(&pos, sizeof(int), 1, htap_fp);
+                    std::fwrite(&tok, sizeof(int32_t), 1, htap_fp);
+                    std::fwrite(&ti, sizeof(int), 1, htap_fp);
+                    std::fwrite(b_htap.as<float>()+(ti*M+row)*D, sizeof(float), D, htap_fp);
+                }
+            }
+            std::fflush(htap_fp);
         }
         if (getenv("INK_DFLASH_FD")) {
             for (int row=0; row<M; ++row) {
