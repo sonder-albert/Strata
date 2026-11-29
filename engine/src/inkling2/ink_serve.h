@@ -636,6 +636,17 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         return tok == c.eos_token_id || tok == c.eot_token_id;
     };
 
+    // INK_VERROW_DUMP=<file>: merged-verify per-row JSONL (near-tie hunt, CB-v2 cut 0).
+    // One line per verify row: {step,slot,row,pos,draft_tok,chosen,top1,top1v,top2,top2v}.
+    // top*/topv only populated on the cand path; force STRATA_INK_NO_AMAX=1 for margins.
+    const char* verrow_env = std::getenv("INK_VERROW_DUMP");
+    std::ofstream verrow_log;
+    if (verrow_env && *verrow_env) {
+        verrow_log.open(verrow_env, std::ios::out | std::ios::app);
+        if (verrow_log) proto("INFO verrow_dump=%s", verrow_env);
+        else proto("ERR verrow_dump open failed: %s", verrow_env);
+    }
+
     auto finish_req = [&](ActiveReq& rq, const char* reason) {
         const double dec_ms = (rq.decode_t0 > 0.0) ? (now_s() - rq.decode_t0) * 1000.0 : 0.0;
         if (rq.is_solo) {
@@ -1251,7 +1262,11 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 if (!reqs[s].active) continue;
                 if (reqs[s].prefill_pos < reqs[s].prompt_len) ++n_pf; else ++n_dec;
             }
-            if (n_pf == 0 && n_dec == n_active) {
+            // INK_SPEC_BATCH_PREFILL=1: keep merged verify running while other slots
+            // prefill (verify still rides its own forward_batch; full row-merge is
+            // CB-v2 cut 3). Default off: original conservative gate.
+            static const bool spec_batch_prefill = std::getenv("INK_SPEC_BATCH_PREFILL") != nullptr;
+            if ((n_pf == 0 || spec_batch_prefill) && n_dec > 0) {
                 // draft chains per slot
                 int32_t draft_ids_all[64][8]{};
                 int nd_all[64] = {};
@@ -1259,6 +1274,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 for (int s = 0; s < P; ++s) {
                     auto& rq = reqs[s];
                     if (!rq.active) continue;
+                    if (rq.prefill_pos < rq.prompt_len) continue;  // still reading its prompt
                     if (rq.cur_pos + 8 >= eff_max_ctx) continue;
                     if (!rq.s.greedy() || rq.s.penalties()) continue;
                     static const int spec_nd_env = [] { const char* e = std::getenv("INK_SPEC_ND"); return e ? atoi(e) : 4; }();
@@ -1360,6 +1376,25 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                                 tok = (i < nd)
                                     ? verify_draft_logits(lg, V, rq.s, rq.hist, rq.rng, draft_ids_all[s][i], draft_ok)
                                     : sample_logits(lg, V, rq.s, rq.hist, rq.rng);
+                            }
+                            if (verrow_log) {
+                                const int32_t dtok = (i < nd) ? draft_ids_all[s][i] : -1;
+                                if (use_cand) {
+                                    const float* cv = cand.val.data() + static_cast<size_t>(lr) * InkBackend::kInkCandidates;
+                                    const int32_t* ci = cand.idx.data() + static_cast<size_t>(lr) * InkBackend::kInkCandidates;
+                                    verrow_log << "{\"slot\":" << s << ",\"row\":" << lr
+                                               << ",\"pos\":" << (rq.cur_pos + i) << ",\"i\":" << i
+                                               << ",\"draft\":" << dtok << ",\"tok\":" << tok
+                                               << ",\"ok\":" << (draft_ok ? 1 : 0)
+                                               << ",\"top1\":" << ci[0] << ",\"top1v\":" << cv[0]
+                                               << ",\"top2\":" << ci[1] << ",\"top2v\":" << cv[1]
+                                               << "}\n";
+                                } else {
+                                    verrow_log << "{\"slot\":" << s << ",\"row\":" << lr
+                                               << ",\"pos\":" << (rq.cur_pos + i) << ",\"i\":" << i
+                                               << ",\"draft\":" << dtok << ",\"tok\":" << tok
+                                               << ",\"ok\":" << (draft_ok ? 1 : 0) << "}\n";
+                                }
                             }
                             rq.hist.push_back(tok);
                             rq.gen_ids.push_back(tok);

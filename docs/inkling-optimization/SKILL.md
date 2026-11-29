@@ -2531,3 +2531,17 @@ SNAP-aligned conv snapshots (mk_target pattern: every 64 pos / 256 past 8K),
 0..6 with per-item bit-exact gates; item 0 is the verify-row numerics audit
 (per-row pos in forward_batch + prob<0.4 near-tie protocol) which gates the
 cross-slot verify merge — the actual CB payoff.
+
+## CB-v2 first code increments (2026-11-29, compile-verified, GPU A/B pending)
+
+- `INK_SPEC_BATCH_PREFILL=1`: merged-verify no longer suspended while other
+  slots prefill (relaxes the `n_pf == 0` gate; prefilling slots are skipped
+  in the draft loop). Verify still rides its own forward_batch — full
+  verify+decode+prefill row merge remains cut 3.
+- `INK_VERROW_DUMP=<file>`: per-verify-row JSONL in the merged path
+  (slot/row/pos/draft/chosen/ok + top1/top2 ids+vals on the cand path).
+  Force STRATA_INK_NO_AMAX=1 to get top-2 margins — the locating data for
+  the prob<0.4 near-tie hunt (pair with --agree baseline dumps).
+- Correction to earlier audit note: spec_batch merged verify is DEFAULT ON
+  (711a88c25), output coherent, not bit-exact on near-ties; spec_multi
+  round-robin is the fallback when INK_SPEC_BATCH=0.
