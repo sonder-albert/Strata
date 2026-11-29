@@ -198,6 +198,24 @@ def main():
     cc = torch.cuda.get_device_capability(0) if torch.cuda.is_available() else (0, 0)
     compute_dtype = torch.bfloat16 if cc[0] >= 8 else torch.float16
     log(f'cuda cc{cc[0]}.{cc[1]} -> compute dtype {compute_dtype}')
+    # composite inkling2_loop -> ImageTextToText; text-only ckpt -> CausalLM.
+    from transformers import AutoModelForImageTextToText  # noqa
+
+    def _load(quant):
+        kw = dict(device_map='auto')
+        if quant:
+            from transformers import BitsAndBytesConfig
+            kw['quantization_config'] = BitsAndBytesConfig(
+                load_in_4bit=True, bnb_4bit_compute_dtype=compute_dtype,
+                bnb_4bit_quant_type='nf4', bnb_4bit_use_double_quant=True)
+        else:
+            kw['torch_dtype'] = compute_dtype
+        try:
+            return AutoModelForImageTextToText.from_pretrained(
+                args.checkpoint, **kw)
+        except Exception:
+            return AutoModelForCausalLM.from_pretrained(args.checkpoint, **kw)
+
     log('loading backbone...')
     t0 = time.time()
     cfg = AutoConfig.from_pretrained(args.checkpoint)
@@ -206,19 +224,13 @@ def main():
             from transformers import BitsAndBytesConfig
             bnb = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_compute_dtype=compute_dtype,
                                      bnb_4bit_quant_type='nf4', bnb_4bit_use_double_quant=True)
-            model = AutoModelForCausalLM.from_pretrained(
-                args.checkpoint, quantization_config=bnb, device_map='auto'
-            )
+            model = _load(quant=True)
             log('backbone loaded NF4-quantized across available GPUs')
         except Exception as e:
             log(f'NF4 load failed ({e}); falling back to {compute_dtype} single-GPU')
-            model = AutoModelForCausalLM.from_pretrained(
-                args.checkpoint, torch_dtype=compute_dtype, device_map='cuda'
-            )
+            model = _load(quant=False)
     else:
-        model = AutoModelForCausalLM.from_pretrained(
-            args.checkpoint, torch_dtype=compute_dtype, device_map='cuda'
-        )
+        model = _load(quant=False)
     for p in model.parameters():
         p.requires_grad_(False)
     log(f'backbone loaded in {time.time()-t0:.0f}s')
