@@ -3816,3 +3816,22 @@ suitable for GRPO (previous run1 unusable: 32% repetition loops, no finish reaso
 - #7225/#7246:OPEN/MERGEABLE;#7215/#7233:OPEN/UNKNOWN
 - **#7247 DFlash2-MLX:OPEN/CONFLICTING(与 upstream 0.2.23 原生 Metal DFlash2 冲突),draft**。处置：保持 draft 不 rebase——wave19 判决否决了 M1 Max 上的 DFlash2 经济学，但该 PR 内含独立的 ring-width parity 修正证据(1536-row ring 在 verify width 3/8 下保持 byte-identical,1024-row 会覆写历史行)——这是 verify-合并数值正确性的上游证据,与 cut0 near-tie 调查直接相关,记录备查。若 draft 对齐阶段重启,重定基数分钟事。
 
+## Wave 20 — prefill pass-skip 实测：decode-KV 垃圾化下 gsm8k 不崩（2026-11-30 00:00）
+
+queue8 prefill-passes 取证完成。数字（全部 gen768/temp0.6/seed42/n=150 同口径）：
+
+| 配置 | acc | 备注 |
+|---|---|---|
+| passes1(decode 减 pass) | **1.3%** | 全崩,passes*_fixed 复测确认 |
+| passes2 | **0.7%** | 全崩——decode 必须 3 pass,无商量 |
+| 基线 fp16 3-pass | 68.7% | wave13o 修复后确认值 |
+| **INK_PREFILL_PASSES=1** | **74.7%** (112/150) | prefill 只跑 1 pass,decode 全 3 pass |
+
+**反直觉结果的机制解读**(ink_metal_runner.h:2404-2423 实现注释自证):prefill 跳过的 pass-2/3 在 prompt 区间留下的是**zeros/garbage KV**——理论上 decode pass-2/3 注意力读到错误历史,应该崩。实测不崩反升(噪声范围内,±3.8pp)。三个候选解释,按可能性排序:
+1. **注意力对垃圾 prompt-KV 的鲁棒性**:gsm8k prompt 短(百 token 级),decode 大部分注意力质量集中在 sink+近邻+少数检索点,垃圾 KV 的注意力分数天然随机分散,被 sink/recency 稀释——SWA 窗内 decode 新生成的正确 KV 很快占主导
+2. **LLA"可压缩不可坍缩"的镜像证据**:跨 pass KV 差异本来就小(三独立文献收敛),pass-1 写的 KV 与 pass-3 该写的差距不足以破坏 decode;prefill 的多 pass 精化收益主要在 prompt 表示质量而非 KV 内容
+3. 行为病灶主导论:68.7 vs 74.7 的差异来自复读循环的随机触发(temp 0.6),prefill 保真度不是一阶变量——r6/r136 式即时复读在两边都出现
+
+**对 yoco/prefill-pass-reduction 方向的直接输入**:即使没有任何修复,prefill-1pass 在数学题分布上已经够用且 ttft 快 32%(7.4s vs 10.9s @2913 tokens)。配合 FP-Solve 式 KV 修复或 ctrlgate 适配,prefill-2pass 有望成为无损默认。这是用户"yoco prefill 结构"指令在零训练下的第一个正向实测锚点。
+**但注意边界**:单 prompt 连贯性测试(2913-token 长 prompt)输出仍乱——pass-1 prefill 对长文档的破坏可能远大于短数学题。部署前必须补 NIAH/长文档对照。queue15 NIAH 是 fp16/fp8 对比,不含 prefill-passes 变体——下一轮排队应加 prefill1-NIAH 腿。
+
