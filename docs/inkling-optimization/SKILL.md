@@ -2665,3 +2665,18 @@ loop-model operator types. Candidate upgrade in kaggle-loopgate/ctrlgate
 payloads (Muon on matrices + Sparrow-style constraints on gate params);
 the polylog-depth backprop window also justifies our 2-rollout (detach
 last-KV) protocol over full unrolling.
+
+## Post-reboot runbook refresh (2026-11-29, complete checklist)
+
+Watchdog (screen pid 30916) auto-runs: megakernel A/B (3 legs incl. fixed
+serve-driver copy-prop) -> mzk bench -> nvfp4 PR payload is MSL-verified.
+Manual extras worth running while GPU is fresh:
+- `INK_SPEC_BATCH_PREFILL=1` 3-concurrent serve A/B vs default (decode tok/s
+  under one slot prefilling; expect decode cadence holds vs suspends)
+- `INK_VERROW_DUMP=/tmp/vr.jsonl STRATA_INK_NO_AMAX=1` concurrent run to
+  harvest near-tie (prob<0.4) verify rows for the host-verify diff protocol
+- `STRATA_INK_PREFILL_MIN_SLOT=128` burst-prompt TTFT ordering check
+- 23+2=25/25 mock regression re-run post-any serve.h edit:
+  `python3 engine/src/inkling2/test_shared_prefix.py engine/build/inkling-mock/src/inkling2/ink_prefix_mock`
+Serve binary: `engine/build/inkling-mac/src/inkling2/strata-inkling` (0.1.69,
+has all new flags). Kaggle queue: loopgate -> ctrlgate on slot-free.
