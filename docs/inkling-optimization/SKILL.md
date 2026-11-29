@@ -3170,3 +3170,52 @@ This is the SAME pathology Unbound/Prime's RL-LoRA targets (their truncation-at-
    87% truncation at 1024 on OpenR1-hard vs Unbound's claim of 5.7% at 4096 post-RL.
    This quantifies the value of the Prime-style LoRA training as a capability stage,
    independent of the unbound-pack quality regression verdict (GGUF control still pending Huygens).
+
+## Wave 13 — variable-pass engine landed; dspark distill v1 verdict; Colab online (2026-11-29 night)
+
+### Variable-pass engine (f4efeee68) — INK_PASSES may now EXCEED trained passes
+
+FP-Solve's core requirement is running a 4th loop pass over edited KV. The engine blocked this
+in two ways: `num_passes_eff` clamped to `<= c.num_passes` (3), and every per-visit state array
+(KV, ShortConv pools/rings/snapshots, checkpoint blobs, topk trace) was sized for exactly
+n_visits=48 — pass 4 needs 60 visits. Fix: `ink_apply_pass_overrides()` in ink_metal_common.h
+raises `c.alloc_passes` + `c.n_visits` at load time from INK_PASSES or INK_MAX_PASSES (cap 16);
+`phys_for_visit`/`pass_for_visit` use the allocation ceiling; `num_passes_eff` clamps against
+`alloc_passes`; `b_topk_trace` sized by `c.n_visits` (was hardcoded 48 — a pre-existing
+latent mismatch). attn-res `b_blocks` needs NO change: `n_blocks` resets to prelude_n_blocks
+at each pass start, so per-pass occupancy is max 4 slots < 6 allocated regardless of pass count.
+Cost per extra pass: +12 core visits of KV + ShortConv state (~25% at 4 passes; fp8 KV halves
+the KV part). Compile clean; mock prefix suite 34/34. GPU smoke (INK_PASSES=4 coherence probe,
+sq10, same prompt at 3 vs 4 passes) chained as gpu_queue6 after queue5.
+NOTE: pass-4 output on the UNEDITED model is expected to be OOD-degraded — the smoke checks
+engine integrity (no crash/NaN/OOB), not quality. Quality verdict belongs to the FP-Solve
+edited-weight A/B (fpsolve_express_eval.sh: base3/edit3/edit4).
+
+### dspark-distill v1 (Kaggle, complete) — recipe unstable, weights marginal
+
+3000 steps on 207k anchors, lr clearly too hot: train acc oscillated 0.00-0.64 throughout
+(step 20: 0.643, step 60: 0.000, never converged). Local after-eval of the exported
+mtp_ft.safetensors: acc/pos [0.498, 0.362, 0.313, ...] prefix-run 1.088/7 vs pre-distill
+baseline [0.42, 0.33, 0.24...] run 0.77/7. Position-1 improved +8pp but deep positions barely
+moved and mean acceptance length is far from production-grade. Verdict: draft alignment stays
+LAST priority per the standing order; if revisited: lr /3-10, cosine decay, longer warmup,
+and filter the 87%-truncated OpenR1 rows out of the anchor set (they teach loops).
+Weights + windows archived at kaggle-out/inkling-dspark-distill/ (mtp_ft.safetensors 606MB,
+distill_windows.npz 7.5GB — the npz is re-usable training data, do not delete).
+
+### Colab second channel online (Dirac subagent)
+
+SSH `ssh colab` works end-to-end (key auth, cloudflared tunnel -> sshd on 127.0.0.1:2222;
+the IPv6 localhost resolution was the handshake killer). Runtime: Tesla T4 15.6GB VRAM,
+12GB RAM, 113GB disk. Keep the Colab browser tab open; rebuild tunnel via
+~/dageno-modelbench/colab/retunnel.sh if dropped. Free-tier runtimes die ~12h max and often
+earlier — anything long MUST checkpoint off-box. Colab MCP (~/dageno-modelbench/colab/mcp.py)
+remains the programmatic path. Next: scout whether the strata CUDA backend builds+runs there
+(would make Colab a fully independent eval lane parallel to the M1 GPU queue).
+
+### Kaggle slots (2/2 full): engram-graft + loopgate-adapt running
+
+dspark-distill completion did NOT free a slot in practice — both remaining slots are the two
+adapt kernels. Push queue: fpsolve (watchdog retrying, screen fpsolve-push) then ctrlgate.
+fpsolve is the time-critical one now that INK_PASSES=4 engine support is done locally —
+its kernel output (edited checkpoint) is the input to fpsolve_express_eval.sh.
