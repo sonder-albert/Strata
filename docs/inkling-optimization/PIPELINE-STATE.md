@@ -43,7 +43,19 @@ strict 66.7→63.3%, openr1 acc 70→60% — leaning continue-training), Mencius
 FP-Solve, CLI token channel now working — user provided access token ms-f02…, paste-manual
 superseded), Locke/Lagrange completed (nanoattention code review + wave29 survey, integrated).
 
-**Manual user action pending**: NONE (modelscope paste superseded by CLI token channel).
+**Manual user action pending**: NONE.
+
+**ModelScope lane TERMINATED (06:50, Mencius evidence chain)**: cgroup 30GB RAM hard cap
+vs 52.8GB bf16 source = physical dead end; even if loaded, 1.5GB GPU headroom for activations.
+FP-Solve migrates to Confucius's A800 lane (bf16 native load, no NF4 — removes quantization
+noise as a confound in the layerwise-vs-oneshot ablation). Handoff docs in
+fpsolve/modelscope-run/{REPORT,CHANNEL}.md. Colab lane DEPRIORITIZED: tunnel dead, T4
+dominated by A800/AI-Studio/Kaggle resources.
+
+**Queue-chain audits (wave29c-e)**: INK_LCD_W/INK_MOE_FUSE witness lines added; gsm8k_eval/
+moefuse_ab engine stderr teed to files; Dewey running full vacuity audit of pending q19-q34
+scripts (report -> research/queue-vacuity-audit.md). Sparrow optimizer wired into loopgate/
+engram cloud payloads for the next kaggle push cycle.
 
 **PR state**: nvfp4 PR #7458 all checks SUCCESS, awaiting maintainer. PR #7492 cuda open.
 
