@@ -6,11 +6,19 @@ hidden H. On a DRAM-bound serving target this is the biggest single lever —
 per-token routed-expert weight traffic scales with `l`, not H.
 
 This payload grafts a shared latent bottleneck onto every MoE block and trains
-it so the latent MoE reproduces the original. Two-phase:
+it so the latent MoE reproduces the original.
 
-  Phase 0 (SVD init, no training): pick a shared latent basis W_dn [H,l] /
-  W_up [H,l] from the stacked expert input-space of gate_up_proj, so that
-      W_up @ W_dn ~ projection onto the dominant expert input subspace.
+MEASURED VERDICT (Inkling, from prior spectral analysis — skill note 2026-11-29):
+expert weights are full-rank (weight-side SVD dead) and routed ACTIVATIONS are
+mid-rank (r90 ~ 900-1026 of 2304), NOT ~1/8 compressible. So latentmoe is NOT a
+weight conversion: at l=288 the SVD init is a poor starting point and the latent
+experts must be TRAINED in the bottleneck space. This payload is therefore a
+from-scratch latent-expert trainer, not a graft-and-go. Two fidelity choices:
+  - l ~= 900 (LATENT_DIM=900): ~90% input-subspace fidelity at init, ~2.4x
+    routed-traffic win. Cheaper finetune, smaller payoff.
+  - l = 288 (default): max traffic win (~8x) but the init is nearly free and
+    training does the real work — expect many more steps.
+Two-phase:
   Then refactor per expert e (keeps the original MoE input-space W_dn):
       gate_up_l[e][2I,l] = G[e][2I,H] @ W_up        (right-factor on input)
       down_l  [e][l, I]  = W_dn @ D[e][H,I]          (left-factor on output)

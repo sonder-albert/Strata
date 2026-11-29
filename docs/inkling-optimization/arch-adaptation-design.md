@@ -159,9 +159,12 @@ streaming.
    (20 sliding grafts, eager hook, KL distill, Muon). Queued `inkling-dsa-graft`.
 3. **yoco/prefill pass-skip** — `train_loopgate_cloud.py` (last-KV discipline =
    the pass-skip enabler). Queued `inkling-loopgate-adapt`.
-4. **latentmoe** — `train_latentmoe_cloud.py` VERIFIED train-path on real-arch
-   (SVD in/out bases, 48 MoE distill losses, Muon). Queued `inkling-latentmoe-adapt`.
-   SVD init is lossy (needs finetune); DRY_RUN reports init recon error.
+4. **latentmoe** — `train_latentmoe_cloud.py` train-path verified; queued
+   `inkling-latentmoe-adapt`. MEASURED verdict (prior spectral analysis): expert
+   weights full-rank + routed activations mid-rank (r90~900-1026/2304), so this
+   is from-scratch latent-expert TRAINING not conversion. Queued at
+   LATENT_DIM=900 (~90% input fidelity, ~2.4x traffic win) — the l=288/8x option
+   needs far more steps and is a separate experiment. Lowest priority.
 5. **attn_res × loop** — Inkling ALREADY implements cross-pass residual
    retrieval (`Inkling2LoopMessageAttentionResidual` per-loop-layer queries);
    graft = retrain zero-init queries, same family as ctrlgate. No new payload.
