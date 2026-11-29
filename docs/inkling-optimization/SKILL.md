@@ -2146,9 +2146,40 @@ wedge. nu additionally clamped <=128 so tickets/indexing stay bounded on
 garbage meta. done[] layout: [0..127] counts, [128] ticket, [129..131]
 parked/drained/self stats, [288+] park[128*72]; b_moe_done = 9504*4 B.
 Both plans clear the whole region strided-by-tid with atomic stores.
-Env gate unchanged: INK_MOE_FUSE=1, sk23-only layers (fused_ok). NOT yet
-GPU-validated (hardware wedged at design time) - A/B bit-exact + tok/s
-before any default-enable.
+Env gate unchanged: INK_MOE_FUSE=1, sk23-only layers (fused_ok).
+
+## MoE megakernel v2 VERDICT: DEAD END (2026-11-29, post-reboot A/B)
+
+Clean-GPU A/B (serve binary, 64-token decode, /tmp/megakernel_ab/run.log):
+- CORRECTNESS FAIL: logits hash diverges from unfused at step -1 (PREFILL,
+  first forward pass) - not accumulated drift. Greedy tokens still agreed
+  for the first 21 positions (argmax robustness), but logits differ
+  everywhere, so spec-verify would reject constantly.
+- NON-DETERMINISTIC: two fused reruns on the same prompt produce different
+  logits hashes each time (5d0a301b... vs 1761f8ab...) => a real race, not
+  a summation-order artifact. The park/closer protocol is logically closed
+  on paper (RMW ordering + CAS), so the residual suspect is Apple-GPU
+  device-scope memory visibility of the h_act plain writes behind relaxed
+  atomics+fences; debugging further is not worth it given the perf result.
+- PERF FAIL: fused wall 11.88s vs unfused 7.92s for the same 64 tokens
+  (-50%!). Two structural reasons: (1) fused forces the generic sk23 tiles
+  and CANNOT use the mm tiles (moe_gu_sk23_mm / indirect-dispatch), which
+  are the fast path for M>=1; (2) gu/dn overlap gains ~nothing on a part
+  that is 75-80% DRAM-bound - both phases stream the same weight bytes, so
+  overlapping them does not reduce the bottleneck resource; it only adds
+  ticket/park/drain atomic traffic. FUSEDBG counters were stable per visit
+  (ticket=1824 = 216*8 + 96 single-pass overfetch, parked=drained=72,
+  self=0), so the machinery itself ran as designed - it is the design that
+  does not pay.
+- CONCLUSION: MoE gu+dn fusion is a dead end on this hardware for BOTH
+  correctness-cost and speed. This closes the megakernel line per the
+  user's CB-server > megakernel priority; the dispatch-boundary bubble it
+  aimed at is small compared with batching gains (CB server: batching IS
+  the theoretical win - weight bytes amortize across batch rows, which is
+  the only way to cut DRAM cost per token on a DRAM-bound part). Keep the
+  env-gated code for reference; do NOT enable by default, do NOT invest in
+  layer-level fusion either (see lithos-metal note: wins were on dense
+  models at higher bandwidth).
 
 ## Architecture adaptation roadmap (user-prioritized, 2026-11-29)
 
@@ -2161,8 +2192,10 @@ via 127.0.0.1:7897 proxy, sess.trust_env=False).
 
 Current state:
 - CB server + fused argmax/cand verify: DONE, live on :8392 (#879 fixed).
-- megakernel v2 (park/handoff): committed 3f117e5 + 27e1128, env-gated,
-  UNVALIDATED - GPU wedged by v1's spin, needs reboot to test.
+- megakernel v2 (park/handoff): VALIDATED AND CLOSED - dead end. Post-reboot
+  A/B: non-deterministic race + diverges at prefill + 50% SLOWER than unfused
+  (mm tiles can't be used; DRAM-bound overlap pays nothing). See verdict
+  section. Focus moves to CB server per user priority.
 - nvfp4 Metal native: post-megakernel PR item (see nanoattention
   inkling_fast.metal for native-format MoE decode).
 - dspark-distill kernel: run.py reassembles 4-part upload automatically;
@@ -2175,9 +2208,17 @@ Current state:
 
 ## Architecture adaptation references v2 (2026-11-29, verified)
 
-**GLM-5.4 (arXiv 2611.25870, Nov 2026)** — direct sibling looped MoE, the
-closest public reference for our roadmap:
-- Structure: 78-layer net as 26L prelude + 28L loop block x2 + 24L coda.
+**GLM-5.4 (z.ai/blog/glm-5.4, released 2026-11-23; verified 2026-11-29)** —
+direct sibling looped MoE, the closest public reference for our roadmap.
+(Cite the blog — arXiv 2611.25870 is an unrelated finance paper; the loop
+facts come from the official release. arXiv 2602.15763 is the GLM-5
+foundation report, not 5.4.)
+- Structure: 78-layer net as 26L prelude + 28L loop block x2 + 24L coda;
+  tokenizer-free byte input; Muon optimizer; DSA everywhere interleaved with
+  sliding-window attention (SWA block 2048, 16 consecutive global).
+- Attention residual layers interleaved every 4 layers with an initial
+  value + damp gate (gated residual write; MuonClip for the training
+  instability this introduces).
 - Per-token gated residual writes at loop re-entry: initial pass writes a
   fraction of candidate state, later passes widen the gate - effectively
   loop-count-conditioned residual gating (same family as LCS + UpLoop below).
