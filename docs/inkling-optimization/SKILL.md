@@ -2367,3 +2367,20 @@ scatter (fused-MoE value is at M>=4).
 **mkserve/**: engine -> OpenAI+Anthropic+Ollama APIs, one port, byte-exact chat
 template, reasoning split via response_template; MK_PREFILL=fast|exact toggle.
 Reference for :8392 API surface.
+
+**mk_plan/slot mechanism detail (for porting to ink_moe_plan)**: one threadgroup
+of 128 threads = one per expert; vector uint4 loads over the 8K pair-index array,
+each thread collects its own expert's pair ids (cap KM); per-expert slot counts,
+vec4 prefix-scan in threadgroup smem, writes slot_e[]/slot_p[] (+0xFFFFFFFF pad).
+up/down kernels: grid = slots x (out_dim/R) simdgroups; each simdgroup decodes
+R weight rows ONCE and accumulates M pairs x R rows in registers; uniform branch
+on trailing pad pairs skips them (no padded compute); every pair keeps the 1-row
+fma order -> bit-identical. Combine kernel = fixed expert-order sequential fma
+(loads all 8 out rows first). Down-kernel wide variant RDN_WIDE=4 rows/simdgroup
+at K>=8 (-0.8ms @16 rows). metal::precise::tanh/exp for gate-exactness.
+Activations enter kernels as IEEE fp16 (11 mantissa bits > bf16's 8) and pass the
+reference gates — worth testing for our M>1 verify path.
+Port value vs our fused_sk23: slots amortize expert READS for multi-row passes
+(unique experts at K=8 ~64 of 128 -> ~2x less expert traffic vs per-pair
+scatter); static plan+slot needs NO cross-TG ordering at all (AGX-safe by
+construction, no park/drain protocol needed).
