@@ -3135,3 +3135,38 @@ INK_EE counters (fired/total/passes_run) now surface on the serve PROF line and 
 `gsm8k_eval.py --env KEY=VAL` passthrough + stderr tail in result json. Enables the pass-reduction
 quality/cost table (queue3) that FP-Solve's integration needs: baseline cost-per-pass measured,
 early-exit tau scan 0.9/0.95 vs control at parallel=1.
+
+## Wave 12b — trajectory audit + HF raw-loader root cause fixed (2026-11-29 night)
+
+### HF raw-safetensors garbage-output — ROOT CAUSED and fixed (f50d6a87a)
+
+The `--native` direct load of official HF safetensors (both hf-orig NVFP4 and hf-bf16) produced
+pure garbage while sq10.strata was fine. Root cause: **BF16 rank-1 norm vectors read as F32.**
+The HF checkpoint stores embed_norm/attn/mlp/input norms + q/rel l2_clip scales as BF16; the
+Metal/CUDA kernels declare `device const float*` for all of them; the squant packer upgrades
+these to FP32 ("exact FP32 for tiny sensitive control tensors, norms") so .strata packs were
+correct — the raw loader copied bytes verbatim instead. Embedding scale poisoned at the very
+first op ⇒ garbage regardless of everything downstream. Same bug class the GGUF loader had
+already fixed for mtp.safetensors on CUDA (ink_widen.hpp comment). Fix reuses that widen path:
+rank≤1/norm/bias + l2_clip.scale widened to F32 in the virtual Section-1 image. CPU manifest
+test 8/8 pass; mock 34/34 pass. Runtime A/B queued (gpu_queue4 leg1: sq10 vs hf-bf16 vs hf-orig
+output comparison on the same prompt).
+
+This unblocks: FP-Solve edited-weight evals through Metal, unbound-merge experiments, and the
+nvfp4-vs-sq10 quality comparison — all previously forced through the slow packer.
+
+### Trajectory run1 audit (sq10, OpenR1 hard subset, temp 0.6, gen 1024)
+
+115 rows: **87% hit the 1024-token cap; worst rows repeat the same 40-80 char chunk 20-49×.**
+GSM8K-level problems complete fine (mean ntok ~350 there); OpenR1-Math hard items loop.
+This is the SAME pathology Unbound/Prime's RL-LoRA targets (their truncation-at-4096 rate
+49.5%→5.7%). Consequences:
+1. The data is still the correct raw asset — repeat-heavy completions are the negative class
+   for a done-ness-rewarding LoRA stage, and draft distillation can filter downstream.
+   Do NOT fix in-engine at collection time (penalties distort the true distribution being aligned).
+2. Collection v2 needs: gen budget 3072 (their training cap), plus `stop`-annotation —
+   record finish reason (length vs eos) in the jsonl so truncation stats are measurable.
+3. sq10's repeat-proneness at temp 0.6 on hard math is now a measured baseline:
+   87% truncation at 1024 on OpenR1-hard vs Unbound's claim of 5.7% at 4096 post-RL.
+   This quantifies the value of the Prime-style LoRA training as a capability stage,
+   independent of the unbound-pack quality regression verdict (GGUF control still pending Huygens).
