@@ -15,7 +15,7 @@ TOKD = '/Users/sonder/dageno-modelbench/hf-orig'
 DATA = '/Users/sonder/dageno-modelbench/bench-data/math500.jsonl'
 
 PROMPT_FMT = ("Solve the following math problem step by step. End your solution with the final answer "
-              "in a LaTeX boxed expression, like this: \\boxed{answer}.\n\nProblem: {q}\n\nSolution:")
+              "in a LaTeX boxed expression, like this: \\\\boxed{answer}.\n\nProblem: {q}\n\nSolution:")
 
 
 def boxed_spans(text):
@@ -78,7 +78,7 @@ def main():
                 break
     jobs, meta = [], {}
     for i, r in enumerate(rows):
-        ids = tok.encode(PROMPT_FMT.format(q=r['problem']))
+        ids = tok.encode(PROMPT_FMT.replace('{q}', r['problem']))
         if len(ids) > 1500:
             continue
         rid = 'r%d' % i
