@@ -2617,3 +2617,13 @@ prefill-exclusion comparison flag off vs on (toks equal; accepted non-decr).
 Net now covers: prefix/ckpt/tail-role reuse, merged verify, shutdown races.
 Gotcha recorded: BGEN admission token rides the 'T ' control line before
 BADM, not 'BT ' — collection code must read both.
+
+## nvfp4 PR patch verified against live upstream main (2026-11-29)
+
+Fetched origin/main (c23477403), applied the diff in a scratch worktree:
+- codecs.metal: insert lands before "4. Inkling-2-Mini MoE Pipeline" anchor;
+  MSL compiles via MTL newLibraryWithSource, ink_linear_sf4_mv1 + mv export OK.
+- runner.h: p_lin_sf4_mv1/mv decl + init + FMT_SF4 dispatch before exit(2)
+  anchor — compiles clean (all deps kE2M1/e4m3_to_f32/simd_sum exist upstream).
+Patch + body in docs/inkling-optimization/patches/ is PR-ready; only the GPU
+A/B (bit-exact + tok/s) remains before opening.
