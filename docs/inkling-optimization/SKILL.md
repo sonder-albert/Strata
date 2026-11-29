@@ -2479,3 +2479,12 @@ latent experts is the only path, queued behind engram/loopgate.
   bitwise parity + megakernel A/B before any number is trusted (iron rules 1-2).
 - Design doc: docs/inkling-optimization/copy-proposal-design.md (queued after
   megakernel A/B + nvfp4 PR, before loopgate returns).
+
+## Post-reboot auto-chain ready (2026-11-29)
+
+1. megakernel A/B (megakernel_ab.sh, +copy-prop leg) -> bit-exact tokens+logits
+2. mzk engine bench (mkengine_bench.py, ctx 4096 for 32GB RAM, no-spec + spec)
+3. nvfp4 dense-SF4 PR (patch + body in docs/inkling-optimization/patches/)
+4. kaggle legs via watchdog (loopgate push on slot-free; engram/dspark fetch+eval)
+All arms via `screen -dmS watchdog ~/dageno-modelbench/watchdog.sh` + tty
+watchers. Rebuilt binary: ~/dageno-modelbench/strata-ink67-fp8/strata-inkling-metal.
