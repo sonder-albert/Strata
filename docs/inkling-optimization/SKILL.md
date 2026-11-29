@@ -4050,3 +4050,17 @@ hf-bf16 1116 tensors 键名/形状审计（纯 header 读取，不加载权重�
 6. **MMLU 用生成式口径（queue16 已是）可与 nokeep 89.6% 对照**；ARC-C 保留 lm-eval acc_norm 只作绝对参照。
 
 **已落地的对齐措施**：`--chat EFFORT`（官方 chat template 渲染，含 effort 注入，tokenizer 特符编码已验证 200002/200004/200010 正确解析）+ `--boxed`（nokeep boxed 指令 + vendored Apache-2.0 mathcheck strict/number 双评分）+ max-context 可配。**gpu_queue23 = canonical GSM8K**（chat0.9 boxed gen4096 temp0.6 seed42 n=150）。与 nokeep 的已知偏差（已记录）：无 cap-hit forced-answer 续写、全局 seed 而非 per-item crc32、n=150 非全量。
+
+## Wave 26b — unbound 2x2 bisect 判决（2026-11-30 02:03，gsm8k n=150 temp0.6 seed42 gen768 同协议）
+
+| 模型 | acc | 解读 |
+|---|---|---|
+| sq10 基线（queue8fix 控制） | 79.3% | 参照 |
+| x-**base-trunk**-**unbound-experts** | **90.7%** (91.3k tok, 49.5 t/s) | unbound 的 RL 增益几乎全在 experts：+11.4pp |
+| x-**unbound-trunk**-**base-experts** | **60.7%** (101.6k tok, 47.2 t/s) | unbound trunk + 不匹配 experts 显著劣化（-18.6pp） |
+
+**判决**：
+1. **conciseness-RL 的能力增益长在专家层**——这与机制一致：「干完活就闭嘴」是路由/专家行为而非 trunk 注意力行为。对未来自训 Prime-style adapter 的直接含义：**LoRA 目标层应该优先 experts**（unbound 自己的 r=32 就是 attn+experts，我们的 bisect 证明 experts 部分才是能力载体）。
+2. unbound trunk 单独无害还是有害无法从这两格分离（60.7% 是 trunk×experts 交互）；但纯 unbound 38.7%（旧二进制已折扣）说明完整 unbound 的包线上 trunk 才是复读/截断病的载体——专家增益被 trunk 病害淹没。
+3. **产品含义（重要）**：如果目标是在本地跑高质量推理，x-base-trunk-unbound-experts 这个 hybrid 本身就是候选生产模型（90.7% > sq10 79.3%）——但它 16.7GB（bf16-ish experts?）vs sq10 9.75GB，速度/显存权衡待测。hybrid 的 canonical 协议分数值得跑（排在 base canonical 之后）。
+4. queue10 第三腿（mx8requant）因 wave22 字节偏移故障静默跳过——不重跑，bisect 主问题已闭合。
