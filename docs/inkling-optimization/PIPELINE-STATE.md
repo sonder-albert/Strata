@@ -1,56 +1,64 @@
 # Inkling-2-Mini adaptation pipeline — state + ops runbook
 
-2026-11-29. Standing order: arch mods+adaptation → prompt/trajectory capture →
-infra/CB-server → draft alignment (LAST). Local = ai-infra only; >20GB train →
-Kaggle; Muon everywhere; after megakernel A/B → strata nvfp4 Metal PR.
+Updated 2026-11-29 23:00. Standing order: arch mods+adaptation → prompt/trajectory
+capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
+>20GB train → cloud (Kaggle now, rented platform pending); Muon everywhere.
 
-## Hard blockers
-- **GPU wedged** (Metal cmd buffer reaches `status=4`/enqueued, never completes;
-  ~40 `?E` zombies). Needs a **user reboot** — nothing local unblocks it.
-  Gates: all Metal A/B, megakernel, CB-server verify, nvfp4 PR.
-- **Kaggle 2-slot cap** — only 2 GPU kernels run at once; rest queue.
+## Current state (this hour)
 
-## Watchdog (screen `watchdog`, `~/dageno-modelbench/watchdog.sh`)
-Owns all legs, survives Codex restart, re-armed by a LaunchAgent on boot.
-- leg1: GPU-recover → `tools/megakernel_ab.sh` → `mkengine_bench.py`
-- leg2: slot-free push → loopgate → ctrlgate → dsa-graft → latentmoe
-- leg3: engram fetch+eval (`engram_eval_local.py`); tolerates transient error
-- leg4: dspark fetch+eval (`dspark_accept_eval.py`)
-- leg5: engram resubmit-if-lost (slot-aware) → pushes FIXED kernel on drop
+**GPU lane (M1 Max, post-reboot healthy)**: traj run2 collecting (gen3072,
+~105/200, ETA overnight) → run3 pilot queued (logprobs=1, n=40 QA gate) →
+queue8 (passcollapse forensics, raw_repro_fixed, passes*_fixed retest) →
+queue9 MATH-500 → queue10 unbound bisect → queue11 dspark promotion A/B →
+queue12 llama Prime → queue13 cross-pass KV 3-probe + VERROW near-tie →
+queue14 safety+fp8-byteprobe+EE → queue15 NIAH fp16/fp8.
 
-## Kernel queue + payloads (`kaggle-train/payload/`)
-Every payload loads via **AutoModelForImageTextToText → CausalLM fallback** —
-`inkling2_loop` is a COMPOSITE config; `AutoModelForCausalLM` raises
-"Unrecognized configuration class". All payloads + embedded kernels fixed.
-| kernel | payload | what | status |
-|---|---|---|---|
-| inkling-engram-graft | train_engram_cloud | engram adapter graft (n-gram mem) | running-but-doomed → leg5 resubmits fixed |
-| inkling-dspark-distill | run.py (manual nn.ModuleList) | dspark MTP distill | running, SAFE (no AutoModel) |
-| inkling-loopgate-adapt | train_loopgate_cloud | last-KV pass-skip + loop gates | queued |
-| inkling-ctrlgate-adapt | train_ctrlgate_cloud | per-pass gate-logit bias | queued |
-| inkling-dsa-graft | train_dsa_graft_cloud | DSA index proj, GLM-5 dense-warmup | queued, VERIFIED real-arch |
-| inkling-latentmoe-adapt | train_latentmoe_cloud | latent-space experts, CE+MSE | queued, train-not-convert |
+**Kaggle (2 slots full)**: loopgate + ctrlgate running. Queued: fpsolve-repl
+(含决定性 down2 arm, watcher auto-pushes on slot-free) → engram re-push
+(watchdog leg5, fixed kernel) → dsa-graft → latentmoe (watchdog leg2 order).
 
-## Payload gotchas learned (don't re-hit)
-- **autoload**: composite ckpt → ImageTextToText; traverse `model.model.language_model.layers`.
-- **dsa**: patches `eager_attention_forward` (module-global; get_interface returns
-  the default). NEEDS `attn_implementation='eager'`; `module.is_sliding`/`layer_idx`
-  select the 20 SWA layers; index proj shared across the layer's 3 passes.
-- **latentmoe**: `svd_basis` uses per-layer GRAM `Σ(GᵀG+RᵀR)`/`Σ(D·Dᵀ)` + eigh —
-  NOT stacked SVD (infeasible ~7M×2304). Verdict (measured): weights full-rank +
-  activations mid-rank → TRAIN-from-scratch, not convert; LATENT_DIM=900.
-- **engram**: `/kaggle/working` is 20GB — bf16 ckpt(26G)+fp16 tables(31.6G) →
-  `/tmp` (8TB overlay, non-resumable). Hy4 donor HF gated → ModelScope stream.
-- **loopgate/ctrlgate**: two-rollout (A=no-grad last-KV capture, B=grad swap);
-  patch `DynamicCache.update`/`update_conv_state`/`update_recurrent_state`.
-- Optimizer: self-contained `Muon` (Newton-Schulz ortho) on all matrices.
+**Colab**:全站 GPU 容量危机 (since 11-17, official acknowledgment); gpuacq
+daemon (screen `gpuacq`) hunting T4, auto-bootstraps on acquisition —
+check ~/dageno-modelbench/colab/gpu_acquire.done.
 
-## Reference numbers
-M1 Max ~31 tok/s no-spec, ~42 dspark; ~75-80% DRAM-bound. SWA=1024 ring
-(`pos & 1023`), 44 visits; global=16. attn_res block=6. loop core layers 6-17 x3.
-IndexShare/DSA absent in Inkling (SWA+global only) — DSA is a NEW graft.
+**Upstream PRs open (7)**: #7215 KV-page-width, #7225 hold-budget, #7233
+shared-prefix, #7246 batch-EOS, #7247 DFlash2-MLX, #7458 NVFP4-SF4,
+#7492 cuda-build-hostobjs. Pending: safetensors-widen (needs queue8
+raw_repro_fixed evidence).
 
-## Reboot checklist
-1. Reboot → watchdog leg1 auto-runs megakernel A/B (bit-exact + fused) → mzk bench.
-2. A/B passes → open nvfp4 dense-SF4 PR (patch staged, verified vs origin/main).
-3. engram/dspark evals land via legs 3/4; queued grafts drain via leg2.
+## Settled verdicts (do not reopen)
+LoopCD shelved. LoomKV dead. LatentMoE conversion dead (train-only).
+megakernel dead (slower+divergent). SWA→DSA negative. unbound pack innocent.
+fp8 KV ADOPTED (65.3% vs 68.7% noise; memory halves). fp16 regression
+root-caused+fixed (fp8-commit pointer arithmetic; fp16 control 68.7% confirms).
+HumanEval 57.3% post-fix. dspark distill verified (prefix_run 0.77→1.088).
+Variable-pass collapse directionally real, numbers pending passes*_fixed retest.
+
+## Key wave-14..18 inputs
+- GLM-5.4 = industrial loop flagship: per-pass gate is loopgate/ctrlgate's
+  750B control group; damp-gate form x_r = x_{r-1} + β(h−x); ARLoop 2611.05234
+  validates windowed attn-res + fixed passes; KV-not-growing-with-loops =
+  industry consensus (5 independent sources).
+- Prime/GRPO recipe: explicit loop penalty OFF; group contrast does the work;
+  Tinker REJECTED by user → platform migration plan in
+  research/prime-replication-platform-plan.md (route A: NeMo RL LoRA on
+  rented A100; route B: handwritten GRPO; DPO fallback).
+- FP-Solve: oneshot mode is the only feasible tier on T4 and is legitimate;
+  layerwise-vs-oneshot is a paper-unreported ablation our kernel measures.
+- Engram: 31.6GB/layer CONFIRMED byte-exact (16 tables × 96dim/head);
+  mixture 60/30/10 fineweb/openr1/openmathinstruct staged in payload.
+
+## Infra assets landed today
+PassComposer cut1+cut3 (mock 39/39, 12-scenario byte-identical).
+GRPO logprobs (f7cee8d22, mock 44/44): GEN logprobs=1 → 4-field T rows.
+openai_adapter.py (lm-eval path). niah_eval.py. dspark_speedab.py (queue11
+vacuous ref fixed). crosspass_kv_probes.py + queue13. gate_behavior_probe.py
+(staged in kaggle payload, GLM division-of-labor measurement).
+bench-coverage-plan.md. De-branded (independent OSS since today).
+
+## Ops rules (unchanged iron rules)
+No weight-loading process concurrency. screen -dmS for long tasks. No rm -f
+(rename .invalid). zsh -n before queueing; `$PY /dev/stdin` never `$PY -`.
+STRATA_METAL_KEEPALIVE_MS=0 for evals. Greedy byte-identical across paths.
+A gate that can't fail isn't a gate. push: git -c http.proxy=http://127.0.0.1:7897 push.
+Hub doc: this SKILL.md; personal skill: ~/.codex/skills/loop-model-inference-optimization/.
