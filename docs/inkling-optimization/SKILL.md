@@ -4017,3 +4017,12 @@ hf-bf16 1116 tensors 键名/形状审计（纯 header 读取，不加载权重�
 - venv-py311(torch 2.15+cu132/transformers 5.24.1)就绪
 - attn_res sm80 移植三件套就绪（torch 参考 CPU 冒烟已过/triton 待 GPU 验证/apply_patch 集成）
 - **A800 启动前置全部满足**——剩余唯一工程：sglang 环境预建（免费 CPU 上 pip 安装，不烧付费时间）
+
+### Wave 24 补充：AI Studio 持久性真相——无人值守停止 1h 即 wipe（2026-11-30 01:15，代价 80 分钟重做）
+
+**修正 wave22 的乐观结论**：Noether 验证的「work 盘跨 schedule 持久」只在**分钟级手动 stop→start** 窗口内成立。2026-11-30 01:00-01:12 实例无人值守自动停止约 1 小时后手动重启，**work 盘全空**——bf16 52.8GB、hf-orig 19.5GB、venv-py311、dflash2、sglang-main 全部丢失。data 盘依旧不持久。
+**新运营纪律**：
+1. 免费 CPU 实例上必须常驻 keep-alive 进程防 idle 自动停止
+2. 所有资产重建/下载完成后必须**立刻**衔接 A800 开机（分钟级窗口），不允许中间过夜
+3. A800 会话设计为连续 batch（12-16h 不间断），下载+转换开销只付一次
+4. 长期持久化方案待查：AI Studio dataset 挂载（data/datasets 是只读挂载点，个人 dataset 创建 API 的配额未知）——在确认前不依赖任何跨停止持久性
