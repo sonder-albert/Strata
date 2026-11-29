@@ -2605,3 +2605,15 @@ shared-State shutdown fix (QUIT+stdin-close races, 0 exit every time),
 tail-role checkpoint positioning, shared-prefix reuse, merged decode+prefill.
 All serve.h ports now carry a GPU-free regression path; remaining upstream
 divergence is deliberate (M5 Max opt-in lane, DFlash2-only policy).
+
+## Mock drafter + merged-verify regression (2026-11-29, 25/25 PASS)
+
+ink_prefix_mock gains INK_TEST_DSPARK=1: a deterministic drafter that predicts
+the mock model's own argmax chain (accepts everything) — exercises chain
+draft, merged forward_batch verify, per-slot emit, draft counters, and the
+spec_batch_prefill flag with zero GPU. test_shared_prefix.py MergedVerify
+class: (a) identical tokens vs cold solo at same max_new + drafts>0, (b)
+prefill-exclusion comparison flag off vs on (toks equal; accepted non-decr).
+Net now covers: prefix/ckpt/tail-role reuse, merged verify, shutdown races.
+Gotcha recorded: BGEN admission token rides the 'T ' control line before
+BADM, not 'BT ' — collection code must read both.

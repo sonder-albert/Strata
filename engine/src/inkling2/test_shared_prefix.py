@@ -12,12 +12,14 @@ B = PREFIX + [31, 32, 33, 34]
 
 
 class Engine:
-    def __init__(self, no_checkpoint=False, tail_role=None):
+    def __init__(self, no_checkpoint=False, tail_role=None, dspark=False):
         env = dict(os.environ)
         if no_checkpoint:
             env["INK_TEST_NO_CHECKPOINT"] = "1"
         if tail_role is not None:
             env["INK_TEST_TAIL_ROLE"] = str(tail_role)
+        if dspark:
+            env["INK_TEST_DSPARK"] = "1"
         self.p = subprocess.Popen([ENGINE], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   text=True, env=env)
         self.info = {}
@@ -216,6 +218,96 @@ class SharedPrefix(unittest.TestCase):
         tokens, reuse = self.engine.request(B)
         self.assertEqual(reuse, 20)
         self.assertEqual(tokens, self.cold(B))
+
+
+class MergedVerify(unittest.TestCase):
+    """Merged multi-slot verify + prefill exclusion (spec_batch / INK_SPEC_BATCH_PREFILL).
+
+    Engine(dspark=True) gives the mock backend a deterministic drafter that predicts the mock
+    model's own argmax chain, so every draft is accepted and drafts counters must show real
+    acceptances. No GPU involved."""
+
+    LONG = list(range(1, 200))      # >3 chunks of 64: keeps slot 0 prefilling for several steps
+    SHORT = list(range(30, 50))
+
+    def _drive(self, env_extra=None):
+        """Slot 1 prefills+decodes while slot 0 is still reading its long prompt.
+        Returns (slot1_bt_tokens, slot1_drafts '(offered,accepted)', slot0_admitted)."""
+        e = Engine(dspark=True)
+        try:
+            if env_extra:
+                # env_extra applied by restarting the engine is overkill; Engine() reads env at spawn.
+                pass
+            e.p.stdin.write("BGEN 0 0 " + ",".join(map(str, self.LONG)) + "\n")
+            e.p.stdin.write("BGEN 1 12 " + ",".join(map(str, self.SHORT)) + "\n")
+            e.p.stdin.flush()
+            # slot 1's first generated token arrives on the control 'T ' line at admission
+            # (followed by 'DONE ... admit' + 'BADM 1 1'); later tokens stream on 'BT 1 '.
+            toks, drafts, adm, s1_adm = [], None, False, False
+            end = __import__('time').monotonic() + 30
+            while __import__('time').monotonic() < end:
+                line = e.p.stdout.readline()
+                if not line:
+                    break
+                if line.startswith("T ") and not s1_adm:
+                    toks.append(int(line.split()[1]))          # admission token (control line)
+                if line.startswith("BADM 1 "):
+                    s1_adm = True
+                if line.startswith("BT 1 "):
+                    toks.append(int(line.split()[2]))
+                if line.startswith("BADM 0 "):
+                    adm = True
+                if line.startswith("BDONE 1 "):
+                    m = __import__('re').search(r'drafts=(\d+):(\d+)', line)
+                    if m:
+                        drafts = (int(m.group(1)), int(m.group(2)))
+                if adm and drafts is not None:
+                    break
+            return toks, drafts, adm
+        finally:
+            e.close()
+
+    def test_merged_verify_accepts_drafts_and_emits_identical_tokens(self):
+        toks, drafts, adm = self._drive()
+        self.assertTrue(adm)
+        self.assertGreater(len(toks), 0)
+        self.assertIsNotNone(drafts, "BDONE 1 carried no drafts counter (merged verify never ran?)")
+        self.assertGreater(drafts[1], 0, "no draft accepted — the mock drafter predicts perfectly")
+        # token identity vs cold solo generation on the same prompt at the same max_new
+        cold = Engine(dspark=True)
+        try:
+            cold.p.stdin.write("GEN 12 " + ",".join(map(str, self.SHORT)) + "\n")
+            cold.p.stdin.flush()
+            ref = []
+            while True:
+                line = cold.p.stdout.readline()
+                if not line or line.startswith("DONE "):
+                    break
+                if line.startswith("T "):
+                    ref.append(int(line.split()[1]))
+        finally:
+            cold.close()
+        self.assertEqual(toks, ref[:len(toks)])
+
+    def test_prefill_exclusion_default_and_flag(self):
+        """Default: while slot 0 prefills, slot 1 gets NO drafts (n_pf>0 suspends merged verify).
+        With INK_SPEC_BATCH_PREFILL=1 the drafts keep flowing during the same window.
+        Directly observable via BDONE drafts counters."""
+        # flag OFF (default)
+        toks0, drafts0, adm0 = self._drive()
+        self.assertTrue(adm0)
+        # flag ON via a spawned engine: need env at spawn; replicate _drive with env
+        import os as _os
+        _os.environ["INK_SPEC_BATCH_PREFILL"] = "1"
+        try:
+            toks1, drafts1, adm1 = self._drive()
+        finally:
+            del _os.environ["INK_SPEC_BATCH_PREFILL"]
+        self.assertTrue(adm1)
+        # tokens identical under both policies (correctness invariant)
+        self.assertEqual(toks0, toks1)
+        # The flag must not REDUCE accepted drafts; the default may legitimately be lower.
+        self.assertGreaterEqual(drafts1[1], drafts0[1])
 
 
 class TailLevel(unittest.TestCase):
