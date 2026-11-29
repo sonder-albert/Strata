@@ -27,11 +27,13 @@ What exists and works:
 - BSTAT/PSTAT telemetry, traj_log (INK_TRAJ_LOG) for adapt data
 
 Known defects / missing:
-1. **Verify rows only run inside a slot's own spec pass.** Cross-slot
-   merged verify (spec_batch) was broken (host-verify distribution
-   shift; post-fix note: block path byte-equal but not faster, and
-   probe showed near-tie prob<0.4 flips). This is THE reason decode
-   passes don't absorb verify work from other slots yet.
+1. **Merged verify exists but is prefill-exclusionary.** `spec_batch`
+   (default ON since 711a88c25): all slots draft via `dspark_draft`,
+   ONE `forward_batch` verifies every chain — output coherent, near-tie
+   prob<0.4 flips remain (not byte-exact vs sequential). The real gap:
+   the merged-verify gate `n_pf == 0 && n_dec == n_active` means ANY
+   prefilling slot suspends speculation for every decoding slot —
+   decode+prefill never share a pass under spec.
 2. **No content-addressed prefix cache.** Prefix reuse is per-slot
    lineage only; two requests sharing a system prompt on different
    slots re-prefill fully. mk_target hashes 512-token blocks with
@@ -86,10 +88,10 @@ decode rows unbounded (1/slot), prefill fills to `token_budget`.
 
 | # | Item | Gate | Payoff |
 |---|------|------|--------|
-| 0 | Verify-row numerics audit: StepBatch already carries per-row (slot,pos,tok,want_logits) — the bug is in verify-row logits distribution (prob<0.4 near-tie diff protocol per SKILL.md 2026-11-28) | precondition for any merge | unblocks 3 |
+| 0 | Verify-row near-tie numerics: prob<0.4 argmax flips between batched and M=1 rows (documented 2026-11-28); StepBatch already carries per-row (slot,pos,tok,want_logits) — pure numerics diff protocol, no API work | precondition for byte-exact claim on 3 | unblocks full merge |
 | 1 | PassComposer v1: decode+prefill row merge only (no verify); byte-exact check vs today | A/B bit-exact | scheduling headroom |
 | 2 | SNAP snapshots + snapshot-aligned rollback | unit: rollback(63,64,65) equivalence | unblocks 4,5 |
-| 3 | Verify-row merge across slots (spec_batch fixed, not revived) | bit-exact + acc% unchanged + tok/s | the real CB win |
+| 3 | Verify+prefill concurrent merge: drop the `n_pf==0` exclusion so verify rows ride with prefill chunks | bit-exact + acc% unchanged + tok/s | the real CB win |
 | 4 | Prefix cache hash chain (512 blocks) | hit-rate counter on traj traffic | TTFT on shared sys prompts |
 | 5 | Preemption policy | queue-depth bench | tail latency under overflow |
 | 6 | (far) device-side scheduler | only if host sched shows in TPROF | dispatch overhead |
