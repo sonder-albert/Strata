@@ -4155,3 +4155,23 @@ q14 双腿落定:ee0.95 = 80.0% @ 28.0 tok/s(1717s);ee0.98 = 80.0% @ 28.5 tok/s(
 2. **同步正确**——run_graph_range 对 command buffer waitUntilCompleted 后才返回,host 读 b_argmax_p 无竞争。
 3. **唯一剩下的解释:top1prob ≥ 0.95 在数学推理生成中天然稀有**。EE 检查点在 pass 末尾(core-end、coda 前),中间 pass 的 top-1 概率分布在非平凡数学 token 上很少到 0.95(重复/计数类 token 才常见)。这把 EE 从「bug」重新归类为「机制性弱杠杆」:即使激活,它只在已经很容易预测的 token 上省 pass——那些 token 本来就不是成本瓶颈。
 4. **EE 方向降级**:不作 decode 优化杠杆追求;tau=0.5 的 queue28 探针结果用于量化「到底多稀有」(firing rate 数据点),但不再投入引擎 debug。pass-reduction 的真正希望仍在 FP-Solve(variable-pass,训练侧)而非 confidence 早退(免训练但触发面太窄)。此判决若 q28 firing rate 异常高则回滚重审。
+
+## Wave 28 — 引用链修正 + MacPaw/LoopSpec 逐行判决(2026-11-30,Carver,research/survey-wave28.md)
+
+**引用链修正(wave27 三处错误,必须修订):**
+1. arXiv 2609.06975 不是 LoopSkim 也不是 Apple+EPFL——是数学论文,编号张冠李戴。
+2. 真实文献图景:**LoopSpec**(2609.17184,SNU+KAIST,浅 pass 读出当 draft 深 pass 验证,最高 6.83×);**LoopSkim**(2611.19896,浙大,"1.5-1.7×"实为它相对 LoopSpec 的比值,不是绝对加速);**Floodgates**(2611.33896,EPFL+UMD+KAIST,LoRA 训练方案,最高 7.5×,唯一 EPFL 署名)。不存在"Apple+EPFL 免训练 1.5-1.7×"这篇论文。
+3. MacPaw 真实编号 **2610.31479v1**(2603.13296 是错误关联)。
+
+**MacPaw 判决:不能推翻我们的方向,反而两处印证。**
+- 测试矩阵:MLX × 6 方法 × Qwen3-4B/8B **密集模型**,batch=1。无 MoE、无 loop、无 merged-verify/copy-prop——我们形态完全在矩阵外,且差异方向有利。
+- 负结果机制与我们 dspark 异常**同因**:verify 宽度成本近线性(DDTree 接受 3.45 tok/轮 decode 却 156.7→61.4)。说明这是 Apple Silicon batch-1 verify 的**系统性结构问题**而非某 runtime artifact——expert scatter/kernel serialization RCA 方向与其 cost model 一致。
+- **Table 4 直接反驳"本质无效"论**:Qwen3-8B-4bit 换 small-M kernel 后 k=7 从 0.99×→1.13×——符号翻转只需 verify kernel 轻微 M 摊销改善。t(8)/t(1) stock ≈4.9-5.1,寄存器复用后 4.1-4.5。
+- 正例条件(baseline 慢+权重读取贵+kernel M 摊销)恰好是 SQ-10 处境。但 MoE expert scatter 放大效应他们零覆盖,**是我们独有的未测风险**(2610.34440/2607.12696 是唯一理论锚)。
+- 他们 verify 开销无 kernel-level profiling——我们的 planner_recalib.py + verrow 管线正好是补这个空白的测量手段。
+
+**LoopSpec 家族判决:shallow-logits 先验几乎必然死刑,机制性。**
+- Ouro(R=4) pass-1 一致率 85%+、Raven(R=32) r=1 即 >86%——但 Floodgates Fig.4 给出机制解释:这是 **all-depth-supervision 训练出来的属性**(deep cache+adapter training 都 essential),Ouro 在错误 cache 条件下 88%→33%。
+- Inkling 固定 3-pass 无此训练,离线探针实测 pass-2 中段一致率仅 1.9-2.4%——40 倍差距是训练史差异不是测量矛盾。q27 INK_HTAP 探针价值降为**终局确认**;宽2链统计若意外 >15% 则是重大反常需要复查 tap 语义。
+- 若未来做浅深度草稿,唯一先例路线是 Floodgates 式 adapter 训练,**并入 dflash2 重训线**,不单独立项。
+- "recurrent baseline 只有 1.15-1.25×"系误读:那是 LoopSkim 的每-loop 开销比,LoopSpec 实际报告 2.5-6.8×。
