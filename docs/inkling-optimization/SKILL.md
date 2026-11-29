@@ -3792,3 +3792,20 @@ suitable for GRPO (previous run1 unusable: 32% repetition loops, no finish reaso
 1. A800 打通后第一件事跑官方镜像 accept-length 复测（半天）——若复现 4.8+，Metal 移植立项提前
 2. 权重已下载 ~/dageno-modelbench/dflash2-analysis/（990MB），sglang patch 已存
 3. 不做平行训练：incoai 已训好且 Apache-2.0，自有化训练（dflash2_train.py）只有在接受率对 sq10 量化 target 分布偏移失效时才启动
+
+### Wave 19 勘误（30 分钟后自查）：DFlash2 Metal 门控深挖改变了结论
+
+进一步核对上游 main（8db8753d5，0.1.71）：`ink_metal_dflash2.{h,metal}` **存在于上游**（9bdc12b26 加入，694+864 行），不在我们 fork 纯粹因为 inkling-metal-opt 从更早的点分叉且后续没移植。但上游自己对它的门控极严（ink_metal_runner.h:990-1003 原话）：
+
+- **只在 Apple M5 Max + 64GiB + 16KiB-aligned SQ-20 pack + 非 exact 模式下加载**，其他一切硬件/包格式直接禁用——哪怕 --draft 显式要求
+- 上游 M5 Max 实测：**4K/8K 文档 decode 掉 9-12%、prompt 掉 25%**，只有 code/json/tool 类结构化文本受益；老 SQ-20 pack 接受率为零（测过）
+- 上下文 ≥3072 的 prompt 根本不喂 drafter（kMetalDflash2CtxCut）
+
+**为什么 H200 数字和 Apple Silicon 不可比**：H200 上 accept-len 4.9 带来 2.7× 是因为 HBM 带宽 ~4TB/s、verify marginal cost 低；M1 Max 上 verify 一个 token marginal ~15ms/row（实测），block=8 每 verify 步最多 7 个候选行——verify 成本随块线性放大，accept <5 就是净亏。这正是"DRAM-bound 硬件上 block-diffusion 经济学反转"的直接体现。
+
+**修正后的决策**：
+1. 不立项 Metal 移植——上游在自己最强的硬件上都只在窄场景启用，我们没有证据基础推翻
+2. incoai 权重的价值留在**接受率对标**：sq10-dsparkdistill 的 prefix_run 1.088 与 DFlash2 的 4.8-4.96 差距说明 MTP 对齐还有数倍空间——这是 queue11 转正 A/B 之后 draft 对齐阶段的输入
+3. A800 复测仍然值得做（验证 accept 数字真实性 + 作为 draft 对齐的北极星指标），但不阻塞任何 Metal 工作
+4. 我们的逆向 arch-spec（dflash2-arch-spec.md）若未来重启，训练目标应瞄准**接受 len ≥5** 而非复刻 incoai——因为在我们的硬件上 4.9 才刚回本
+
