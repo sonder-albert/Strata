@@ -3364,3 +3364,42 @@ The trunk/expert bisect (queue10) now has a cleaner hypothesis space.
 
 Note: HF w13 row layout = gate rows even indices, up rows odd (rg=2r, ru=2r+1) — matches the
 kernel's indexing exactly (sf4_w13_chunk_s lines 2485-2489).
+
+## Wave 13e — failure-mode forensics + MX8 validation + protocol corrections (2026-11-29 night)
+
+### MX8 expert kernel decode — VALIDATED (same GGUF cross-quantization method)
+
+Layer-20 expert-0 w13 rows correlate at r=0.9973-0.9976 with GGUF rows under the correct
+permutation, near-zero otherwise; std ratio ~1.000. **Both expert decode paths (SF4 nvfp4
+and MX8 mxfp8) are now proven numerically correct.** Kernel-guilt for the unbound regression
+is eliminated as a leading hypothesis. tools: /tmp/sf4_cv4.py, /tmp/mx8_cv2.py (ad-hoc).
+
+### Failure-mode correction: unbound answers are WRONG, not unfinished (in-strata)
+
+Huygens' GGUF analysis showed unbound-GGUF's gap partly comes from truncation verbosity
+(37% rows lack `####` within 320 tokens; 68.1% accuracy among completed rows). The strata
+unbound eval does NOT share this pattern: 145/150 rows hit the 320 cap for BOTH models
+(sq10: 122/150), mean ntok nearly identical (318.5 vs 307.6), and failed rows mostly have
+extracted-but-wrong answers (e.g. pred=1 vs gold=3). Verbosity is a shared GSM8K-protocol
+artifact of this model family at temp 0.6, not an unbound-specific defect, and it does not
+explain the -18.6pp GGUF-vs-strata gap. The regression is real math degradation in the
+strata execution path of unbound weights — reinforcing the trunk/experts bisect as decisive.
+
+### Protocol normalization fix queued
+
+All redo-chain evals use gen 768 (deliberate: measure capability, not truncation), but the
+68.7% baseline was measured at gen 320 — cross-protocol comparisons would be invalid.
+queue8 now includes a passes3/gen768 control leg so the INK_PASSES table and all future
+gen-768 experiments have a proper same-protocol baseline. Lesson recorded: any eval-protocol
+change (gen budget, prompt format, extraction rule) requires re-baselining in the same commit.
+
+### Open question narrowed by GGUF provenance
+
+Correlation nvfp4-vs-q4K at 0.997 is ABOVE what two independent 4-bit quantizations of the
+same fp32 weights should produce — suggesting GGUF was converted from the SAME nvfp4
+checkpoint (nvfp4 noise shared), not from independent bf16 masters. If true:
+- nvfp4 noise cannot explain GGUF-57.3% vs strata-38.7% (both implementations carry it);
+- the degradation is then almost certainly in how strata executes unbound's TRUNK values
+  (attention/controllers/loop semantics), since experts decode correctly and share noise;
+- x-unbT-baseE scoring HIGH would confirm; x-baseT-unbE scoring HIGH would refute and
+  re-open the expert-content theory. The bisect remains the right experiment either way.
