@@ -3763,3 +3763,11 @@ suitable for GRPO (previous run1 unusable: 32% repetition loops, no finish reaso
 **张力记录**：loop 训练缩短 CoT 10-14% 但 marathon-thinking 倾向仍在——GRPO 奖励设计需要专门测量这个权衡，不能假设缩短=成功。
 
 **生态机会**：llama.cpp 不支持 loop、无 dense→loop 转化工具链、GLM retrofit 配方不公开——strata 自研推理栈+Inkling 开放性是稀缺资产；上游贡献（已有 7 个 open PR）正当时。
+
+## Wave 18 — FP-Solve 成本结构核实:oneshot 模式已在 kernel 内（2026-11-29 23:00）
+
+**eelbaz 原版是严格逐矩阵级联**:168 矩阵 × 6 batch ≈ 1000 次全模型 4-pass 前向（每编辑一个矩阵重跑全部 batch)。这在 H100 以下硬件上不可行——论文 353s 数字只在 H100+grouped_mm+短序列成立。
+
+**我们的复刻 kernel 已有三档模式**（fpsolve_repl.py):`oneshot`(2 次前向，同步求解，Gram 矩阵一次性收集）/`layerwise`(13 次前向，层间级联）/`faithful`（完全复刻 eelbaz 逐矩阵）。kernel 按 probe sweep 时间自适应选择（est<150min 用 layerwise 否则 oneshot)。T4 上几乎必然落 oneshot——**这不是降级而是该硬件上唯一可行档位**,layerwise/oneshot 的对照数据恰好是论文未报告的重要消融（级联性对修复效果的贡献度）,kernel 结果出来时值得单独分析。
+
+**意义**：变 pass 生死判决（down2 arm）不受成本结构威胁——oneshot 的求解语义本身合法（X/Y 均来自原始模型，误差来源是并行编辑的交互项而非级联本身）。若 down2 失败，第一个该问的问题是 oneshot vs layerwise 而非放弃路线。
