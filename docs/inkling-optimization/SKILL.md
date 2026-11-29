@@ -3709,3 +3709,19 @@ Inkling-2-Mini is a ~27B looped MoE; 57.3% pass@1 on completion-only HumanEval i
 with its size class. The run2 trajectory collection (gen3072, reward-judge compatible
 format, fixed finish field) is now running on the corrected engine — the first dataset
 suitable for GRPO (previous run1 unusable: 32% repetition loops, no finish reasons).
+
+## Wave 14 — survey wave 12: GLM-5.4 是 loop 架构的工业旗舰存在性证明（2026-11-29 晚）
+
+调研报告：`research/survey-wave12.md`（19.5KB，Turing agent，所有 arXiv 编号经官方页面核验）。
+
+**对项目方向的四项直接影响：**
+
+1. **loopgate/ctrlgate 获得 750B 工业对照组。** GLM-5.4（z.ai 官方博客 2026-11-23，750B sparse MoE，中段 28 层×2 pass）用 per-pass per-token gate 解决 hidden-state 覆写 norm 爆炸，训出「pass-1 保守写 / pass-2 全开写 / 难 token pass-1 更激进」的分工。我们的 ctrlgate（additive per-pass bias on model's own message gate）结构同构、规模 442k params——Kaggle 上 loopgate/ctrlgate 两个 adapt 实验的理论背书从"推测"升级为"旗舰已验证方向"。且 GLM-5.4 是 **continued-training 转换**而非从头训练——证明 loop 化可以后训练获得，支持我们的 graft/adapt 路线。
+
+2. **跨 pass KV 复用从空白变为三独立收敛。** GLM-5.4 官方：pass-2 免费复用 pass-1 稀疏 attention index + 跨 pass 共享稀疏 KV + 本 pass 128 滑窗补充（「多跑一遍的 KV 成本=一个滑窗」）。Looped Latent Attention (2607.15456)：loop 轴 K/V 低秩短轨迹，可压缩但**不能坍缩成单一状态**。BeNice! (2610.31633)：contractive residual dynamics 是 KV-shareability 成因。MELT (2605.07721)：门控共享 KV。**行动升级：crosspass-attn 测量改为三探针实验**（loop 轴奇异值谱 / pass-3-KV-for-pass-1-query / index 重合度），排进 GPU 队列（forward-hook 级成本）。现有测量（mass 0.76+ 全局层、SWA recency 驱动）与文献一致。
+
+3. **DSpark backlog 新项：drafter 蹭 target 稀疏选择。** DFly2 (2611.34776) 实测 DS-V4.1-Flash 早一步稀疏选择覆盖后续 ~90%；drafter 不维护自己 cache 直接蹭 target 的 sparse index——draft 对齐阶段的架构选项。
+
+4. **优化器定案：loopgate/ctrlgate（dense 小矩阵）用标准 Muon；LoRA-GRPO 阶段用 PoLoRA (2607.17620, 1.2-1.7x step 效率)。** Sparrow 无公开后续。
+
+**警示：本波发现至少 6 个流传的 arXiv 编号张冠李戴**（如 "GAAC 2611.32594" 实为超图 Ramsey 论文）——survey-wave12.md 末尾有完整勘误表，引用旧编号的笔记必须重指。memory-augmented loop 方向 H2 2026 文献停滞，engram 工程计划不变。
