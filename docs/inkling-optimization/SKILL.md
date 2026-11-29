@@ -4175,3 +4175,9 @@ q14 双腿落定:ee0.95 = 80.0% @ 28.0 tok/s(1717s);ee0.98 = 80.0% @ 28.5 tok/s(
 - Inkling 固定 3-pass 无此训练,离线探针实测 pass-2 中段一致率仅 1.9-2.4%——40 倍差距是训练史差异不是测量矛盾。q27 INK_HTAP 探针价值降为**终局确认**;宽2链统计若意外 >15% 则是重大反常需要复查 tap 语义。
 - 若未来做浅深度草稿,唯一先例路线是 Floodgates 式 adapter 训练,**并入 dflash2 重训线**,不单独立项。
 - "recurrent baseline 只有 1.15-1.25×"系误读:那是 LoopSkim 的每-loop 开销比,LoopSpec 实际报告 2.5-6.8×。
+
+## Wave 28b — niah 槽位 key 哑弹事故 + OPD-A 入队(2026-11-30)
+
+**事故(q15 fp16 腿作废,已修复)**: niah_eval.py 并行槽位管理 key 不匹配——`act` 存裸 rid(`L512_D10`),DONE 时 discard 带前缀的 `n_L512_D10`,discard 永远无效。前 4 个 job 完成后槽位永不释放,engine 空等 stdin 33 分钟,无任何报错。与 zsh 字节偏移事故同型:**harness 死锁的表现不是错误而是沉默**。方法论补充:长跑 eval 应该有进度心跳输出(每完成 N 个 case 打一行),沉默超过预期单 case 时间 ×2 即触发人工检查。修复 commit 196f5afec 之后;fp16 腿由 gpu_queue15fix.sh 链在 q15 后重跑(fp8 腿在修复后的脚本下运行,不受影响)。
+
+**OPD-A smoke 入队(q29,Wegener 制品)**: 两阶段探针测「draft-induced context 是否本身压塌 pos1/pos2 acceptance」。Phase C 从自由流量 verrow 采集 anchor(首个拒绝位的错误 token);Phase P 构造 gold ctx(同终点零污染)vs induced ctx(draft 自条件 chain,迭代深化 depth 1-3)同步对跑,测首个 verify 窗口的 ok 标志。预注册判决:depth1 induced pos1 相对 gold 降 >30%(anchor≥20)⇒ OPD-B on-policy 重训立项;未超 ⇒ mechanism_not_confirmed,不得资助。CPU 冒烟 8/8 anchor 全链通过。输出 research/opd-a-smoke/results.json。
