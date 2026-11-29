@@ -2500,3 +2500,24 @@ attention_t. IndexCache=skip-indexer-on-layers (retention), ADIndex=distilled
 layer-adaptive indexing, SPIN=index-on-index sparsity. NOT the bottleneck at
 Inkling's 4K ctx (weight-bound); candidate only if ctx grows or if a single
 index can serve all 3 loop passes (needs INK_TRACE index-correlation check).
+
+## ctrlgate kernel staged (2026-11-29): pass-bias on existing message gates
+
+`kaggle-ctrlgate/` (staged, watchdog pushes it when a slot frees after
+loopgate). Implements adapt option 1 from the arch-discovery note: additive
+per-pass biases on the checkpoint's OWN `Inkling2LoopMessageGate` logits —
+
+    forget_gate  = tanh(forget_gate_proj(gh)  + bias_forget[k])
+    message_gate = tanh(message_gate_proj(gh) + bias_msg[k])
+
+k = pass slot (0: pass-1 messages, 1: pass-2; pass 0 has no messages and is
+untouched). 48 gates x 2 passes x 2 logits x 2304 = ~442k trainable vectors,
+zero-init (identity at start), AdamW-only (no matrix params for Muon).
+Fold cost at inference: one broadcast add per gate — effectively zero new
+ops vs loopgate's external gate modules. Same two-rollout last-KV protocol,
+same data/eval cadence => direct A/B against the loopgate run. Saved as
+`ctrlgate_adapter.pt` {'pass_bias': [4,12,2,2,2304]}.
+
+Pass-slot detection: each gate fires once per messaged pass, so a per-gate
+counter mod (NUM_PASSES-1) gives the slot; reset() once per training step.
+No reliance on cache ids for gating (KVRouter unchanged).

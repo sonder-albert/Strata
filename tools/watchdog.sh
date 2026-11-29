@@ -20,27 +20,42 @@ say "watchdog start pid $$"
   say "mzk bench done"
 ) &
 
-# leg 2: loopgate push when a kaggle slot frees
+# leg 2: loopgate (then ctrlgate) push when kaggle slots free (2-slot cap)
 (
   TOKEN=$(cat ~/.kaggle/access_token)
-  while :; do
-    DS=$(curl -s -m 15 -H "Authorization: Bearer $TOKEN" "https://www.kaggle.com/api/v1/kernels/status?kernelSlug=inkling-dspark-distill&userName=canhun2026")
-    EG=$(curl -s -m 15 -H "Authorization: Bearer $TOKEN" "https://www.kaggle.com/api/v1/kernels/status?kernelSlug=inkling-engram-graft&userName=canhun2026")
-    LG=$(curl -s -m 15 -H "Authorization: Bearer $TOKEN" "https://www.kaggle.com/api/v1/kernels/status?kernelSlug=inkling-loopgate-adapt&userName=canhun2026")
-    OCC=0
-    [[ "$DS" == *running* || "$DS" == *queued* ]] && OCC=$((OCC+1))
-    [[ "$EG" == *running* || "$EG" == *queued* ]] && OCC=$((OCC+1))
-    if [[ $OCC -lt 2 && "$LG" != *running* && "$LG" != *queued* ]]; then
-      /opt/anaconda3/envs/pytorch_venv/bin/python - <<PY >> $LOG 2>&1
-import sys; sys.path.insert(0,'$HOME/dageno-modelbench/kaggle-rest')
+  push_kernel() {
+    /opt/anaconda3/envs/pytorch_venv/bin/python - "$1" "$2" <<'PY' >> $LOG 2>&1
+import sys; sys.path.insert(0,'/Users/sonder/dageno-modelbench/kaggle-rest')
 from kaggle_rest import api_post
-r = api_post('/api/v1/kernels/push', {'slug':'canhun2026/inkling-loopgate-adapt','title':'inkling-loopgate-adapt','newTitle':'inkling-loopgate-adapt','language':'python','kernelType':'script','text':open('$HOME/dageno-modelbench/kaggle-loopgate/kernel.py').read(),'isPrivate':True,'enableGpu':True,'enableInternet':True,'kernelExecutionType':'SAVE_AND_RUN_ALL','machineShape':'NvidiaTeslaT4'})
-print('loopgate push', r.status_code, r.text[:200])
+slug, d = sys.argv[1], sys.argv[2]
+r = api_post('/api/v1/kernels/push', {'slug':f'canhun2026/{slug}','title':slug,'newTitle':slug,'language':'python','kernelType':'script','text':open(f'/Users/sonder/dageno-modelbench/{d}/kernel.py').read(),'isPrivate':True,'enableGpu':True,'enableInternet':True,'kernelExecutionType':'SAVE_AND_RUN_ALL','machineShape':'NvidiaTeslaT4'})
+print(f'{slug} push', r.status_code, r.text[:200])
 PY
-      break
-    fi
-    [[ "$LG" == *running* ]] && { say "loopgate already running"; break; }
-    sleep 120
+  }
+  for SLUG in inkling-loopgate-adapt:kaggle-loopgate inkling-ctrlgate-adapt:kaggle-ctrlgate; do
+    KS=${SLUG%%:*}; KD=${SLUG##*:}
+    while :; do
+      DS=$(curl -s -m 15 -H "Authorization: Bearer $TOKEN" "https://www.kaggle.com/api/v1/kernels/status?kernelSlug=inkling-dspark-distill&userName=canhun2026")
+      EG=$(curl -s -m 15 -H "Authorization: Bearer $TOKEN" "https://www.kaggle.com/api/v1/kernels/status?kernelSlug=inkling-engram-graft&userName=canhun2026")
+      LG=$(curl -s -m 15 -H "Authorization: Bearer $TOKEN" "https://www.kaggle.com/api/v1/kernels/status?kernelSlug=inkling-loopgate-adapt&userName=canhun2026")
+      CG=$(curl -s -m 15 -H "Authorization: Bearer $TOKEN" "https://www.kaggle.com/api/v1/kernels/status?kernelSlug=inkling-ctrlgate-adapt&userName=canhun2026")
+      OCC=0
+      [[ "$DS" == *running* || "$DS" == *queued* ]] && OCC=$((OCC+1))
+      [[ "$EG" == *running* || "$EG" == *queued* ]] && OCC=$((OCC+1))
+      [[ "$LG" == *running* || "$LG" == *queued* ]] && OCC=$((OCC+1))
+      [[ "$CG" == *running* || "$CG" == *queued* ]] && OCC=$((OCC+1))
+      SELF=$LG; [ "$KS" = "inkling-ctrlgate-adapt" ] && SELF=$CG
+      if [[ "$SELF" == *running* || "$SELF" == *complete* || "$SELF" == *error* ]]; then
+        say "$KS status seen: ${SELF:0:80}"; break
+      fi
+      if [[ $OCC -lt 2 && "$SELF" != *queued* ]]; then
+        say "slot free -> push $KS"
+        push_kernel "$KS" "$KD"
+        sleep 90
+      else
+        sleep 120
+      fi
+    done
   done
 ) &
 
