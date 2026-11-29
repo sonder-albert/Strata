@@ -4064,3 +4064,15 @@ hf-bf16 1116 tensors 键名/形状审计（纯 header 读取，不加载权重�
 2. unbound trunk 单独无害还是有害无法从这两格分离（60.7% 是 trunk×experts 交互）；但纯 unbound 38.7%（旧二进制已折扣）说明完整 unbound 的包线上 trunk 才是复读/截断病的载体——专家增益被 trunk 病害淹没。
 3. **产品含义（重要）**：如果目标是在本地跑高质量推理，x-base-trunk-unbound-experts 这个 hybrid 本身就是候选生产模型（90.7% > sq10 79.3%）——但它 16.7GB（bf16-ish experts?）vs sq10 9.75GB，速度/显存权衡待测。hybrid 的 canonical 协议分数值得跑（排在 base canonical 之后）。
 4. queue10 第三腿（mx8requant）因 wave22 字节偏移故障静默跳过——不重跑，bisect 主问题已闭合。
+
+## Wave 26c — survey wave6 路线图级判决 + bisect 截断取证修正（2026-11-30 02:10）
+
+**Leibniz survey wave6（research/survey-wave6.md §7-11）三重证据判决：**
+
+1. **YOCO/CED 式 prefill 压缩必须训练时改造，零训练嫁接不可能（路线图修正）**。机制上 decoder 层从训练第一天就学「encoder 源 KV + 共享投影」的联合 softmax；Inkling 均质栈任何 prefill 跳层都结构性破坏后半层——与已测死的减 pass 同类错误。looped-CED 的 552B/3.6× 生产数字原文明确是 dummy weights 的成本模拟不是质量证据；Late Entry 的 cross-pass KV 干预 100% EOS 崩溃再封一刀。GLM-5.4/Hy4-flash 都不是 CED——工业界采纳的是 sparse-index 路线而非 decoder-skip。**CED 化归入远期重训线（与 engram/MoR 同档），近期 prefill 杠杆只剩 RAMP（免训练 1.16×）+ chunked prefill。**
+2. **Late Entry + Wake 是 FP-Solve 打通后的 decode 第一适配**：未经适配直接崩，但两阶段 SFT 只需 H100 单卡 one-epoch×2 量级；Wake 把全深度 cache 补全塞进 spare batch rows（memory-bound 下近免费），greedy-exact 无损 5.2-8.4×——与我们连续批处理+合并 verify 同一物理原理。
+3. **Sparrow 优化器是真 drop-in**（SwiGLU 走 RowClip∘Spectral∘Row、gate 只 row-normalize、其余=Muon、每步成本相同、~30 行）但证据停在 nanoGPT 尺度（1.07-1.11×）。决策：engram/未来 loop-control 训练时换入（Lipschitz 纪律在那是功能性需求），ctrlgate bias 不用。**repo 无 LICENSE——按论文伪代码重实现，不抄代码。**
+4. **11 月收敛的工程原理**：PackLoop/LoopSkim/CopyLoop/Late-Entry 全部指向「memory-bound decode 里 batch row 近免费，一切优化都是把必要工作塞进反正要读的 row」——验证了我们 CB server + merged verify 路线的理论正确性。
+5. **路线优先级（净）**：FP-Solve/variable-pass 总闸门 → Late-Entry/Wake(decode) → asymmetric prefill depth → 远期 CED/engram/MoR 重训。
+
+**bisect 截断取证（重要修正）**：x-baseT-unbE 的 90.7% 有 51% 的行撞上 gen768 上限、median tokens = 768（即一半行被截断）——内部 A/B 比较仍有效（两腿同等截断），但**绝对值是格式运气污染的噪音下限，不是能力测量**。canonical 协议（gen4096+chat）的 queue23/24 因此从「锦上添花」升级为「必要证据」——bisect 的 +11.4pp 是否真实存在，只有 canonical 重测能回答。unbT-baseE 撞 cap 73%（更高）与其 60.7% 一致于「unbound trunk 诱发更长更不收敛的推理」的方向性解读，但同样只是方向性。
