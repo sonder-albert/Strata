@@ -1,69 +1,54 @@
 # Inkling-2-Mini adaptation pipeline — state + ops runbook
 
-Updated 2026-11-30 04:45. Standing order: arch mods+adaptation → prompt/trajectory
+Updated 2026-11-30 06:30. Standing order: arch mods+adaptation → prompt/trajectory
 capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 >20GB train → cloud (Kaggle now, rented platform pending); Muon everywhere.
 
-## Current state (2026-11-30 04:45, wave27)
+## Current state (2026-11-30 06:30, wave28)
 
-**dspark-distill v1: NOT PROMOTED (final)** — RCA complete (research/dspark-live-reversal-rca.md):
-coverage 20.5% vs base 50.7%, offer rate 50.5% vs 90.1%, tok/s 23.7 vs 26.0. Root cause =
-teacher-forced/off-policy training vs live self-chained + verify-repair states. offline
-prefix_run demoted to sanity check forever. v2 on-policy redesign spec:
-docs/inkling-optimization/dspark-v2-onpolicy-design.md (mixed self-rollout windows,
-verify-repair injection, live-calibrated position weights, binding promotion gates).
+**wave28 verdicts (research/survey-wave28.md + verify-width-amortization.md)**:
+- Citation chain corrected: LoopSpec=2609.17184 (SNU+KAIST), LoopSkim=2611.19896 (ZJU, 1.73x
+  is RELATIVE to LoopSpec), Floodgates=2611.33896 (EPFL, LoRA-trained). No Apple+EPFL paper.
+- MacPaw=2610.31479: cannot overturn our direction (no MoE/loop/merged-verify in matrix);
+  spec decode battlefield is verify-kernel width amortization, NOT acceptance maximization.
+- shallow-logits training-free DEATH is mechanistic: 85%+ agreement is an all-depth-supervision
+  TRAINED property; Inkling fixed-3pass measures 1.9-2.4%. q27 probe demoted to terminal
+  confirmation. Floodgates adapter route folds into dflash2 retrain line.
+- VERIFY-WIDTH AMORTIZATION TERMINAL AUDIT: ink_moe_plan already implements ideal expert
+  merging (impl/ideal ratio = 1.0). Width cost linearity root cause = routing entropy
+  (M8 ~24 unique experts/visit ~3.2GB/step). 12ms/row marginal is 70%+ execution-side
+  (expert phase only 28-40% DRAM bw). Action queue: C1 INK_MOE_FUSE A/B (q30 armed),
+  C2-lite compile-time slot constants, C3 split-unit shutdown after counter diagnosis.
 
-**Cross-pass KV verdicts (final, probes fixed)**: cross-pass same-position K cosine ~0.008-0.019
-(near-orthogonal) — GLM5.4-style KV SHARING is dead without training (it's a trained property);
-pass-axis sv_top1 0.51-0.55 — LLA codec compression archived. Index-level reuse only
-(global layers, adjacent passes, toleration distillation) — belongs to training design.
+**GPU lane (chain as of 06:30)**: q16 MMLU n1500 RUNNING -> ARC-C; q15 NIAH fp8 done
+11/12 (sole fail L512 D0.9, needs fp16 comparison); q15fix fp16 rerun armed; q18 IFEval ->
+q19 prefill1-NIAH -> q20 wire-probe -> q21 MATH-500 canonical -> q22 LoopCD omega ->
+q23/q24 gsm8k canonical -> q25 dspark live rerun -> q27 shallow-logits (terminal confirm) ->
+q28 EE verdict -> q29 OPD-A smoke (draft-induced context collapse, pre-registered >30% gate)
+-> q30 INK_MOE_FUSE A/B. NOTE: niah harness slot-key deadlock fixed (wave28b) — silence
+without errors is a failure mode; long evals need progress heartbeats.
 
-**wave27 survey integrated** (research/survey-wave27.md): LoopSkim shallow-logits probe ARMED
-as queue26 (INK_TAPDUMP visits 5/23/41/48 x unembed, analyzer tools/shallow_logits_probe.py —
-threshold: pass2 agree_with_final > 0.6 adopt, < 0.3 dead); LazyDP length-penalty recipe routed
-to Tinker Prime replication; fp8 KV promotion now gated on safety regression suite (baseline
-0.35 harmful-compliance, /tmp/safety_default.json); MacPaw counterevidence noted (spec decode
-e2e gains on Apple Silicon are architecture-dependent).
+**Tinker Prime GRPO 30/30 DONE** (Averroes): batch_acc peaked 0.64, think tokens compressed
+~1900 -> ~1200-1500 median, cap-hit 0.44 -> ~0.15-0.38 oscillating. Canonical comparison +
+merge pending. prime-state-step30 checkpoint saved.
 
-**GPU lane**: q14 EE sweep running (single-instance gen768, ~20min/leg) → q15 NIAH → q16
-MMLU+ARC-C → q18 IFEval → q19 prefill1-NIAH → q20 wire-probe → q21 MATH-500 canonical →
-q22 LoopCD omega → q23 gsm8k canonical sq10 → q24 canonical hybrid+unbound →
-q25 dspark live rerun (Poincare version, coverage+offer+verrow4) → q26 shallow-logits probe.
-llama Prime gsm8k harvested: 75.2% (gguf harness, non-canonical reference).
+**Sub agents active**: Confucius (A800 line), Mencius (modelscope FP-Solve — bus repo channel
+working end-to-end, BLOCKED on manual terminal paste of PASTE-THIS.txt into the DSW instance
+JupyterLab; chrome extension bridge timed out when automation attempted). Closed: Poincare/
+Pauli/Carver/Wegener/Dewey (deliverables in research/, all integrated into SKILL.md).
 
-**Sub agents active**: Confucius (A800 main line + V150S Iluvatar torch probe, timeboxed 1h),
-Averroes (Tinker Prime replication, LazyDP reward), Mencius (modelscope CLI — BLOCKED on user's
-MODELSCOPE_API_TOKEN), Avicenna (skill modules: shallow-logits/on-policy-tap/serving-exactness/
-length-penalty). Closed: Noether/Cicero/Helmholtz/Poincare/Pauli (deliverables in research/,
-attn-res-sm80-port/, survey-wave27.md).
+**Manual user action pending**: paste ~/dageno-modelbench/fpsolve/modelscope-run/PASTE-THIS.txt
+into the modelscope DSW instance terminal (JupyterLab tab open in Chrome) to bootstrap FP-Solve.
 
-**PR state**: nvfp4 PR #7458 all checks SUCCESS, awaiting maintainer review. CI-failure emails
-in user inbox are stale SHAs — resolved. PR #7492 (cuda hostobjs) open.
+**PR state**: nvfp4 PR #7458 all checks SUCCESS, awaiting maintainer. PR #7492 cuda open.
 
-**ModelScope lane (new)**: user has free 24GB instance (36h total, 4h per-session auto-stop).
-Mencius built msclient.py + kernel_ms.py + CHANNEL.md in ~/dageno-modelbench/fpsolve/modelscope-run/;
-/mnt/workspace is the ONLY persistent dir; kernel FPSOLVE_WORK must point there.
-BLOCKED: needs user's modelscope access token (个人中心-访问令牌).
+**Kaggle**: ctrlgate still running. loopgate/engram/dsa-graft cancelled — weekly 30h quota
+exhausted, watchdog auto-repushes at reset (push-error spam is expected, do not intervene).
+dspark-distill v1 complete; watchdog leg4 fetches+sanity-evals automatically.
 
-**Kaggle — 30h weekly quota EXHAUSTED (2026-11-29 23:50)**: loopgate kernel
-cancelled mid-training (conversion done, training lost); ctrlgate still running
-under same quota; engram/dsa-graft pushes rejected. Frozen until weekly reset —
-watchdog kaggle legs will keep failing, do not intervene. **AI Studio is now the
-only training platform**: plan in aistudio/A800-PLAN.md; hf-orig download +
-auto bf16 conversion chained on free CPU box; venv-py311 ready; V150S is
-Iluvatar (no CUDA for torch — useless, don't touch). gate-0 YELLOW: sglang main
-natively supports loop arch incl variable passes; attn_res sm90 kernel needs
-sm80 port (gate 0.5, Helmholtz porting). Official varloop research model
-TML-d24-varloop-research exists — variable-pass experiments should use it as base.
+**ModelScope lane**: instance is V100-16G (not the advertised 24G; no bf16, NF4 tight).
+4-6.5h hard kill per session; supervisor self-heals via checkpoint, re-paste needed on restart.
 
-**Colab**:全站 GPU 容量危机 (since 11-17, official acknowledgment); gpuacq
-daemon (screen `gpuacq`) hunting T4, auto-bootstraps on acquisition —
-check ~/dageno-modelbench/colab/gpu_acquire.done.
-
-**Upstream PRs open (7)**: #7215 KV-page-width, #7225 hold-budget, #7233
-shared-prefix, #7246 batch-EOS, #7247 DFlash2-MLX, #7458 NVFP4-SF4,
-#7492 cuda-build-hostobjs. Pending: safetensors-widen (needs queue8
-raw_repro_fixed evidence).
 
 ## Settled verdicts (do not reopen)
 LoopCD shelved. LoomKV dead. LatentMoE conversion DEAD×2 (wave13h experiment +
