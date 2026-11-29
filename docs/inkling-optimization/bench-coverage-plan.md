@@ -10,14 +10,14 @@
 | HumanEval pass@1 | 代码生成 | ✅ 57.3% | 已测 |
 | GSM8K (gen768 口径) | 数学推理 | ✅ 68.7% 基线 / 修复后确认 | 已测 |
 | MATH-500 | 竞赛数学 | ⏳ queue9 | ~2h GPU |
-| 长上下文 retrieval (NIAH 类) | KV 路径正确性 | ❌ 未测 | ~1h，fp8 KV 尤其需要 |
+| 长上下文 retrieval (NIAH 类) | KV 路径正确性 | ⏳ queue15 已武装（fp16 vs fp8 双腿） | harness 已交付 |
 
 ## Tier 2（应该，发布级）
 | bench | 测什么 | 状态 |
 |---|---|---|
-| MMLU (5-shot) | 知识广度 | ❌ 需要 lm-eval-harness 适配或自写 harness |
-| IFEval | 指令遵循 | ❌ |
-| ARC-C | 常识推理 | ❌ |
+| MMLU (zero-shot 生成式) | 知识广度 | ⏳ queue16 已武装（mc_eval.py, n=1500 采样, letter-parse） |
+| IFEval (strict) | 指令遵循+长输出病理 | ⏳ queue18 已武装（ifeval_eval.py, 541 全量, google 官方 checker vendored） |
+| ARC-C (zero-shot 生成式) | 常识推理 | ⏳ queue16 已武装（全量 1172） |
 | throughput 矩阵 (parallel 1/4/8/16 × context 1k/4k/8k) | serving 扩展性 | 部分（parallel8 59.5tok/s） |
 
 ## Tier 3（nice-to-have）
