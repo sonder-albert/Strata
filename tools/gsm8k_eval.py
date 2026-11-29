@@ -23,7 +23,7 @@ def gold(answer_field):
     m = re.search(r'####\s*\$?([\-0-9,\.]+)', answer_field)
     return m.group(1).replace(',', '').rstrip('.') if m else None
 
-def serve_batch(jobs, parallel, gen, env_extra):
+def serve_batch(jobs, parallel, gen, env_extra, gen_kwargs=''):
     """jobs: list of (rid, ids). Returns {rid: token list}"""
     env = dict(os.environ)
     env.update(env_extra)
@@ -44,7 +44,7 @@ def serve_batch(jobs, parallel, gen, env_extra):
     t0 = time.time()
     def submit(job):
         rid, ids = job
-        p.stdin.write('GENERATE %s %d ' % (rid, gen) + ','.join(map(str, ids)) + '\n')
+        p.stdin.write('GENERATE %s %d %s' % (rid, gen, gen_kwargs) + ','.join(map(str, ids)) + '\n')
         p.stdin.flush()
     # initial fill
     while pending and len(active) < parallel:
@@ -88,6 +88,8 @@ def main():
     ap.add_argument('--parallel', type=int, default=8)
     ap.add_argument('--gen', type=int, default=320)
     ap.add_argument('--out', default='')
+    ap.add_argument('--temp', type=float, default=0.0)
+    ap.add_argument('--seed', type=int, default=0)
     args = ap.parse_args()
 
     from transformers import AutoTokenizer
@@ -109,7 +111,10 @@ def main():
     print(f'gsm8k eval: {len(jobs)} problems, lcd={args.lcd}, parallel={args.parallel}')
     t0 = time.time()
     env_extra = {'INK_LCD_W': str(args.lcd)} if args.lcd else {}
-    outs = serve_batch(jobs, args.parallel, args.gen, env_extra)
+    gk = ''
+    if args.temp > 0:
+        gk = 'temperature=%.3f seed=%d ' % (args.temp, args.seed)
+    outs = serve_batch(jobs, args.parallel, args.gen, env_extra, gk)
     dt = time.time() - t0
     correct = 0
     total = 0

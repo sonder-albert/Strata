@@ -2973,3 +2973,35 @@ MacPaw 证据:通用投机(EAGLE/n-gram)在 Apple batch1 全是负收益——�
   compressed-ratio estimate. LoomKV's BF16 3-bit claim CANNOT be assumed for FP16 (5-bit vs 8-bit
   exponent) — this measurement decides whether lossless KV compression is worth a Metal kernel,
   or whether lossy FP8 (0.5x, already supported) dominates and only its quality needs an A/B.
+
+## Wave 10b (2026-11-29 PM): Unbound verdict correction + HF raw-loader bug
+
+### temp-0 comparison invalidated — re-judgment in flight
+- Unbound README (primary source, repo checked 2026-11-29): **"Do not use temperature 0 (earlier
+  versions looped in their thinking at 0)"**; all published numbers at temp 0.6 / top_p 1.0 /
+  reasoning_effort 0.9. Also: "A maths score that checks the exact answer format rose +13 to +18
+  points, but that is mostly formatting; counting correct numbers, the change is +0 to +3 points."
+- Therefore our earlier greedy Unbound-pack GSM8K (40.7% vs sq10's 64.7%) measured the looping
+  pathology, not the model. Fair A/B launched: unbound-pack AND sq10 both at temp 0.6, seed 42,
+  n=150 (results: /tmp/gsm8k_unbound_t06.jsonl, /tmp/gsm8k_sq10_t06.jsonl).
+- Base-model decision rule: whichever wins at temp 0.6 within ±2pp stays/becomes base; if within
+  noise, prefer Unbound per user directive ("以后都用unbound"), since v3 halves thinking tokens
+  (real serving win) and is behaviorally cleaner. Prime-LoRA is published standalone (Apache-2.0
+  repo) so the done-ness training is reproducible on sq10 as fallback.
+
+### HF raw-safetensors `--native` path is BROKEN (engine bug, not model)
+- Both hf-orig AND hf-unbound raw bf16 safetensors produce pure garbage via `--serve --native
+  <safetensors>` (smoke: colonspam/mojibake), while sq10.strata produces coherent text. The
+  unbound-raw GSM8K 0/150 discrimination experiment is therefore INVALID — it never tested the model.
+- Loader in question: engine/src/inkling2/ink_safetensors_loader.h (zero-requant NVFP4→SF4,
+  MXFP8→MX8 mapping). Note the HF checkpoints mix F8_E4M3+U8 quantized expert tensors with BF16
+  trunk; the .strata packer path is the proven-good conversion. Kaggle PyTorch kernels unaffected
+  (they use transformers).
+- Consequence: cannot quick-probe raw HF checkpoints through the Metal engine until fixed.
+  Priority: medium — the packer path covers production, but the bug blocks fast A/B of any
+  HF-native checkpoint (e.g. future Prime/Unbound merges) without a full pack cycle.
+
+### GPU queue (screen gpu-queue, serial)
+1. unbound-pack GSM8K @ temp 0.6 (running, started ~15:50)
+2. sq10 GSM8K @ temp 0.6
+3. INK_KV_DUMP capture (512 positions, 4 visits) + tools/kv_entropy.py → /tmp/kv_entropy_report.txt
