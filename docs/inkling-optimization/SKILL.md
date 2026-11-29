@@ -3700,3 +3700,12 @@ A/B used temp 0.6 — schedule in a queue gap, low priority.
 byte-typed pointer) → fix (cast-then-add in 6 kernels) → end-to-end verification (68.7%).
 Every post-17:00 fp16 eval remains invalid; redo legs are queued in queue8
 (passes*_fixed, raw_repro_fixed, passcollapse probe).
+
+## Wave 13p — HumanEval 57.3% on fixed binary + mainstream-bench health check (2026-11-29 20:39)
+
+HumanEval pass@1 = **57.3%** (94/164, parallel 4, completion protocol, fixed binary) —
+first mainstream-bench confirmation that the post-fix engine is fully healthy. References:
+Inkling-2-Mini is a ~27B looped MoE; 57.3% pass@1 on completion-only HumanEval is in line
+with its size class. The run2 trajectory collection (gen3072, reward-judge compatible
+format, fixed finish field) is now running on the corrected engine — the first dataset
+suitable for GRPO (previous run1 unusable: 32% repetition loops, no finish reasons).
