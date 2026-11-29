@@ -1078,6 +1078,46 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
     std::vector<int> logit_slots;
     std::vector<float> logits_buf;
 
+    // ---- PassComposer (CB-server v2 cut 1): the scheduling if-chain as explicit pass priority ----
+    //
+    // What this is: a pure reorganization of the dispatch that already existed. Every pass keeps
+    // its original row construction, forward call sequence, consumption order and protocol output
+    // byte-for-byte; what changes is only WHERE the scheduling decision lives. The old if-chain
+    // (sections 2/2c/3) is now:
+    //
+    //   1. solo_spec_gate()          -- verbatim ex-section-2 gate predicate
+    //   2. run_solo_spec_pass()      -- fused tree step, then chain-draft verify fallback
+    //   3. run_merged_verify_pass()  -- multi-slot merged chain verify (INK_SPEC_BATCH default on)
+    //   4. compose_coalesced_rows()  -- decode rows first, prefill chunks fill the token budget
+    //   5. run_coalesced_pass()      -- the always-available fallback pass
+    //
+    // Dispatch order at the bottom of the loop IS the unified priority function for cut 1:
+    // SoloSpec > MergedVerify > Coalesced, first viable pass wins, one iteration = the passes
+    // that actually ran. Because a pass can be non-viable only AFTER doing host-visible work
+    // (a draft that yields zero chains, a tree step that emits nothing), the pass boundary is
+    // not the loop iteration: executors return FallThrough and the next candidate runs in the
+    // same iteration, exactly as the if-chain did.
+    //
+    // Known couplings that row-unification must respect (documented, not yet solved):
+    //   - The fused tree step (dspark_spec_step_greedy/copy_spec_step_greedy) is not row-based
+    //     at all: it is one backend call that internally drafts AND verifies. It can never share
+    //     a weight streaming with other rows in this form.
+    //   - Chain rows do not exist before the per-slot dspark_draft calls run, so "collect verify
+    //     rows" is inseparable from drafting; drafting order is part of the scheduling contract.
+    //   - Consumption performs backend calls mid-stream: rollback_slot + a single-row repair
+    //     forward_batch fire between token emissions of a partial accept. A future unified pass
+    //     must either defer repairs or accept them as inter-pass traffic.
+    //   - Passes are mutually exclusive per token position: a merged verify advances cur_pos past
+    //     the accepted chain, so those slots must NOT also contribute decode rows to a coalesced
+    //     pass over the same positions. This is why cut 1 is a priority chain, not a row merge.
+    //   - any_emitted=false after merged verify (all chains nonfinite at row 0) falls through to
+    //     the coalesced pass in the SAME iteration; the fall-through rule is part of the contract.
+    //
+    // PassStatus: Consumed = the pass ran and owns the rest of the iteration (old `continue`),
+    // FallThrough = the pass produced nothing and the next candidate may run in this iteration,
+    // Fatal = old `return 1` (fatal GPU error).
+    enum class PassStatus { Consumed, FallThrough, Fatal };
+
     while (true) {
         // 1. Drain all queued stdin commands without blocking while any slot is active
         bool any_active = false;
@@ -1213,9 +1253,18 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 if (spec_slot_ok(s)) { spec_target = s; rr_cursor = (s + 1) % P; break; }
             }
         }
-        if ((use_dspark || (std::getenv("INK_DFLASH_FD") && reqs[sole_slot].s.greedy() && !reqs[sole_slot].s.penalties() && reqs[sole_slot].s.hold_budget==0)) && (n_active == 1 ? (spec_slot_ok(sole_slot)) : (spec_multi && spec_target >= 0)) &&
+        // PassComposer gate predicate: the ex-section-2 gate expression, verbatim (same operand
+        // order, same short-circuit side effects, evaluated exactly once per dispatch).
+        auto solo_spec_gate = [&]() -> bool {
+            return (use_dspark || (std::getenv("INK_DFLASH_FD") && reqs[sole_slot].s.greedy() && !reqs[sole_slot].s.penalties() && reqs[sole_slot].s.hold_budget==0)) && (n_active == 1 ? (spec_slot_ok(sole_slot)) : (spec_multi && spec_target >= 0)) &&
             !(n_active == 1 && backend.draft_plain_now(reqs[sole_slot].cur_pos)) &&   // upstream 50d9661d2: a plain step skips the whole drafting block
-            !(spec_adapt && (reqs[spec_target >= 0 ? spec_target : sole_slot].gov_plain_left > 0 || reqs[spec_target >= 0 ? spec_target : sole_slot].gov_calib_left > 0))) {
+            !(spec_adapt && (reqs[spec_target >= 0 ? spec_target : sole_slot].gov_plain_left > 0 || reqs[spec_target >= 0 ? spec_target : sole_slot].gov_calib_left > 0));
+        };
+        // PassComposer executor: the solo/round-robin speculative pass. Tries the fused tree
+        // step first; when it emits nothing the chain-draft verify runs as the in-pass fallback
+        // (both were the same if-block in the if-chain). Body keeps its original indentation so
+        // the diff against the pre-refactor text stays line-for-line reviewable.
+        auto run_solo_spec_pass = [&]() -> PassStatus {
             auto& rq = reqs[spec_target >= 0 ? spec_target : sole_slot];
             // 2a. Zero-D2H fused greedy Beam Tree speculative step (when greedy, no penalties, and headroom >= 12)
             if (spec_tree && rq.s.greedy() && !rq.s.penalties() && rq.cur_pos + 12 < eff_max_ctx) {
@@ -1247,7 +1296,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 }
                 if (n_emit < 0) {
                     proto("ERR fatal GPU error: %s", serr.c_str());
-                    return 1;
+                    return PassStatus::Fatal;
                 }
                 if (n_emit > 0) {
                     rq.drafts_offered += drafted;
@@ -1286,7 +1335,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                         rq.cur_pos += kept;
                         if (fin) finish_req(rq, fin);
                     }
-                    continue;
+                    return PassStatus::Consumed;
                 }
             }
             int32_t draft_ids[8]{};
@@ -1321,7 +1370,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                     use_amax = backend.forward_batch_argmax(batch, amax_ids, ferr);
                     if (!use_amax && !ferr.empty() && backend.last_failure_is_kv_growth()) {
                         proto("ERR fatal GPU error: %s", ferr.c_str());
-                        return 1;
+                        return PassStatus::Fatal;
                     }
                     if (!use_amax) use_cand = cand_ok && backend.supports_candidates();
                 }
@@ -1329,14 +1378,14 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                     use_cand = backend.forward_batch_cand(batch, cand, ferr);
                     if (!use_cand && cand.rows == 0 && !ferr.empty() && backend.last_failure_is_kv_growth()) {
                         proto("ERR fatal GPU error: %s", ferr.c_str());
-                        return 1;
+                        return PassStatus::Fatal;
                     }
                 }
                 if (!use_amax && !use_cand) {
                     logits_buf.resize(static_cast<size_t>(nd + 1) * V);
                     if (!backend.forward_batch(batch, logits_buf.data(), nullptr, ferr)) {
                         proto("ERR fatal GPU error: %s", ferr.c_str());
-                        return 1;
+                        return PassStatus::Fatal;
                     }
                 }
                 if (std::getenv("STRATA_INK_VDEBUG")) {
@@ -1464,14 +1513,21 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 } else if (fin) {
                     finish_req(rq, fin);
                 }
-                continue;
+                return PassStatus::Consumed;
             }
-        }
+            // Neither the tree step nor the chain draft produced rows this pass: the next
+            // pass candidate may run in the same iteration (the old if-chain fall-through).
+            return PassStatus::FallThrough;
+        };
 
         // 2c. Multi-stream chain speculation: every decoding slot drafts independently,
         // then ONE merged forward_batch verifies all chains. Trunk weight streaming is
         // shared across slots - the core continuous-batching advantage, now with speculation.
-        if (spec_batch && use_dspark && n_active > 1) {
+        // PassComposer executor: the gate predicate verbatim in inverted early-exit form
+        // (spec_batch && use_dspark && n_active > 1); body unchanged from the if-chain original.
+        auto run_merged_verify_pass = [&]() -> PassStatus {
+        if (!(spec_batch && use_dspark && n_active > 1)) return PassStatus::FallThrough;
+        {
             int n_pf = 0, n_dec = 0;
             for (int s = 0; s < P; ++s) {
                 if (!reqs[s].active) continue;
@@ -1628,7 +1684,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                         use_amax = backend.forward_batch_argmax(batch, amax_ids, ferr);
                         if (!use_amax && !ferr.empty() && backend.last_failure_is_kv_growth()) {
                             proto("ERR fatal GPU error: %s", ferr.c_str());
-                            return 1;
+                            return PassStatus::Fatal;
                         }
                         if (!use_amax) use_cand = cand_ok && all_greedy && backend.supports_candidates();
                     }
@@ -1636,14 +1692,14 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                         use_cand = backend.forward_batch_cand(batch, cand, ferr);
                         if (!use_cand && cand.rows == 0 && !ferr.empty() && backend.last_failure_is_kv_growth()) {
                             proto("ERR fatal GPU error: %s", ferr.c_str());
-                            return 1;
+                            return PassStatus::Fatal;
                         }
                     }
                     if (!use_amax && !use_cand) {
                         logits_buf.resize(static_cast<size_t>(row_count) * V);
                         if (!backend.forward_batch(batch, logits_buf.data(), nullptr, ferr)) {
                             proto("ERR fatal GPU error: %s", ferr.c_str());
-                            return 1;
+                            return PassStatus::Fatal;
                         }
                     }
                     const double spec_ms = (now_s() - spec_t0) * 1000.0;
@@ -1805,20 +1861,27 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                             finish_req(rq, fin);
                         }
                     }
-                    if (any_emitted) continue;
+                    if (any_emitted) return PassStatus::Consumed;
                 }
             }
         }
+        // Merged verify was viable by gate but drafted nothing (n_spec == 0) or produced no
+        // emissions: the coalesced pass runs in the same iteration, as in the if-chain.
+        return PassStatus::FallThrough;
+        };
 
         // 3. Continuous Batched 48-Visit Step across ALL active slots (B = 1..64)!
         // Coalesces chunked-prefill tokens + decode tokens from every active request into ONE StepBatch!
+        // PassComposer row composition: decode rows first (zero head-of-line blocking), then
+        // prefill chunks filling the token budget round-robin. Text verbatim from the if-chain
+        // original; only the ownership boundary is new. prefill_fed is the compose->consume
+        // handoff (how many prompt rows each slot fed into this pass).
+        auto compose_coalesced_rows = [&](std::vector<int>& prefill_fed) {
         batch.clear();
         batch.capture_taps = use_dspark;
         merged_img_embeds.clear();
         logit_slots.clear();
         int token_budget = std::max(chunk_sz, n_active);
-        std::vector<int> prefill_fed(P, 0);
-        double t_step0 = now_s();
 
         // First schedule 1 decode token for every decoding slot (zero head-of-line blocking!)
         for (int s = 0; s < P; ++s) {
@@ -1883,6 +1946,16 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
             }
         }
         if (!merged_img_embeds.empty()) batch.img_embeds = merged_img_embeds.data();
+        };
+
+        // PassComposer executor: forward the composed rows once, then consume logits per slot.
+        // t_step0 is taken at the pass boundary (as in the if-chain original: after the
+        // preamble, before row composition) so step_ms/prompt_ms accounting is unchanged in
+        // meaning; the few microseconds of lambda construction are not protocol-visible.
+        auto run_coalesced_pass = [&]() -> PassStatus {
+        std::vector<int> prefill_fed(P, 0);
+        double t_step0 = now_s();
+        compose_coalesced_rows(prefill_fed);
 
         const int n_want = batch.count_logits();
         // Candidate rows (the 128 best logits of each wanted row, exact) instead of the full 200058-float rows, when the backend can and
@@ -1918,10 +1991,10 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                         ended = true;
                     }
                 }
-                if (ended) continue;
+                if (ended) return PassStatus::Consumed;
             }
             proto("ERR fatal GPU error: %s", ferr.c_str());
-            return 1;
+            return PassStatus::Fatal;
         }
         const double step_ms = (now_s() - t_step0) * 1000.0;
 
@@ -2066,6 +2139,27 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 if (rg.gov_plain_left > 0) --rg.gov_plain_left;
                 gov_t_plain = (gov_t_plain <= 0.0) ? ms : 0.9 * gov_t_plain + 0.1 * ms;
             }
+        }
+        return PassStatus::Consumed;
+        };
+
+        // ---- PassComposer dispatch: the unified priority function ----
+        // SoloSpec > MergedVerify > Coalesced; the first pass that consumes the iteration wins.
+        // A pass returning FallThrough yields to the next candidate within the same iteration
+        // (the if-chain's fall-through contract); Fatal is the old `return 1`.
+        // Because passes are position-exclusive (a consumed verify advances cur_pos past the
+        // chain), later cuts that merge rows across pass kinds must budget rows here, at this
+        // single decision point, instead of editing the executors.
+        {
+            PassStatus st = PassStatus::FallThrough;
+            if (solo_spec_gate()) st = run_solo_spec_pass();
+            if (st == PassStatus::Fatal) return 1;
+            if (st == PassStatus::Consumed) continue;
+            st = run_merged_verify_pass();
+            if (st == PassStatus::Fatal) return 1;
+            if (st == PassStatus::Consumed) continue;
+            st = run_coalesced_pass();
+            if (st == PassStatus::Fatal) return 1;
         }
     }
     {
