@@ -3931,3 +3931,13 @@ hf-bf16 1116 tensors 键名/形状审计（纯 header 读取，不加载权重�
 7. **prefill 解耦方向仍无外部理论支撑**——wave20 锚点的原创性继续是真的（机会与风险并存）；FlashLoop Δh 补测若阳性可间接补上机制解释。
 
 **执行状态**：洞察清单 1/2/3 已全部在执行（Descartes/Kuhn/Socrates），4（dflash2_train v2 配置扩展）待训练排期，5-8 归档备查。
+
+### Wave 23 补充：NeMo LoRA spike 预研（Helmholtz，354 行 research/nemo-lora-spike-prep.md）
+
+**路线 A 可启动，生死题是 sglang.zip 的 sm80 兼容性（第 0 关，0 GPU 成本静态审计）。**
+
+1. NeMo GRPO+LoRA VERIFIED：Automodel 后端原生支持，AutoModel PR #4861 已合并且有 4×GB200 实测。**复刻 unbound 配方必须 match_all_linear=false + target_modules=['*_proj','*experts']**（默认 true 会跳过 experts）。SGLang rollout 时 LoRA 只能 merged refit。
+2. 单卡 A800 算术成立：训练 59-64GB/生成 60-68GB 各自进 80GB；同驻不可能但 colocated offload lifecycle 原生存在。**意外收获：GroupedExpertsLoRANVFP4——frozen 基座保持 NVFP4 存储，训练侧降到 ~20GB，若 spike 验证可用是同驻质变（UNVERIFIED）**。
+3. SGLang 支持只存在于 checkpoint 自带 zip drop；vLLM 路线排除（mxfp8 kernel 无 sm80）。zip 的 memory saver + sm80 kernel 兼容性是第 0 关。
+4. 时间贴预算上限：4-8h 训练 + smoke/缓冲 = 10-18h；降级方案 20 步 × 8 prompts（unbound 先例 step 16-20 即出修复信号）。
+5. **Kaggle 30h 周配额已耗尽（2026-11-29 23:50 确认）**——loopgate kernel 被取消在训练中途（转换完成但训练未跑完），ctrlgate 仍在跑但属同配额；AI Studio A800 成为唯一训练平台，第 0 关审计紧迫性升级。
