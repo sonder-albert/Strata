@@ -47,3 +47,13 @@ non-repeating text near-zero cost (matcher misses, normal DSpark path runs).
 
 Order in queue: after megakernel A/B gate (GPU wedge) and nvfp4 PR; the tree
 verify path must be exact before copy rows are added to it.
+
+## CUDA port note (unverified - no nvcc on this host)
+
+ink_cuda_backend.cu `dspark_spec_step_greedy` has the same fused verify:
+`InkTreeSpec` + `forward_tree_verify` + `head_argmax_exact` + `k_ink_commit_*`.
+A linear copy chain = InkTreeSpec{M=1+n, tok[0]=anchor, tok[i]=prop[i-1],
+parent[i]=i-1, depth[i]=i, .build()} then the same steps 3-5 minus
+`dspark_->ingest_taps_from` (copy path has no draft taps). Same verify engine,
+bit-parity inherited. Add when the tree verify is exercised on a CUDA box;
+local GPU is Metal so this is a doc-only port note, not shipped code.
