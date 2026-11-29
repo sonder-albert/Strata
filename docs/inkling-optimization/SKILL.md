@@ -3739,3 +3739,9 @@ suitable for GRPO (previous run1 unusable: 32% repetition loops, no finish reaso
 **reward_judge 实战检验**：run2 已有数据 correct 18/judgeable 18——自然结束的 rollout 质量很高，问题集中在 cap/loop；DPO pair 普查：同题 chosen+rejected 4 组，rejected-only 98 题。
 
 **queue14 已武装**：safety 基线（变 pass 部署前置）+ fp8 greedy byte-divergence probe（fp8 最后 caveat）+ EE 修复后重测。
+
+## Wave 16 — upstream PR #7492 opened + NIAH harness armed（2026-11-29 22:15）
+
+**[Engine] PR #7492 已提交上游**（cuda-build-hostobjs-fix 分支）：build_cuda.sh 缺 host SIMD/quant TU+cublas 链接的修复，Colab T4 sm_75 端到端实证（42 tok/s 全专家驻留）。上游 open PR 总数达到 7 个：#7215 (KV page width)、#7225 (hold budget)、#7233 (shared-prefix)、#7246 (batch EOS)、#7247 (DFlash2 MLX)、#7458 (NVFP4 SF4)、#7492 (cuda build)。注意 PR body 措辞：AI 生成代码 disclosure 要求不适用此仓库（strata 无此规约，那是 mlx-lm 的）。
+
+**NIAH harness 已交付**（tools/niah_eval.py）+ queue15 武装（fp16 vs fp8 双腿）。Tier-1 bench 矩阵覆盖完毕：HumanEval ✅、GSM8K ✅、MATH-500（queue9）、NIAH（queue15）。lm-eval 接入路径 openai_adapter.py 就绪。
