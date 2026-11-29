@@ -4147,3 +4147,11 @@ fp8 KV 不是 bit-exact(预期内)——转正判据是质量中立而非逐字�
 ## Wave 27f — EE 双腿零差异证实哑弹(2026-11-30 06:00)
 
 q14 双腿落定:ee0.95 = 80.0% @ 28.0 tok/s(1717s);ee0.98 = 80.0% @ 28.5 tok/s(1686s)。**双腿 acc 逐位相同、speed 差异在噪声内**——若 EE 在 tau 0.95 激活,0.98 应更严格(更少 firing),数据应有差异;若都不激活,两腿都是纯 baseline。观测支持后者:EE 扫描整体是哑弹,唯一有效结论是「EE 在原实验中没有产生可观察效应」。queue28 的 tau=0.5 探针是终审。若探针证实死路径,需要审查 ee_ok 门控条件链(`M == 1 && n_active_slots == 1 && compute_logits && !is_tree && !want_topk && !capture_taps && !record_verify_ring && logits_rows.empty() && logits_last_only_idx < 0 && !attn_tap_enabled && num_passes_eff >= 2 && num_passes >= 3`)在 serve GENERATE 流量下的实际满足率——`logits_rows` 非空或 `capture_taps`(dspark active 时)是头号嫌疑。
+
+## Wave 27g — EE 取证闭环:实现正确,触发天然稀有(2026-11-30 06:20)
+
+静态取证完成(不等 queue28 即可初步定案):
+1. **门控链在 GENERATE decode 流量下可通过**——draft off 时 capture_taps=false、logits_rows 空、logits_last_only_idx=-1(decode M=1 路径),ee_ok 各条件静态可满足。
+2. **同步正确**——run_graph_range 对 command buffer waitUntilCompleted 后才返回,host 读 b_argmax_p 无竞争。
+3. **唯一剩下的解释:top1prob ≥ 0.95 在数学推理生成中天然稀有**。EE 检查点在 pass 末尾(core-end、coda 前),中间 pass 的 top-1 概率分布在非平凡数学 token 上很少到 0.95(重复/计数类 token 才常见)。这把 EE 从「bug」重新归类为「机制性弱杠杆」:即使激活,它只在已经很容易预测的 token 上省 pass——那些 token 本来就不是成本瓶颈。
+4. **EE 方向降级**:不作 decode 优化杠杆追求;tau=0.5 的 queue28 探针结果用于量化「到底多稀有」(firing rate 数据点),但不再投入引擎 debug。pass-reduction 的真正希望仍在 FP-Solve(variable-pass,训练侧)而非 confidence 早退(免训练但触发面太窄)。此判决若 q28 firing rate 异常高则回滚重审。
