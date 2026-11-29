@@ -35,13 +35,18 @@ class EngramAdapter(nn.Module):
     def __init__(self):
         super().__init__()
         self.key_proj = nn.Parameter(torch.randn(E_DIM, D_HID) * 0.02)
-        self.value_proj = nn.Parameter(torch.randn(E_DIM, D_HID) * 0.02)
+        # Memory Grafting / engram-paper zero-init discipline: BOTH the value path AND the
+        # ShortConv start at exact zero so the graft is a strict identity at init — the frozen
+        # backbone's loss is unchanged at step 0, and the first gradient decides which memory
+        # direction is useful. (Conv-as-identity + out_scale=0 also works, but the bypass term
+        # U = alpha*v is then hidden behind a second zero parameter and trains slower.)
+        self.value_proj = nn.Parameter(torch.zeros(E_DIM, D_HID))
         self.norm_k = nn.Parameter(torch.ones(D_HID))
         self.norm_q = nn.Parameter(torch.ones(D_HID))
-        conv = torch.zeros(D_HID, 4)
-        conv[:, -1] = 1.0
-        self.conv_w = nn.Parameter(conv)
-        self.out_scale = nn.Parameter(torch.zeros(1))
+        self.conv_w = nn.Parameter(torch.zeros(D_HID, 4))
+        # non-zero init out_scale: with v AND conv zeroed the whole branch is exactly zero
+        # regardless, and a free scale lets the first useful direction enter at full magnitude.
+        self.out_scale = nn.Parameter(torch.ones(1))
 
     @staticmethod
     def rmsnorm(x, w, eps=1e-6):

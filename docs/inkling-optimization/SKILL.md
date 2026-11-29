@@ -3005,3 +3005,25 @@ MacPaw 证据:通用投机(EAGLE/n-gram)在 Apple batch1 全是负收益——�
 1. unbound-pack GSM8K @ temp 0.6 (running, started ~15:50)
 2. sq10 GSM8K @ temp 0.6
 3. INK_KV_DUMP capture (512 positions, 4 visits) + tools/kv_entropy.py → /tmp/kv_entropy_report.txt
+
+## Wave 10c (2026-11-29 PM): engram training recipe corrected per Memory Grafting paper
+
+From research/engram-training-data.md (primary sources: arXiv 2605.20948, 2601.07372):
+- **Premise correction**: Memory Grafting trains the recipient from scratch with a frozen donor
+  table; grafting onto a trained frozen backbone is their proposed future work — our project IS
+  the experiment. Objective is plain next-token CE, NO online distillation (they cost-reject KD).
+- **No replay needed**: a frozen backbone cannot forget; zero-init suffices by construction —
+  but BOTH W_v AND the ShortConv must be zeroed (conv alone doesn't zero output since U=alpha*v
+  bypasses it). Payload fixed: value_proj AND conv_w now zero-init, out_scale=1 (the whole branch
+  is exactly zero at init; first gradient enters at full magnitude).
+- **Data mixture** (hit distribution is fixed by token-id hashing, so coverage drives it):
+  ~60% fineweb / 30% OpenR1-Math-220k / 10% OpenMathInstruct-2. Payload build_train_data.py updated.
+- **Optimizer**: AdamW/Muon split stands; Sparrow inapplicable (embeddings/adapters stay AdamW,
+  table frozen in phase 1). Muon still correct for key/value_proj matrices.
+- **Kaggle 9h reality**: ~20-30M tokens ≈ 150-300 optimizer steps — this is a plausibility probe.
+  Success = heldout loss below zero-init baseline + healthy gate statistics, not benchmark gains.
+- **Flags**: Hy4-flash public config implies ~12.6GB fp16 tables, not 31.6GB — verify before disk
+  budgeting. License: Tencent Hy License (Apache-derived, MaaS restrictions, fine for research).
+  Unbound "stop thinking" artifact = Prime LoRA r16 (attention o_proj L4-23), RL via proprietary
+  Tinker; its repo has NO LICENSE file (Apache-2.0 covers weights only). Its self-distillation
+  anchor trick is worth borrowing for our own behavior tuning.
