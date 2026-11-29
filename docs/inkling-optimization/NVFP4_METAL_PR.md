@@ -50,10 +50,29 @@ Kernels are therefore not new research: SF4 decode IS the nvfp4 decode pattern.
 
 ## Validation gate before opening
 
+- [x] `repack_gguf_nvfp4_row_to_sf4` host parity vs `dequant_nvfp4()` +
+      `dot_sf4_f32_row` semantics: bit-exact on 200 random rows x
+      {64,128,1152,2304,4608} cols (2026-11-29, /tmp/repack_parity)
 - [ ] `INK_MOE_FUSE=1` A/B: bit-exact vs separate gu/dn on small prompts, then
       tok/s at M>=2 (blocked: GPU wedged, awaiting reboot; watcher /tmp/gpu_watch.sh)
 - [ ] `#879` regression: fused topk finite flags (fix 6bfbd499a) included.
 - [ ] Smoke: sq10.strata + sq10-nvfp4.strata launch, P3 spot check.
+
+## Fused MoE megakernel v2 design notes (for the PR discussion)
+
+`ink_moe_fused_sk23` replaces the gu/dn dispatch pair with ONE dispatch:
+a single atomic ticket hands out n_uniq*144 gu tiles then n_uniq*72 dn
+tiles. A dn tile claimed before its expert's gu finishes PARKS itself
+(slot index = tile column, CAS VALID->CLAIMED for exactly-once); the TG
+that posts the expert's 144th gu tile becomes its closer and drains the
+parked tiles. No cross-threadgroup waits anywhere - even corrupt meta
+can only produce wrong output, never a wedge (v1's spin-on-done path
+wedged the AGX channel on this hardware; that is why v2 exists).
+
+Memory order: h_act visibility rides `threadgroup_barrier(mem_device)`
+before the done[y] RMW plus seq_cst fences on the flag/RMW chain; the
+parker's `done[y]+0` recheck closes the last lost-wakeup hole via the
+single SC total order on done[y].
 
 ## Data points to cite in the PR
 
