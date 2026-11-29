@@ -3995,3 +3995,25 @@ hf-bf16 1116 tensors 键名/形状审计（纯 header 读取，不加载权重�
 - **附带发现 1**：gen 区 acceptance alpha 0.40-0.48 远高于 prompt 区 0.19-0.28——后续 acceptance 测量必须按 is_generated 拆分，混算会系统性低估
 - **附带发现 2**：npz 每会话恰好 5 窗，stride 采样必须避开 5 的倍数否则全部混叠进纯 prompt 窗（采样坑记录）
 - mtp_ft 欠训练（Kaggle 日志 CE 2.4-7.4 震荡未收敛）——训练收敛同时提升排序和锐度，**HSM/HSGD/NarrowSpec 训练路线是唯一杠杆，wave13 4a 优先级上调确认**
+
+## Wave 24 — queue8fix 收官：变 pass 死刑定案 + 基线漂移取证 + AI Studio bf16 就绪（2026-11-30 01:00）
+
+### queue8fix 最终数字（gen768/temp0.6/seed42/n=150 同口径，二进制=当前 build）
+
+| 配置 | acc | 解读 |
+|---|---|---|
+| INK_PASSES=3 显式控制 | **79.3%** (119/150) | 见下方漂移警示 |
+| INK_PASSES=2 复测（fp16 修复后） | **3.3%** (5/150) | 依旧崩溃——fp16 修复不救变 pass |
+| INK_PASSES=1 | 跳过（条件腿：passes2<0.30 则决策无关） | — |
+
+**变 pass 死刑定案**：decode 必须 3 pass，passes2 崩溃不是 fp16 回归的伪影而是架构真实现象（修复前后 0.7%→3.3%，噪声内同一量级）。与 passcollapse 机制、LoopSpec/FlashLoop 判决、跨 pass 原生结构（wave22）四方证据闭环：**这个 checkpoint 的深度维没有任何免费弹性，一切变 pass/早退/token-skip 收益必须训练出来**。
+
+**基线漂移警示（重要，影响所有历史对比）**：同一协议（gen768/temp0.6/seed42/n=150/sq10/draft off）下，wave13o 的 68.7%（1113s/46137tok）与本次 79.3%（2177s/95163tok）相差 10.6pp 且 token 产量翻倍——**这不是噪声**。最可能机制：二进制 drift——fp16 修复及后续 cb-server 移植间的某个改动改变了 decode 行为（候选：终止逻辑/hold-budget/copy-prop 旁路）；68.7% 时代的失败模式偏向 cap-early（95163 vs 46137 tokens 意味着原 run 大量行早夭）。**所有以 68.7% 为基线的历史结论需要重新锚定；queue9+ 的新数字自成一致序列，跨序列比较禁止。**prefill-1pass 的 74.7% 是在新二进制上测的，与 79.3% 控制组对比后**优势翻转为 -4.6pp**（噪声 ±3.8pp 边缘）——yoco 零训练锚点降级为「不崩但无明确增益」，NIAH 部署门槛（queue19）判决权重上升。
+
+### AI Studio bf16 就绪（训练平台关键解锁）
+
+- hf-orig nvfp4 19.5GB 下载完成（582/582，字节级边界验证）→ convert_nvfp4_to_bf16 在免费 CPU 实例完成 **52.8GB bf16**（流式分块补丁后绕过 kubepods ~10GB 隐藏 RSS 限制——该限制在 `free` 输出里不可见，cgroup v1 限值文件不可读，实测 alloc 8-10GB 即被 OOM kill）
+- dflash2 incoai 权重 990MB 已在 work 盘
+- venv-py311(torch 2.15+cu132/transformers 5.24.1)就绪
+- attn_res sm80 移植三件套就绪（torch 参考 CPU 冒烟已过/triton 待 GPU 验证/apply_patch 集成）
+- **A800 启动前置全部满足**——剩余唯一工程：sglang 环境预建（免费 CPU 上 pip 安装，不烧付费时间）
