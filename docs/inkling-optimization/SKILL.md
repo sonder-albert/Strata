@@ -2447,3 +2447,19 @@ late layers — rules out a quantization artifact explanation). Expert weight-si
 SVD is uniformly dead; combined with the activation-spectrum result
 (r90/2304 ~= 0.36-0.45) the latentmoe-as-conversion verdict is FINAL: training
 latent experts is the only path, queued behind engram/loopgate.
+
+## Watchdog (screen-resident, reboot-survivable) - 2026-11-29
+
+- `~/dageno-modelbench/watchdog.sh` in `screen -dmS watchdog` (master pid 22972).
+  4 legs as children: (1) gpu_status poll -> megakernel_ab.sh -> mkengine_bench.py
+  on hf-orig; (2) loopgate push on slot-free (REST, RNE-fixed kernel.py);
+  (3) engram-graft complete -> fetch_kernel -> engram_eval_local on hf-bf16;
+  (4) dspark complete -> fetch_kernel -> dspark_accept_eval --mtp mtp_ft.
+- Old tty watchers (gpu_watch/mk_run on s021/s025, kk_watch_all2 s024,
+  engram_eval_when_ready s029) stay armed as redundant coverage until reboot;
+  watchdog is the reboot-survivable path (screen survives Codex app restarts).
+- Held-session lesson confirmed again: `cmd &` + redirect children get reaped
+  when exec returns — long pollers MUST be tty-attached or screen-detached.
+- /tmp files (gpu_status binary, watchdog log targets) die on reboot: mkengine
+  + watchdog scripts themselves live under dageno-modelbench/, only the
+  launcher needs re-running (`screen -dmS watchdog ...`).
