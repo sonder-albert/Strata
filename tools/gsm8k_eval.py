@@ -40,9 +40,10 @@ def serve_batch(jobs, parallel, gen, env_extra, gen_kwargs=''):
            '--parallel', str(parallel), '--max-context', str(maxctx)]
     if kv:
         cli += ['--kv', kv]
+    errf = open('/tmp/inkengine_last.stderr', 'w')
     p = subprocess.Popen(cli,
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         stderr=subprocess.PIPE, text=True, env=env)
+                         stderr=errf, text=True, env=env)
     while True:
         line = p.stdout.readline()
         if line.startswith('READY ') or not line: break
@@ -86,7 +87,8 @@ def serve_batch(jobs, parallel, gen, env_extra, gen_kwargs=''):
         except Exception: pass
     err_tail = ''
     try:
-        err = p.stderr.read() if p.stderr else ''
+        errf.close()
+        err = open('/tmp/inkengine_last.stderr').read()
         err_tail = '\n'.join(err.splitlines()[-8:])
     except Exception: pass
     if done_ct < target:

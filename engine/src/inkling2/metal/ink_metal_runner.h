@@ -2326,6 +2326,11 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     const bool fused_ok = (layer_gu_mask[ip] & ~kSk23Mask) == 0
                                        && (layer_dn_mask[ip] & ~kSk23Mask) == 0;
                     if (!skip_moe && fuse_moe && fused_ok) {
+                        static bool fuse_witness = [] {
+                            std::fprintf(stderr, "[ink MOE-FUSE] fused gu+dn dispatch active\n");
+                            return true;
+                        }();
+                        (void)fuse_witness;
                         mtl::Dispatch d;
                         d.p = &p_moe_fused; d.grid[0] = 96; d.tg[0] = 256;
                         d.args = {mod->sec4_arg(0), mtl::Arg::B(mod->expert_dev_buf, ex_off), mtl::Arg::B(b_mlp_in),

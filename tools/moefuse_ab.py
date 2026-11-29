@@ -40,7 +40,7 @@ def serve_leg(model, prompts, gen, fuse_on):
     p = subprocess.Popen([EXE, '--serve', '--native', model, '--draft', 'on',
                           '--parallel', '1', '--max-context', '4096'],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         stderr=subprocess.DEVNULL, text=True, env=env)
+                         stderr=open('/tmp/inkengine_moefuse.stderr', 'w'), text=True, env=env)
     t0 = time.time()
     while True:
         line = p.stdout.readline()
