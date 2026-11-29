@@ -4143,3 +4143,7 @@ fp8 KV 不是 bit-exact(预期内)——转正判据是质量中立而非逐字�
 **Tinker Prime 正式训练在跑(30 步 GRPO, step 10/30 观测)**:step1 reward 0.75/cap-hit 0.20/think 1214,step6 reward 0.61/cap 0.25/think 1472,step9 cap 0.23/think 1283。早期趋势符合 LazyDP 机制:cap-hit 从基线 ~75%(step0 spike 观测)压到 ~23-25%,思考长度减半。波动大(step7 0.24)是小 batch 组成噪音,非病态。配置记录:train_mlp-only 作为 experts-only 近似臂(Tinker 无 expert 粒度控制,deviation 已记录)、rank 32、unbound 对齐参照系。完成后 canonical 对比:openr1 行为指标 + gsm8k strict/number 双评分。
 
 **fp8 KV byte-divergence 细节补遗**:math(96 tok)零发散、essay pos33 发散(prefix 0.13)、code pos131 发散(prefix 0.51)——发散位置与分布尖锐度负相关,符合 fp8 舍入误差只在近 tie 处翻转的机制。canonical 双评分是终审,byte-identity 不作要求(E1 非 E2,已写入 serving-exactness 标准的 fp8 案例)。
+
+## Wave 27f — EE 双腿零差异证实哑弹(2026-11-30 06:00)
+
+q14 双腿落定:ee0.95 = 80.0% @ 28.0 tok/s(1717s);ee0.98 = 80.0% @ 28.5 tok/s(1686s)。**双腿 acc 逐位相同、speed 差异在噪声内**——若 EE 在 tau 0.95 激活,0.98 应更严格(更少 firing),数据应有差异;若都不激活,两腿都是纯 baseline。观测支持后者:EE 扫描整体是哑弹,唯一有效结论是「EE 在原实验中没有产生可观察效应」。queue28 的 tau=0.5 探针是终审。若探针证实死路径,需要审查 ee_ok 门控条件链(`M == 1 && n_active_slots == 1 && compute_logits && !is_tree && !want_topk && !capture_taps && !record_verify_ring && logits_rows.empty() && logits_last_only_idx < 0 && !attn_tap_enabled && num_passes_eff >= 2 && num_passes >= 3`)在 serve GENERATE 流量下的实际满足率——`logits_rows` 非空或 `capture_taps`(dspark active 时)是头号嫌疑。
