@@ -208,3 +208,44 @@ budget in the PassComposer should follow the online truncation rule
 r* = argmax U(r)/(t_draft + t_verify(r)) rather than a fixed cap of 16.
 The 16-cap stays as the hard ceiling; the composer picks r per pass
 from measured marginal row cost (we have ~15ms/row at M>=4 on M1 Max).
+
+## Wave 11/13m amendments (2026-11-29 night)
+
+Landed since this document:
+- **Concurrency-tiered chain depth** in merged verify: `INK_SPEC_NDT` table
+  (default 1-2 slots -> depth 4, 3 -> 2, 4+ -> 1). Basis: vLLM Dynamic-SD's
+  BS-tiered static table + vllm-metal's MTP measurements (+20% conc-1, +0%
+  conc-8). Our verify-row marginal cost (~15ms) is far above GPU-server
+  economics, so our tiers drop depth earlier. Online r* truncation (D-cut)
+  remains a follow-up measurement — needs per-position acceptance stats on
+  real traffic, cheap now that VERROW_DUMP exists.
+- **fp16 regression root-caused and fixed** (see SKILL.md wave 13m): all
+  pre-fix measurements involving fp16 attention are invalid; any number
+  this document cites from 2026-11-29 17:00-20:00 must be re-verified.
+
+Reprioritization from survey wave 11 (research/survey-wave11.md):
+1. **Cross-pass KV topology measurement is now critical-path** (was a side
+   quest): LoopKV (arXiv 2611.04137) shows KV size is the FIRST batch-scaling
+   constraint for looped models. Whether Inkling shares KV across passes
+   decides both PST1 blob size and the batch ceiling model. Measured data
+   exists for attention-index correlation (crosspass-attn-measure.md: global
+   layers 0.76+ mass reuse) but NOT for KV bitwise sharing — different
+   question, needs its own probe.
+2. **PassComposer validated externally**: vllm-metal's packed-varlen single
+   forward mixing prefill/decode/verify rows is exactly the cut-1 row model,
+   proven on Apple GPUs by an industrial implementation. Proceed without
+   further de-risking of the concept itself.
+3. **Component-vote reuse semantics** (SGLang unified radix cache): cut 4's
+   mid-alignment rejection is confirmed correct; when implementing, model
+   reuse-eligibility as an intersection of per-component validators (FULL
+   attention: path-reusable; SWA: tail-window only; ShortConv/linear state:
+   exact snapshot positions, copy-on-write before mutation).
+
+Backlog additions:
+- **Per-token logprobs in the serve protocol** (GRPO importance-sampling
+  prerequisite): cand-rows and fused-argmax never materialize full logits,
+  so a logprob of the emitted token requires either (a) a full-logits row
+  for sampled steps, or (b) accepting top-K-only logprob approximation with
+  a documented bias bound. Decision deferred; the RL data collection can
+  start with near-on-policy data (short staleness) where IS ratios are
+  close to 1.
