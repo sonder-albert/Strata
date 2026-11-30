@@ -180,7 +180,7 @@ def main():
 
     outs, elapsed = serve_batch(jobs, args.parallel, gen)
 
-    correct = noparse = 0
+    correct = noparse = cap_hit = 0
     per_subject = {}
     details = []
     for i, r in enumerate(rows):
@@ -190,6 +190,7 @@ def main():
         ok = (pred == r['answer'])
         correct += 1 if ok else 0
         noparse += 1 if pred is None else 0
+        cap_hit += 1 if len(toks) >= gen else 0
         st = per_subject.setdefault(r['subject'], [0, 0])
         st[0] += 1 if ok else 0
         st[1] += 1
@@ -198,12 +199,13 @@ def main():
 
     total = len(rows)
     acc = correct / max(1, total)
-    print('%s accuracy: %.4f (%d/%d) noparse=%d elapsed=%.0fs' % (
-        args.bench, acc, correct, total, noparse, elapsed))
+    print('%s accuracy: %.4f (%d/%d) noparse=%d cap_hit=%d/%d elapsed=%.0fs' % (
+        args.bench, acc, correct, total, noparse, cap_hit, total, elapsed))
     out = args.out or ('/tmp/mc_%s.json' % args.bench)
     with open(out, 'w') as f:
         json.dump({'bench': args.bench, 'n': total, 'acc': acc, 'correct': correct,
-                   'noparse': noparse, 'elapsed': elapsed, 'model': MODEL,
+                   'noparse': noparse, 'cap_hit': cap_hit, 'termination_rate': 1 - cap_hit / max(1, total),
+                   'elapsed': elapsed, 'model': MODEL,
                    'shots': args.shots, 'seed': args.seed,
                    'per_subject': {k: {'acc': v[0] / v[1], 'n': v[1]} for k, v in sorted(per_subject.items())},
                    'details': details[:200]}, f, indent=1)
