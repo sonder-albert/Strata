@@ -76,10 +76,57 @@ def truncate_completion(prompt, completion):
         out.append(ln)
     return '\n'.join(out)
 
+def extract_chat_code(text):
+    """Canonical-protocol extraction for chat-mode generations.
+    The model may emit think/prose wrappers, markdown fences, or bare code. Order:
+    1. fenced ```python block (preferred — the instruction says only code, models comply with fences anyway)
+    2. bare code starting at the first 'def '/'import '/'from ' line (signature-first implementations)
+    3. fall back to the raw text (scoring will fail honestly if it is prose)"""
+    # strip think/reasoning wrapper segments wholesale
+    t = re.sub(r'<\|content_thinking\|>.*?<\|end_message\|>', '', text, flags=re.S)
+    t = re.sub(r'</?answer[^>]*>', '', t)
+    m = re.search(r'```(?:python)?\s*\n(.*?)```', t, re.S)
+    if m:
+        return m.group(1)
+    lines = t.splitlines()
+    for i, ln in enumerate(lines):
+        if re.match(r'^(def |import |from |class |@)', ln):
+            return '\n'.join(lines[i:])
+    return t
+
+def truncate_chat_completion(code, entry_point):
+    """Cut a chat-mode implementation at the end of the first function.
+    The humaneval truncation rule (cut at first def/class) is designed for raw-mode
+    continuations where the signature lives in the prompt. In chat mode the model
+    restates the full implementation, so the FIRST `def <entry_point>` is the
+    implementation itself and must be kept — truncation applies from the NEXT
+    top-level def/class/if __name__ onward."""
+    lines = code.splitlines()
+    out = []
+    seen_entry = False
+    for ln in lines:
+        is_entry_def = re.match(r'^def ' + re.escape(entry_point) + r'\b', ln)
+        if is_entry_def and not seen_entry:
+            seen_entry = True
+            out.append(ln)
+            continue
+        if seen_entry and re.match(r'^(def |class |if __name__|# Example|>>> )', ln):
+            break
+        if not seen_entry and re.match(r'^(class |if __name__)', ln):
+            break
+        out.append(ln)
+    return '\n'.join(out)
+
 def check_candidate(task, completion_text, chat_mode=False):
     """Run the canonical solution harness. Raw mode: prompt+completion+test;
     chat mode: the answer IS the full implementation (signature was shown in the user msg)."""
-    body = (task['prompt'] + completion_text) if not chat_mode else completion_text
+    if chat_mode:
+        # if the extracted implementation restates the signature, use it standalone;
+        # otherwise prepend the humaneval prompt (signature+docstring) so body-only
+        # continuations still form a complete module.
+        body = completion_text if re.search(r'^def ' + re.escape(task['entry_point']), completion_text, re.M) else task['prompt'] + completion_text
+    else:
+        body = task['prompt'] + completion_text
     full = body + '\n' + task['test'] + f"\ncheck({task['entry_point']})\n"
     full = full.replace(f"def check(candidate):", "def check(candidate):")
     # humaneval test uses 'candidate' param name
@@ -148,7 +195,11 @@ def main():
     for rid, task in meta.items():
         toks = outs.get(rid, [])
         text = tok.decode(toks)
-        comp = truncate_completion(task['prompt'], strip_fences(text) if chat_render else text)
+        if chat_render:
+            extracted = extract_chat_code(text)
+            comp = truncate_chat_completion(extracted, task['entry_point'])
+        else:
+            comp = truncate_completion(task['prompt'], text)
         total += 1
         ok = check_candidate(task, comp, chat_mode=bool(chat_render))
         if ok: passed += 1
