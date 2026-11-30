@@ -4468,3 +4468,14 @@ Full detail: ~/dageno-modelbench/research/survey-wave36.md
   add to adapter training recipes when next edited.
 - **Looped-MoE scaling (2611.34276)**: iso-budget optimum at 25-35% core depth; Inkling's
   50% loop window is over-looped — supports inference-time depth rebalancing direction.
+
+### wave36 empirical follow-up: FlyingStart linear warm-start — REJECTED on Inkling data (2026-12-01)
+
+flyingstart_fit.py on q40 htap data: cross-token linear map beats persistence by only
++0.038 cosine (0.815 vs 0.777) and spectral radius 1.02 (mild divergence). Linear
+closed-form is the wrong model class for message-passing recurrence — the paper assumes
+strict fixed-point iteration. One-loop affine direction (2611.37142, nonlinear masked-attn
+predictor) remains the supported variant: same-token pass1->pass3 cos 0.8817. Revisit only
+with n>=500 pairs from a long-horizon tap run. q40 headline verdict recorded:
+**NO-CONVERGENCE** (k cos p1p2 0.557) — zero-training loop-spec transfers are dead for this
+checkpoint; trained adapters (Floodgates line) are the only spec-depth path.
