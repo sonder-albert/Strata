@@ -99,12 +99,28 @@ q35 humaneval canonical -> q36 IFEval repair -> q37 EMAK A/B (engine a922d3066 l
   cancelAcknowledged; watchdog repushes automatically when quota frees (rolling window).
 - prime run3 (steps 60-90) nearly done: reward oscillating 0.4-0.62, cap_hit 0.21-0.44.
 
+**q22 LoopCD verdict (13:05)**: TERMINAL-DEATH, see settled verdicts. Both legs
+early-terminated by hand after cap-pinning confirmed — the kills corrupt per-leg
+completeness but not the direction of evidence (medians at cap are completion-
+independent). q23 gsm8k canonical now running with fixed harness (6a654a88a).
+q21 math500 first-pass corrected: 127/142 finished = 89.4% (judge-fixed 92.1%
+of 139), full-coverage rerun armed as q41.
+
 **Sub-agent lanes**: Aristotle=A800 (normalSchedule free prep, parallel nvfp4->bf16 converter
 written, kernel ws held); Averroes=prime verdict supervision; Dewey done (canonical-evidence.md
 harvest + q38); Singer done (EMAK); Bohr done (passconv probe); Ptolemy done (wave31).
 
 ## Settled verdicts (do not reopen)
-LoopCD shelved. LoomKV dead. LatentMoE conversion DEAD×2 (wave13h experiment +
+LoopCD TERMINAL-DEATH (q22, 2026-11-30): both omega 0.5 and 0.25 produce
+generation-cap-pinned output (median ntok = gen cap exactly, EOS discipline broken)
+at 4x the normal wall time. omega 0.5 measured acc 56.7% vs baseline 79.3% same
+protocol — quality collapse not noise. omega 0.25 leg showed the same
+cap-pinning + near-stall (1 row in 37min projected) before early termination.
+Witness lines confirmed activation (not vacuous). Mechanism: hidden-space
+extrapolation h'=h_R+w(h_R-h1) destroys the end-of-thinking basin Inkling relies
+on — consistent with passcollapse forensics. LoopCD is dead for Inkling at ANY
+strength as a serving-time method; only a training-time-integrated variant could
+ever revisit this, not worth funding. LoomKV dead. LatentMoE conversion DEAD×2 (wave13h experiment +
 wave23 weight-rank: flat spectra r90 47-65%, orthogonal expert subspaces —
 redirect to dedup/merge; output-side final verdict pending GPU). megakernel dead.
 SWA→DSA negative. unbound pack innocent. fp8 KV ADOPTED. fp16 fixed (68.7%).
