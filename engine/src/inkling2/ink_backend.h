@@ -40,6 +40,7 @@ struct BackendOpts {
     bool spec_adapt = false;     // --draft-adapt: per request, drafting goes off for 40 steps when its measured gain falls below 0.93 (all backends, see ink_serve.h)
     std::string dspark_path;     // optional external mtp.safetensors or dspark-*.gguf
     std::string vision_path;
+    std::string ctrlgate_bias_path; // --ctrlgate-bias: folded pass-bias safetensors (ctrlgate_fold.py); Metal backend only, opt-in
 };
 
 struct BackendStats {

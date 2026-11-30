@@ -913,6 +913,12 @@ int main(int argc, char** argv) {
             cfg.bopts.spec_plain = std::atof(next().c_str());
         } else if (a == "--dspark") {
             cfg.bopts.dspark_path = next();
+        } else if (a == "--ctrlgate-bias") {
+            // ctrlgate pass-bias adapter (opt-in): folded safetensors from
+            // terminal/tools/ctrlgate_fold.py; the Metal backend adds the
+            // per-pass biases to the controller gate logits. Metal-only;
+            // other backends ignore it today.
+            cfg.bopts.ctrlgate_bias_path = next();
         } else if (a == "--vram-experts-gb") {
             cfg.bopts.vram_experts_gb = std::atof(next().c_str());
         } else if (a == "--ram-experts-gb") {
@@ -987,7 +993,8 @@ int main(int argc, char** argv) {
                    "  --selfcheck [--native PATH] [--verify-hash] [--cpu] [--gpu N] [--gpus 1|2] [--kv auto|fp16|fp8|k8v8|k8v4]\n"
                    "  --bench --native PATH [--parallel 1..64] [--gpu N] [--gpus 1..4] [--layer-split auto|K1,K2,...] [--ep-split F] [--vram-experts-gb F] [--ram-experts-gb F] [--ssd-experts] [--vram-reserve-mib N] [--cpu-threads N] [--kv auto|fp16|fp8|k8v8|k8v4] [--kv-offload auto|on|off] [--prompt-len N] [--gen N]\n"
                    "  --kld-eval REF.bin --native PATH\n"
-                   "  --serve --native PATH [--vision VISION] [--dspark PATH] [--max-context N] [--parallel 1..64] [--gpu N] [--gpus 1..4] [--layer-split auto|K1,K2,...] [--kv auto|fp16|fp8|k8v8|k8v4] [--kv-offload auto|on|off] [--draft auto|dspark|off]\n",
+                   "  --serve --native PATH [--vision VISION] [--dspark PATH] [--max-context N] [--parallel 1..64] [--gpu N] [--gpus 1..4] [--layer-split auto|K1,K2,...] [--kv auto|fp16|fp8|k8v8|k8v4] [--kv-offload auto|on|off] [--draft auto|dspark|off]\n"
+                   "  --ctrlgate-bias FILE  folded ctrlgate pass-bias safetensors (terminal/tools/ctrlgate_fold.py; Metal backend)\n",
                    INKLING_VERSION);
             return 0;
         } else {

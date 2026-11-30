@@ -232,6 +232,10 @@ int check_ctrl_gf(mtl::Context& cx, int libo, int M) {
     mtl::Buffer f_f32 = alloc_copy(ff32.data(), ff32.size() * 4);
     mtl::Buffer y_ref = cx.alloc((size_t)M * D * 4);
     mtl::Buffer y_got = cx.alloc((size_t)M * D * 4);
+    // ctrlgate pass-bias args: zero bias + has_bias=0 reproduces the pre-ctrlgate
+    // kernels exactly; bf16-vs-f32 parity must be unaffected.
+    mtl::Buffer bias_zero = cx.alloc((size_t)2 * D * 4);
+    int has_bias0 = 0;
 
     mtl::Pipeline p_ref = cx.pipeline(libo, "ink_ctrl_gf_64");
     mtl::Pipeline p_bf16 = cx.pipeline(libo, "ink_ctrl_gf_64_bf16");
@@ -242,7 +246,8 @@ int check_ctrl_gf(mtl::Context& cx, int libo, int M) {
         d.grid[0] = 144; d.grid[1] = (uint32_t)M;
         d.tg[0] = 256;
         d.args = {mtl::Arg::B(cur_b), mtl::Arg::B(msg_b), mtl::Arg::B(gate_b),
-                  mtl::Arg::B(g_f32), mtl::Arg::B(f_f32), mtl::Arg::B(y_ref)};
+                  mtl::Arg::B(g_f32), mtl::Arg::B(f_f32), mtl::Arg::B(y_ref),
+                  mtl::Arg::B(bias_zero), mtl::Arg::V(has_bias0)};
         std::vector<mtl::Dispatch> ds{d};
         cx.run_graph(ds);
     }
@@ -253,7 +258,8 @@ int check_ctrl_gf(mtl::Context& cx, int libo, int M) {
         d.grid[0] = 144; d.grid[1] = (uint32_t)M;
         d.tg[0] = 256;
         d.args = {mtl::Arg::B(cur_b), mtl::Arg::B(msg_b), mtl::Arg::B(gate_b),
-                  mtl::Arg::B(g_bf), mtl::Arg::B(f_bf), mtl::Arg::B(y_got)};
+                  mtl::Arg::B(g_bf), mtl::Arg::B(f_bf), mtl::Arg::B(y_got),
+                  mtl::Arg::B(bias_zero), mtl::Arg::V(has_bias0)};
         std::vector<mtl::Dispatch> ds{d};
         cx.run_graph(ds);
     }
@@ -263,6 +269,84 @@ int check_ctrl_gf(mtl::Context& cx, int libo, int M) {
     cx.free(cur_b); cx.free(msg_b); cx.free(gate_b);
     cx.free(g_bf); cx.free(f_bf); cx.free(g_f32); cx.free(f_f32);
     cx.free(y_ref); cx.free(y_got);
+    cx.free(bias_zero);
+    return bad;
+}
+
+// --- ctrlgate pass-bias injection check: nonzero bias, bf16 kernel vs the F32
+// kernel, both with has_bias=1. The bf16-vs-f32 weight parity is proven above;
+// here the bias add must be the ONLY difference source vs an exact host model:
+// we verify bias on/off differ and bf16(bias) == f32(bias) bitwise.
+int check_ctrl_gf_bias(mtl::Context& cx, int libo, int M) {
+    constexpr int D = 2304;
+    constexpr int RANK = 64;
+    std::mt19937 rng(9753 + M);
+    std::vector<uint16_t> gbf, fbf;
+    std::vector<float> gf32, ff32;
+    make_weight_pair(D * RANK, rng, gbf, gf32);
+    make_weight_pair(D * RANK, rng, fbf, ff32);
+    std::normal_distribution<float> nd(0.0f, 1.0f);
+    std::vector<float> cur((size_t)M * D), msg((size_t)M * D), gate((size_t)M * RANK);
+    for (auto& v : cur) v = nd(rng);
+    for (auto& v : msg) v = nd(rng);
+    for (auto& v : gate) v = nd(rng);
+    // ctrlgate layout: [forget 2304][message 2304] for one firing
+    std::vector<float> bias(2 * D);
+    for (auto& v : bias) v = nd(rng) * 0.05f;
+
+    auto alloc_copy = [&](const void* p, size_t bytes) {
+        mtl::Buffer b = cx.alloc((bytes + 63) & ~(size_t)63);
+        std::memcpy(b.ptr, p, bytes);
+        return b;
+    };
+    mtl::Buffer cur_b = alloc_copy(cur.data(), cur.size() * 4);
+    mtl::Buffer msg_b = alloc_copy(msg.data(), msg.size() * 4);
+    mtl::Buffer gate_b = alloc_copy(gate.data(), gate.size() * 4);
+    mtl::Buffer g_bf = alloc_copy(gbf.data(), gbf.size() * 2);
+    mtl::Buffer f_bf = alloc_copy(fbf.data(), fbf.size() * 2);
+    mtl::Buffer g_f32 = alloc_copy(gf32.data(), gf32.size() * 4);
+    mtl::Buffer f_f32 = alloc_copy(ff32.data(), ff32.size() * 4);
+    mtl::Buffer bias_b = alloc_copy(bias.data(), bias.size() * 4);
+    mtl::Buffer y_f32 = cx.alloc((size_t)M * D * 4);
+    mtl::Buffer y_bf16 = cx.alloc((size_t)M * D * 4);
+    mtl::Buffer y_off = cx.alloc((size_t)M * D * 4);
+
+    mtl::Pipeline p_ref = cx.pipeline(libo, "ink_ctrl_gf_64");
+    mtl::Pipeline p_bf16 = cx.pipeline(libo, "ink_ctrl_gf_64_bf16");
+    int has_bias1 = 1, has_bias0 = 0;
+    auto fire = [&](mtl::Pipeline& p, mtl::Buffer& wg, mtl::Buffer& wf, mtl::Buffer& out, int hb) {
+        mtl::Dispatch d;
+        d.barrier = true;
+        d.p = &p;
+        d.grid[0] = 144; d.grid[1] = (uint32_t)M;
+        d.tg[0] = 256;
+        d.args = {mtl::Arg::B(cur_b), mtl::Arg::B(msg_b), mtl::Arg::B(gate_b),
+                  mtl::Arg::B(wg), mtl::Arg::B(wf), mtl::Arg::B(out),
+                  mtl::Arg::B(bias_b), mtl::Arg::V(hb)};
+        std::vector<mtl::Dispatch> ds{d};
+        cx.run_graph(ds);
+    };
+    fire(p_ref, g_f32, f_f32, y_f32, has_bias1);
+    fire(p_bf16, g_bf, f_bf, y_bf16, has_bias1);
+    fire(p_ref, g_f32, f_f32, y_off, has_bias0);
+    char tag[96];
+    int bad = 0;
+    snprintf(tag, sizeof(tag), "CTRL-GF-64-BIAS bf16==f32 M=%d", M);
+    bad += compare(tag, (const float*)y_bf16.ptr, (const float*)y_f32.ptr, (size_t)M * D);
+    // bias on/off must actually differ somewhere (witness that the injection fires)
+    size_t diff = 0;
+    for (size_t i = 0; i < (size_t)M * D; ++i) {
+        if (((const float*)y_f32.ptr)[i] != ((const float*)y_off.ptr)[i]) ++diff;
+    }
+    if (diff == 0) {
+        printf("CTRL-GF-64-BIAS M=%d: bias on/off outputs IDENTICAL - injection dead!\n", M);
+        ++bad;
+    } else {
+        printf("CTRL-GF-64-BIAS M=%d: injection live (%zu/%d lanes differ)\n", M, diff, M * D);
+    }
+    cx.free(cur_b); cx.free(msg_b); cx.free(gate_b);
+    cx.free(g_bf); cx.free(f_bf); cx.free(g_f32); cx.free(f_f32); cx.free(bias_b);
+    cx.free(y_f32); cx.free(y_bf16); cx.free(y_off);
     return bad;
 }
 
@@ -300,6 +384,10 @@ int main(int argc, char** argv) {
     // fused gain/forget controller kernel (M <= 8 hot path).
     for (int M : {1, 2, 4, 8})
         bad += check_ctrl_gf(cx, libo, M);
+    // ctrlgate pass-bias injection (M <= 8 hot path): bf16==f32 with bias on,
+    // and the injection must actually change outputs.
+    for (int M : {1, 2, 4, 8})
+        bad += check_ctrl_gf_bias(cx, libo, M);
     if (bad) {
         fprintf(stderr, "[bf16w-check] FAILED: %d mismatched elements -- bit-identity REFUTED\n", bad);
         return 1;

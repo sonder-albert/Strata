@@ -117,7 +117,8 @@ public:
         const int batch_cap = std::max(256, std::max(opts.chunk, par));
         if (!runner_.init(cx_, mod_, par, std::max(256, opts.max_ctx), batch_cap,
                           opts.enable_dspark, opts.vision_path, "", err,
-                          kv_dtype_ == KvDtype::FP8_E4M3 ? 1 : 0)) {
+                          kv_dtype_ == KvDtype::FP8_E4M3 ? 1 : 0,
+                          opts.ctrlgate_bias_path)) {
             return false;
         }
         snaps_.resize((size_t)par);

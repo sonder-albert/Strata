@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <numeric>
 #include <random>
 #include <filesystem>
@@ -235,6 +236,16 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
     mtl::Buffer b_msgs;                    // [4, max_batch, 2304]
     mtl::Buffer b_in3;                     // [3, max_batch, 2304] (Q/K/V inputs)
     mtl::Buffer b_cat, b_ctrl_gate;        // [max_batch, 4608], [max_batch, 64]
+    // ctrlgate pass-bias (opt-in): folded [4 kinds][12 loop layers][2 pass slots]
+    // [2 gates(forget,message)][2304] fp32 sidecar. cx->alloc is zeroed, so the
+    // default path binds zeros AND has_ctrlgate_bias==0 keeps the bias add out of
+    // the controller kernels entirely (bit-identical by construction).
+    mtl::Buffer b_ctrlgate_bias;
+    int has_ctrlgate_bias = 0;
+    // byte offset of the [forget,message] pair for one firing in b_ctrlgate_bias
+    size_t ctrlgate_pair_bytes(int kind, int ll, int pass_slot) const {
+        return ((size_t)((kind * 12 + ll) * 2 + pass_slot) * 2) * 2304 * 4;
+    }
     mtl::Buffer b_q, b_k_raw, b_v_raw, b_k, b_v, b_r, b_kd_taps, b_vd_taps;
     mtl::Buffer b_sinks, b_gate_attn, b_attn_out, b_attn_part_o, b_attn_part_ml, b_wo_raw, b_wo;
     mtl::Buffer b_attn_tap, b_attn_tap_sink;   // INK_ATTN_TAP: [8 slots, 8 rows, 24 heads, swa_ring] fp32 probs
@@ -280,7 +291,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
     // tree scratch KV and the DSpark KV stay FP16 (tree rows requantize on commit).
     bool init(mtl::Context& ctx, InkMetalModel& m, int slots, int ctx_len, int batch_cap,
               bool enable_dspark, const std::string& vision_path,
-              const std::string& kernel_dir, std::string& err, int kv_dtype_fp8 = 0) {
+              const std::string& kernel_dir, std::string& err, int kv_dtype_fp8 = 0,
+              const std::string& ctrlgate_bias_path = "") {
         cx = &ctx;
         mod = &m;
         is_apple10 = cx->has_family_apple(10);
@@ -606,6 +618,30 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         b_in3       = cx->alloc(3 * MB * D * 4);
         b_cat       = cx->alloc(3 * MB * 2 * D * 4);
         b_ctrl_gate = cx->alloc(3 * MB * c.gate_rank * 4);
+
+        // ctrlgate pass-bias sidecar: always allocated (zeroed); filled when a
+        // folded bias table is provided via runner init's ctrlgate_bias_path.
+        b_ctrlgate_bias = cx->alloc((size_t)4 * 12 * 2 * 2 * 2304 * 4);
+
+        // ctrlgate pass-bias fold (opt-in): --ctrlgate-bias / INK_CTRLGATE_BIAS,
+        // a safetensors with one fp32 tensor `bias` [4,12,2,2,2304] in the
+        // training bank's layout (see terminal/tools/ctrlgate_fold.py). Loaded
+        // once; the controller kernels add it to the pre-tanh logits on
+        // messaged passes. A load failure of an explicitly requested file is
+        // fatal to init (never silently degrade to baseline).
+        {
+            std::string bias_path = ctrlgate_bias_path;
+            if (bias_path.empty()) {
+                if (const char* e = std::getenv("INK_CTRLGATE_BIAS")) bias_path = e;
+            }
+            if (!bias_path.empty()) {
+                std::string berr;
+                if (!load_ctrlgate_bias(bias_path, berr)) {
+                    err = "ctrlgate-bias: " + berr;
+                    return false;
+                }
+            }
+        }
 
         b_q         = cx->alloc(MB * (c.n_head * c.head_dim) * 4);
         b_k_raw     = cx->alloc(MB * (c.n_kv * c.head_dim) * 4);
@@ -1574,6 +1610,16 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             const bool is_swa = (c.is_swa[ip] != 0);
             const int save_ring = (step.record_verify_ring && n_active_slots == 1 && M <= 8) ? 1 : 0;
 
+            // ctrlgate pass-bias wiring: the controllers fire once per messaged pass,
+            // so pass_slot = (pass_idx - 1) mod 2 matches the training-side per-gate
+            // counter (0 = pass-1 messages, 1 = pass-2). kind j: 0=attn(q) 1=k 2=v 3=mlp.
+            const int cg_slot = (pass_idx - 1) & 1;
+            const int cg_ll = ip - c.core_start;
+            auto cg_pair = [&](int kind) -> mtl::Arg {
+                return mtl::Arg::B(b_ctrlgate_bias, ctrlgate_pair_bytes(kind, cg_ll, cg_slot));
+            };
+            const mtl::Arg cg_has = mtl::Arg::V(has_ctrlgate_bias);
+
             // Attention-Residual mix + optional 3-way concurrent loop controllers + input RMSNorm
             // Fused attn_res_mix_norm eliminates ~90 barriers/token when !has_msgs!
             if (!has_msgs) {
@@ -1652,7 +1698,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                             df.barrier = (oi == 0) || (is_swa && oi == 2);
                             df.p = &p_mpp_ctrl_fuse_gf; df.grid[0] = (uint32_t)M; df.tg[0] = 256;
                             df.args = {mtl::Arg::B(b_in3, src_off), mtl::Arg::B(b_msgs, moff),
-                                       mtl::Arg::B(b_cat, gf_off), mod->tw(nkey), mtl::Arg::B(b_in3, dst_off)};
+                                       mtl::Arg::B(b_cat, gf_off), mod->tw(nkey), mtl::Arg::B(b_in3, dst_off),
+                                       cg_pair(j), cg_has};
                             ds.push_back(std::move(df));
                         }
                     } else {
@@ -1686,7 +1733,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                             df.p = &p_ctrl_fuse_norm; df.grid[0] = (uint32_t)M; df.tg[0] = 256;
                             df.args = {mtl::Arg::B(b_in3, src_off), mtl::Arg::B(b_msgs, moff),
                                        mtl::Arg::B(b_cat, sg_off), mtl::Arg::B(b_cat, sf_off),
-                                       mod->tw(nkey), mtl::Arg::B(b_in3, dst_off)};
+                                       mod->tw(nkey), mtl::Arg::B(b_in3, dst_off),
+                                       cg_pair(j), cg_has};
                             ds.push_back(std::move(df));
                         }
                     }
@@ -1717,7 +1765,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         d.args = {mtl::Arg::B(b_in3, src_off), mtl::Arg::B(b_msgs, moff), mtl::Arg::B(b_ctrl_gate, goff),
                                   mod->tw(p + ".controllers." + cnames[j] + ".gain_weight"),
                                   mod->tw(p + ".controllers." + cnames[j] + ".forget_weight"),
-                                  mtl::Arg::B(b_cat, dst_off)};
+                                  mtl::Arg::B(b_cat, dst_off),
+                                  cg_pair(j), cg_has};
                         ds.push_back(std::move(d));
                     }
                     for (int j = 0; j < 3; ++j) {
@@ -2286,7 +2335,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         mtl::Dispatch df;
                         df.p = &p_mpp_ctrl_fuse_gf; df.grid[0] = (uint32_t)M; df.tg[0] = 256;
                         df.args = {mtl::Arg::B(b_mlp_in), mtl::Arg::B(b_msgs, (size_t)3 * M_stride * 4),
-                                   mtl::Arg::B(b_cat), mod->tw(p + ".mlp_norm.weight"), mtl::Arg::B(b_mlp_in)};
+                                   mtl::Arg::B(b_cat), mod->tw(p + ".mlp_norm.weight"), mtl::Arg::B(b_mlp_in),
+                                   cg_pair(3), cg_has};
                         ds.push_back(std::move(df));
                     } else {
                         push_trunk_linear(ds, p + ".controllers.mlp.down_weight", mtl::Arg::B(b_cat), mtl::Arg::B(b_ctrl_gate), M);
@@ -2298,7 +2348,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         df.p = &p_ctrl_fuse_norm; df.grid[0] = (uint32_t)M; df.tg[0] = 256;
                         df.args = {mtl::Arg::B(b_mlp_in), mtl::Arg::B(b_msgs, (size_t)3 * M_stride * 4),
                                    mtl::Arg::B(b_wo_raw), mtl::Arg::B(b_wo),
-                                   mod->tw(p + ".mlp_norm.weight"), mtl::Arg::B(b_mlp_in)};
+                                   mod->tw(p + ".mlp_norm.weight"), mtl::Arg::B(b_mlp_in),
+                                   cg_pair(3), cg_has};
                         ds.push_back(std::move(df));
                     }
                 } else {
@@ -2316,7 +2367,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     d.args = {mtl::Arg::B(b_mlp_in), mtl::Arg::B(b_msgs, (size_t)3 * M_stride * 4), mtl::Arg::B(b_ctrl_gate),
                               mod->tw(p + ".controllers.mlp.gain_weight"),
                               mod->tw(p + ".controllers.mlp.forget_weight"),
-                              mtl::Arg::B(b_mlp_in)};
+                              mtl::Arg::B(b_mlp_in),
+                              cg_pair(3), cg_has};
                     ds.push_back(std::move(d));
                     mtl::Dispatch dn;
                     dn.p = &p_rms_norm; dn.grid[0] = (uint32_t)M; dn.tg[0] = 256;
@@ -4536,6 +4588,82 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
     }
 
     bool compile_shaders(const std::string& kernel_dir, std::string& err);
+
+    // Load a folded ctrlgate pass-bias table (safetensors, one fp32 tensor
+    // `bias` [4,12,2,2,2304] in the training bank layout) into b_ctrlgate_bias.
+    // Minimal reader: this file never contains anything else, so a strict
+    // schema check is the right validation. Returns false with `err` set on
+    // any deviation - the caller (init) treats it as fatal because the user
+    // explicitly asked for the bias.
+    bool load_ctrlgate_bias(const std::string& path, std::string& err) {
+        constexpr size_t kNumel = (size_t)4 * 12 * 2 * 2 * 2304;
+        constexpr size_t kBytes = kNumel * 4;
+        std::ifstream f(path, std::ios::binary);
+        if (!f) { err = "cannot open " + path; return false; }
+        uint64_t hlen = 0;
+        if (!f.read(reinterpret_cast<char*>(&hlen), 8) || hlen == 0 || hlen > (1u << 20)) {
+            err = path + ": bad safetensors header length";
+            return false;
+        }
+        std::string hjson((size_t)hlen, '\0');
+        if (!f.read(hjson.data(), (std::streamsize)hlen)) {
+            err = path + ": short header read";
+            return false;
+        }
+        hy4::JVal root;
+        try {
+            root = hy4::JsonParser(hjson.data(), hjson.size()).parse();
+        } catch (const std::exception& e) {
+            err = path + std::string(": header JSON parse failed: ") + e.what();
+            return false;
+        }
+        const hy4::JVal* info = root.get("bias");
+        if (!info) { err = path + ": missing tensor 'bias'"; return false; }
+        const hy4::JVal* dt = info->get("dtype");
+        if (!dt || dt->str() != "F32") {
+            err = path + ": bias dtype must be F32 (use terminal/tools/ctrlgate_fold.py)";
+            return false;
+        }
+        const hy4::JVal* sh = info->get("shape");
+        const int want_shape[5] = {4, 12, 2, 2, 2304};
+        if (!sh || sh->size() != 5) { err = path + ": bias shape rank != 5"; return false; }
+        for (int i = 0; i < 5; ++i) {
+            if ((*sh)[i].i() != want_shape[i]) {
+                err = path + ": bias shape mismatch (want [4,12,2,2,2304]; "
+                      "the bank has 12 loop layers - physical 6..17 - not 18)";
+                return false;
+            }
+        }
+        const hy4::JVal* offs = info->get("data_offsets");
+        if (!offs || offs->size() != 2 || (uint64_t)((*offs)[1].i() - (*offs)[0].i()) != kBytes) {
+            err = path + ": bias data size mismatch";
+            return false;
+        }
+        const uint64_t begin = (uint64_t)(*offs)[0].i();
+        f.seekg((std::streamoff)(8 + hlen + begin), std::ios::beg);
+        if (!f.read(reinterpret_cast<char*>(b_ctrlgate_bias.ptr), (std::streamsize)kBytes)) {
+            err = path + ": short bias data read";
+            return false;
+        }
+        // witness: one line on stderr, once per process
+        const float* bf = reinterpret_cast<const float*>(b_ctrlgate_bias.ptr);
+        float amax = 0.0f;
+        size_t nonzero = 0;
+        for (size_t i = 0; i < kNumel; ++i) {
+            const float a = std::fabs(bf[i]);
+            if (a > amax) amax = a;
+            if (bf[i] != 0.0f) ++nonzero;
+        }
+        std::fprintf(stderr, "[ink ctrlgate] pass-bias loaded: %s "
+                     "([4,12,2,2,2304] fp32, |b|max=%.6f nonzero=%zu/%zu)\n",
+                     path.c_str(), (double)amax, nonzero, kNumel);
+        if (nonzero == 0) {
+            std::fprintf(stderr, "[ink ctrlgate] WARNING: all-zero bias table "
+                         "(identity adapter) - output identical to baseline\n");
+        }
+        has_ctrlgate_bias = 1;
+        return true;
+    }
 
 private:
     mtl::Pipeline p_copy_f32;

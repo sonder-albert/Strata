@@ -387,6 +387,9 @@ kernel void ink_ctrl_apply_norm(
 }
 
 // Fast batched controller fuse + RMSNorm for M > 8 (sg_buf = W_gain @ gate, sf_buf = W_forget @ gate via simdgroup_matrix!)
+// ctrlgate pass-bias (opt-in): bias_pair points at the firing's [forget(2304), message(2304)]
+// bias pair; has_bias != 0 adds it to the pre-tanh logits. Default path (has_bias == 0)
+// keeps the original instruction order and is bit-identical.
 kernel void ink_ctrl_fuse_norm(
     device const float* cur_buf [[buffer(0)]],
     device const float* msg_buf [[buffer(1)]],
@@ -394,6 +397,8 @@ kernel void ink_ctrl_fuse_norm(
     device const float* sf_buf  [[buffer(3)]],
     device const float* norm_w  [[buffer(4)]],
     device float* out_buf       [[buffer(5)]],
+    device const float* bias_pair [[buffer(6)]],  // ctrlgate: [forget 2304][message 2304] fp32
+    constant int& has_bias      [[buffer(7)]],
     uint m   [[threadgroup_position_in_grid]],
     uint tid [[thread_index_in_threadgroup]]) {
     threadgroup float sh[8];
@@ -405,8 +410,10 @@ kernel void ink_ctrl_fuse_norm(
     device float* dst = out_buf + off;
     float ss = 0.0f;
     for (uint d = tid; d < INK_D; d += 256) {
-        const float v = (1.0f - tanh(clamp(sfp[d], -15.0f, 15.0f))) * cp[d]
-                      + tanh(clamp(sgp[d], -15.0f, 15.0f)) * mp[d];
+        float fl = sfp[d], gl = sgp[d];
+        if (has_bias) { fl += bias_pair[d]; gl += bias_pair[INK_D + d]; }
+        const float v = (1.0f - tanh(clamp(fl, -15.0f, 15.0f))) * cp[d]
+                      + tanh(clamp(gl, -15.0f, 15.0f)) * mp[d];
         dst[d] = v;
         ss += v * v;
     }
@@ -416,6 +423,8 @@ kernel void ink_ctrl_fuse_norm(
 
 // Ultra-fast 40-core parallel Rank-64 controller Gain/Forget apply for M <= 8!
 // grid (144, M, 1), 256 threads = 16 rows/TG x 16 lanes/row (100% coalesced 256-byte reads, 40x faster than 1-TG!)
+// ctrlgate pass-bias (opt-in): bias_pair = the firing's [forget 2304][message 2304] pair;
+// has_bias == 0 keeps the original numerics bit-identical.
 kernel void ink_ctrl_gf_64(
     device const float* cur_buf  [[buffer(0)]],
     device const float* msg_buf  [[buffer(1)]],
@@ -423,6 +432,8 @@ kernel void ink_ctrl_gf_64(
     device const float* w_gain   [[buffer(3)]],  // [2304, 64]
     device const float* w_forget [[buffer(4)]],  // [2304, 64]
     device float* out_buf        [[buffer(5)]],  // [M, 2304]
+    device const float* bias_pair [[buffer(6)]],
+    constant int& has_bias       [[buffer(7)]],
     uint2 tgp [[threadgroup_position_in_grid]],
     uint tid  [[thread_index_in_threadgroup]]) {
     threadgroup float g_sh[64];
@@ -444,6 +455,7 @@ kernel void ink_ctrl_gf_64(
     sg += simd_shuffle_xor(sg, ushort(8)); sf += simd_shuffle_xor(sf, ushort(8));
     if (k4 == 0) {
         const size_t idx = (size_t)m * INK_D + d;
+        if (has_bias) { sf += bias_pair[d]; sg += bias_pair[INK_D + d]; }
         out_buf[idx] = (1.0f - tanh(clamp(sf, -15.0f, 15.0f))) * cur_buf[idx]
                      + tanh(clamp(sg, -15.0f, 15.0f)) * msg_buf[idx];
     }
@@ -460,6 +472,8 @@ kernel void ink_ctrl_gf_64_bf16(
     device const ushort* w_gain   [[buffer(3)]],  // [2304, 64] bf16
     device const ushort* w_forget [[buffer(4)]],  // [2304, 64] bf16
     device float* out_buf        [[buffer(5)]],  // [M, 2304]
+    device const float* bias_pair [[buffer(6)]],
+    constant int& has_bias       [[buffer(7)]],
     uint2 tgp [[threadgroup_position_in_grid]],
     uint tid  [[thread_index_in_threadgroup]]) {
     threadgroup float g_sh[64];
@@ -481,6 +495,7 @@ kernel void ink_ctrl_gf_64_bf16(
     sg += simd_shuffle_xor(sg, ushort(8)); sf += simd_shuffle_xor(sf, ushort(8));
     if (k4 == 0) {
         const size_t idx = (size_t)m * INK_D + d;
+        if (has_bias) { sf += bias_pair[d]; sg += bias_pair[INK_D + d]; }
         out_buf[idx] = (1.0f - tanh(clamp(sf, -15.0f, 15.0f))) * cur_buf[idx]
                      + tanh(clamp(sg, -15.0f, 15.0f)) * msg_buf[idx];
     }

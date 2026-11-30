@@ -413,12 +413,16 @@ kernel void ink_mpp_split_kv_dyn(
 
 // Fused controller apply + RMSNorm reading concatenated [gain(2304), forget(2304)] (stride=4608)!
 // grid (M, 1, 1), 256 threads
+// ctrlgate pass-bias (opt-in): bias_pair = the firing's [forget 2304][message 2304] pair
+// (forget first; gain here IS the message gate). has_bias == 0 keeps bit-identical numerics.
 kernel void ink_mpp_ctrl_fuse_gf_norm(
     device const float* cur_buf [[buffer(0)]],
     device const float* msg_buf [[buffer(1)]],
     device const float* gf_buf  [[buffer(2)]],  // [M, 4608]
     device const float* norm_w  [[buffer(3)]],
     device float* out_buf       [[buffer(4)]],
+    device const float* bias_pair [[buffer(5)]],
+    constant int& has_bias      [[buffer(6)]],
     uint m   [[threadgroup_position_in_grid]],
     uint tid [[thread_index_in_threadgroup]]) {
     threadgroup float sh[8];
@@ -429,8 +433,10 @@ kernel void ink_mpp_ctrl_fuse_gf_norm(
     device float* dst = out_buf + (size_t)m * 2304;
     float ss = 0.0f;
     for (uint d = tid; d < 2304u; d += 256u) {
-        const float v = (1.0f - tanh(clamp(fp[d], -15.0f, 15.0f))) * cp[d]
-                      + tanh(clamp(gp[d], -15.0f, 15.0f)) * mp[d];
+        float fl = fp[d], gl = gp[d];
+        if (has_bias) { fl += bias_pair[d]; gl += bias_pair[2304 + d]; }
+        const float v = (1.0f - tanh(clamp(fl, -15.0f, 15.0f))) * cp[d]
+                      + tanh(clamp(gl, -15.0f, 15.0f)) * mp[d];
         dst[d] = v;
         ss += v * v;
     }
