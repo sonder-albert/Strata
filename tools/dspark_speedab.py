@@ -11,7 +11,7 @@ Design:
 Usage:
   dspark_speedab.py --a sq10.strata --b sq10-dsparkdistill.strata --out /tmp/distill_speedab.json
 """
-import argparse, json, os, subprocess, sys, time
+import argparse, json, os, subprocess, sys, tempfile, time
 
 import gpu_lock
 
@@ -35,10 +35,14 @@ def run_pack(model, prompts, parallel=4, max_ctx=4096, extra_env=None):
     env['STRATA_METAL_KEEPALIVE_MS'] = '0'
     if extra_env:
         env.update(extra_env)
+    # stderr must NOT go to DEVNULL: env-gated engine features (INK_QKVR_FUSE &co)
+    # emit one-shot witness lines there, and a gate that cannot observe its own
+    # activation is not a gate (vacuity lesson: q13/q47 audit 2026-11-30).
+    errlog = tempfile.NamedTemporaryFile(mode='w+', prefix='speedab_stderr_', suffix='.log', delete=False)
     p = gpu_lock.popen([EXE, '--serve', '--native', model, '--draft', 'on',
                         '--parallel', str(parallel), '--max-context', str(max_ctx)],
                        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                       stderr=subprocess.DEVNULL, text=True, env=env)
+                       stderr=errlog, text=True, env=env)
     t0 = time.time(); ready = False
     while time.time() - t0 < 900:
         line = p.stdout.readline()
@@ -87,7 +91,16 @@ def run_pack(model, prompts, parallel=4, max_ctx=4096, extra_env=None):
         p.stdin.write('QUIT\n'); p.stdin.flush(); p.wait(timeout=20)
     except Exception:
         p.kill()
-    return {'tokens': outs, 'meta': meta}
+    # capture engine stderr for witness verification
+    witness = ''
+    try:
+        errlog.flush()
+        errlog.seek(0)
+        witness = errlog.read()
+        errlog.close()
+    except Exception:
+        pass
+    return {'tokens': outs, 'meta': meta, 'stderr': witness, 'stderr_path': errlog.name}
 
 def main():
     ap = argparse.ArgumentParser()
@@ -137,6 +150,7 @@ def main():
         'b': {'model': args.b, **agg(rb['meta'])},
         'byte_identical_reqs': ident, 'total_reqs': len(ra['tokens']),
         'divergences': diverge,
+        'stderr_a': ra.get('stderr', '')[-3000:], 'stderr_b': rb.get('stderr', '')[-3000:],
         'gate': {
             'byte_identity': ident == len(ra['tokens']) and not diverge,
             'speedup': None, 'acceptance_gain': None,
