@@ -4432,3 +4432,11 @@ raw-mode(续写)与 chat-mode(完整实现)的 humaneval 是**两个不同任务
 4. **DFlash2 schema 行业事实标准**: 复训产物守住 DFlash2DraftModel config schema ⇒ 全世界引擎自动部署;上游 Strata 量化 draft(552MB/331MiB 驻留,attention-8bit+FFN-SF4)是发布形态参考。
 5. **GLM-5.4 官方背书**: loop 放大 kernel 碎片开销,必须融合才有生产速度(与 ExactLoop 独立互证;我们 QKVR/-144 dispatches 同方向)。
 6. mlx-lm #2086 带宽归一 ≈28.8 tok/s(M1 Max 等价),strata 31 tok/s 仍领先,MLX 在追赶。
+
+## Wave 34b — capture 点位审计完成(2026-12-01,leader,静态链路核对)
+
+wave34 提出的"DSpark/DFlash2 capture 语义可能不一致"经全链路核对:**我们引擎与 incoai 训练语义精确对齐,无错位**:
+
+- sglang 上游 `srt/models/inkling2.py`: `_capture` 在每个 visit 层运行**之前**记录 `state.partial`(residual stream 输入),编号为 0-indexed visit。`ids[-1]==48` 无层对应,由 final-norm capture 单独追加(post-`norm(state.compute_output())`)。
+- 我们 Metal runner(`ink_metal_runner.h`): `visit` 同为 0-indexed;visits {5,23,41} 在 visit **开始时** copy `b_cur`(=residual stream,与 `state.partial` 同一物);tap[3] 显式 copy `b_h_norm`(post-final-norm)。
+- 结论: 三处语义逐项同一(层输入/residual stream + final norm)。**INK_TAPDUMP 采集的数据就是 incoai 的训练目标分布**,复训 tap 口径无需修正。剩余的审计任务只是数值验证(HF hook vs INK_TAPDUMP 同输入逐张量对比),非语义修正。
