@@ -27,8 +27,10 @@ def git_rev(path):
         return 'unknown'
 
 
-def serve_batch(jobs, parallel, gen, gen_kwargs='', maxctx=4096, model=MODEL, extra_env=None):
-    """Copied protocol from gsm8k_eval.serve_batch (proven). Returns {rid: tokens}, elapsed, err."""
+def serve_batch(jobs, parallel, gen, gen_kwargs='', maxctx=4096, model=MODEL, extra_env=None, on_done=None):
+    """Copied protocol from gsm8k_eval.serve_batch (proven). Returns {rid: tokens}, elapsed, err.
+    on_done(rid, tokens) is invoked the moment each request completes, enabling
+    incremental persistence by the caller (crash durability for multi-hour runs)."""
     env = dict(os.environ)
     if extra_env:
         env.update(extra_env)
@@ -63,6 +65,11 @@ def serve_batch(jobs, parallel, gen, gen_kwargs='', maxctx=4096, model=MODEL, ex
             rid = line.split()[1]
             done_ct += 1
             active.discard(rid)
+            if on_done is not None:
+                try:
+                    on_done(rid, list(outs.get(rid, [])))
+                except Exception:
+                    pass
             while pending and len(active) < parallel:
                 j = pending.pop(0)
                 submit(j)
@@ -186,28 +193,41 @@ def main():
         gk = 'temperature=%.3f seed=%d ' % (args.temp, args.seed)
     env_extra = {'STRATA_METAL_KEEPALIVE_MS': '0'}
     t0 = time.time()
-    outs, elapsed, err, done_ct = serve_batch(jobs, args.parallel, args.gen, gk,
-                                              args.maxctx, args.model, env_extra)
     rev = git_rev('/Users/sonder/dageno-modelbench/strata-fork')
     written = 0
     mode = 'a' if args.skip_done else 'w'
     os.makedirs(os.path.dirname(os.path.expanduser(args.out)), exist_ok=True)
-    with open(os.path.expanduser(args.out), mode) as f:
+
+    outf = open(os.path.expanduser(args.out), mode)
+    written_ids = set()
+
+    def write_row(rid, toks):
+        nonlocal written
+        m = meta.get(rid)
+        if m is None or rid in written_ids or not toks:
+            return
+        row = {
+            'id': m['id'], 'source': args.source,
+            'prompt_text': m['text'], 'prompt_ids': m['prompt_ids'],
+            'completion_ids': toks, 'completion_text': tok.decode(toks),
+            'n_prompt': len(m['prompt_ids']), 'n_completion': len(toks),
+            'effort': args.effort, 'temperature': args.temp, 'seed': args.seed,
+            'model': os.path.basename(args.model), 'engine_git': rev,
+            'collected_at': time.strftime('%Y-%m-%dT%H:%M:%S'),
+        }
+        outf.write(json.dumps(row, ensure_ascii=False) + '\n')
+        outf.flush()
+        written_ids.add(rid)
+        written += 1
+
+    outs, elapsed, err, done_ct = serve_batch(jobs, args.parallel, args.gen, gk,
+                                              args.maxctx, args.model, env_extra,
+                                              on_done=write_row)
+    # mop up any rows the streaming callback missed (defensive; normally zero)
+    with outf as f:
         for rid, m in meta.items():
             toks = outs.get(rid)
-            if not toks:
-                continue
-            row = {
-                'id': m['id'], 'source': args.source,
-                'prompt_text': m['text'], 'prompt_ids': m['prompt_ids'],
-                'completion_ids': toks, 'completion_text': tok.decode(toks),
-                'n_prompt': len(m['prompt_ids']), 'n_completion': len(toks),
-                'effort': args.effort, 'temperature': args.temp, 'seed': args.seed,
-                'model': os.path.basename(args.model), 'engine_git': rev,
-                'collected_at': time.strftime('%Y-%m-%dT%H:%M:%S'),
-            }
-            f.write(json.dumps(row, ensure_ascii=False) + '\n')
-            written += 1
+            write_row(rid, toks or [])
     print(f'written {written}/{len(jobs)} rows to {args.out} in {time.time()-t0:.0f}s '
           f'(server elapsed {elapsed:.0f}s, done {done_ct})')
     if done_ct < len(jobs):
