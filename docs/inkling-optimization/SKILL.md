@@ -4322,3 +4322,13 @@ q14 双腿落定:ee0.95 = 80.0% @ 28.0 tok/s(1717s);ee0.98 = 80.0% @ 28.5 tok/s(
 **byte savings(M=1 decode)**: 无损失默认(down+router) **40.5MB/token(~1.6%,预期 +1~1.3% tok/s)**;全量 168 tensor 113.2MB(~4.5%)但 sq10 上 gain/forget 部分需要 lossy A/B 或走 prime-step90 无损路径。
 
 **验证链(排队 q46)**: 合成 bitwise harness → lossless-gated repack sq10-bf16ctrl.strata → greedy byte-identity A/B → tok/s 对比。采用决策以 harness memcmp + 端到端逐字节相同为门。
+
+## Wave 31d — Target A linear flavor kernel bitwise-verified(2026-11-30,Kepler,commit d1e158944)
+
+**落地**: `ink_qkvr_fused` 替代每 visit 的 sconvK+sconvV+qr_clip+kv_store 链(4 dispatches/3 barriers → 1 dispatch):**-144 dispatches/-96 barriers per 48-visit decode step**(修正分析文档的 -200~290 估计,实测核算 -144)。linear flavor 全通用(SWA/global dyn、f16/fp8、ring save、M=1..8 per-slot TG 顺序所有权,无跨 TG 同步)。
+
+**bitwise 验证(leader 独立复验确认)**: 合成 harness `ink_qkvr_bitwise_check` 8/8 BITWISE-EXACT——M1-swa-f16-decode/ring/fp8、M1-global-dyn-tau、M3-swa-f16-inbatch、M3-global-dyn-ring、M8-swa-fp8-ring、M1-swa-pos1023-ringwrap。运行方式: `ink_qkvr_bitwise_check <metal_src_dir>`(绝对路径,秒级,不加载权重,与运行中服务共存)。
+
+**设计文档**: `docs/inkling-optimization/qkvr-fusion-design.md`——逐行 op 序列清单、ops_tg_sum 树复制论证、R-head shuffle-xor butterfly、hist 写回单行所有权。**诚实标注的最弱一环**: 编译器 FMA contraction 相同性论证是经验性的(同 AST 同编译器 ⇒ 同决策),harness 存在正是因为 by-construction 不是公理。
+
+**未做**: tree flavor(verify 路径,in-progress)、runner.h 集成(leader 负责,等 tree 完成后一次接线)、真机 perf A/B(队列空档)。
