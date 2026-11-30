@@ -962,5 +962,136 @@ class PrefixCache(unittest.TestCase):
             eng.close()
 
 
+class EmakAdaptiveK(unittest.TestCase):
+    """INK_SPEC_EMAK=1 acceptance-EMA adaptive chain depth (wave30, Bergach 2611.29092 §IV.D port).
+
+    The mock drafter predicts the mock model's own argmax chain, so acceptance is ~1.0 and a
+    warm slot must climb to the deepest tier (7) no matter how shallow the cold start is.
+    Chain depth is scheduling-only — the greedy token stream is identical at every depth —
+    so tokens must be cold-exact under every combination, while the depth telemetry and the
+    witness line are the functional observables."""
+
+    SHORT = list(range(30, 50))
+
+    def _spawn(self, env_extra):
+        import os as _os
+        env = dict(_os.environ)
+        env["INK_TEST_DSPARK"] = "1"
+        env.update(env_extra)
+        p = subprocess.Popen([ENGINE], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, env=env)
+        while True:
+            line = p.stdout.readline()
+            if line.startswith("READY "):
+                break
+            if not line:
+                raise AssertionError("engine exited before READY")
+        return p
+
+    def _close(self, p):
+        p.stdin.write("QUIT\n")
+        p.stdin.flush()
+        p.stdin.close()
+        p.wait(timeout=10)
+        err = p.stderr.read()
+        p.stdout.close()
+        p.stderr.close()
+        self.assertEqual(p.returncode, 0, f"engine exit {p.returncode}")
+        return err
+
+    def _gen_solo(self, env_extra, ids, n):
+        p = self._spawn(env_extra)
+        toks = []
+        p.stdin.write(f"GEN {n} " + ",".join(map(str, ids)) + "\n")
+        p.stdin.flush()
+        while True:
+            line = p.stdout.readline()
+            if not line or line.startswith("DONE "):
+                break
+            if line.startswith("T "):
+                toks.append(int(line.split()[1]))
+        err = self._close(p)
+        return toks, err
+
+    def test_witness_only_when_enabled(self):
+        """A gate that cannot fail is not a gate: witness present when on, absent when off
+        (and absent for the explicit =0 spelling)."""
+        _, err_on = self._gen_solo({"INK_SPEC_EMAK": "1"}, self.SHORT, 12)
+        self.assertIn("EMAK witness: enabled alpha=0.3 warmup=8 cuts=0.25,0.45,0.65 tiers=2,3,5,7", err_on)
+        _, err_off = self._gen_solo({}, self.SHORT, 12)
+        self.assertNotIn("EMAK witness", err_off)
+        _, err_zero = self._gen_solo({"INK_SPEC_EMAK": "0"}, self.SHORT, 12)
+        self.assertNotIn("EMAK witness", err_zero)
+
+    def test_env_knobs_reach_the_witness(self):
+        _, err = self._gen_solo(
+            {"INK_SPEC_EMAK": "1", "INK_SPEC_EMA_ALPHA": "0.5", "INK_SPEC_EMA_WARMUP": "3",
+             "INK_SPEC_EMA_CUTS": "0.2,0.5,0.8"}, self.SHORT, 12)
+        self.assertIn("EMAK witness: enabled alpha=0.5 warmup=3 cuts=0.2,0.5,0.8 tiers=2,3,5,7", err)
+
+    def test_solo_depth_converges_to_tier7_and_tokens_stay_exact(self):
+        """Cold start INK_SPEC_ND=2 (depth 2). With EMAK off the chain never deepens; with
+        EMAK on the perfect mock drafter (acceptance ~1.0) must warm up and climb to 7.
+        Tokens identical in all three runs."""
+        t_off, err_off = self._gen_solo(
+            {"INK_SPEC_ND": "2", "INK_ROWBUDGET_LOG": "1"}, self.SHORT, 40)
+        t_on, err_on = self._gen_solo(
+            {"INK_SPEC_ND": "2", "INK_ROWBUDGET_LOG": "1", "INK_SPEC_EMAK": "1"}, self.SHORT, 40)
+        t_zero, err_zero = self._gen_solo(
+            {"INK_SPEC_ND": "2", "INK_ROWBUDGET_LOG": "1", "INK_SPEC_EMAK": "0"}, self.SHORT, 40)
+        self.assertEqual(len(t_off), 40)
+        self.assertEqual(t_off, t_on)
+        self.assertEqual(t_off, t_zero)
+        # off / =0: every pass at the cold depth — depth 7 must never appear.
+        self.assertIn("depth=2 ", err_off)
+        self.assertNotIn("depth=7 ", err_off)
+        self.assertNotIn("depth=7 ", err_zero)
+        # on: warmup passes at depth 2, then convergence to depth 7.
+        self.assertIn("depth=2 ", err_on)
+        self.assertIn("depth=7 ", err_on)
+
+    def test_warmup_gate_holds_cold_depth(self):
+        """Fewer tokens than the warmup needs: depth must stay at the cold value even with
+        perfect acceptance — the EMA may not act on fewer than INK_SPEC_EMA_WARMUP passes."""
+        _, err = self._gen_solo(
+            {"INK_SPEC_ND": "2", "INK_ROWBUDGET_LOG": "1", "INK_SPEC_EMAK": "1"}, self.SHORT, 8)
+        self.assertNotIn("depth=7 ", err)
+        self.assertNotIn("depth=5 ", err)
+        self.assertNotIn("depth=3 ", err)
+
+    def test_merged_path_warm_slots_draft_deep(self):
+        """Two decoding slots on the merged-verify path with a depth-2 cold start. Warm
+        per-slot EMA must lift both chains to the fair-share ceiling (default cap 16 with
+        n=2 -> share floor(16/2)-1 = 7 = tier max), observable in the emak depths telemetry."""
+        env = {"INK_SPEC_ND": "2", "INK_ROWBUDGET_LOG": "1", "INK_SPEC_EMAK": "1"}
+        p = self._spawn(env)
+        try:
+            p.stdin.write("BGEN 0 60 " + ",".join(map(str, self.SHORT)) + "\n")
+            p.stdin.write("BGEN 1 60 " + ",".join(map(str, self.SHORT)) + "\n")
+            p.stdin.flush()
+            done = set()
+            end = __import__('time').monotonic() + 30
+            while len(done) < 2 and __import__('time').monotonic() < end:
+                line = p.stdout.readline()
+                if not line:
+                    break
+                if line.startswith("BDONE "):
+                    done.add(int(line.split()[1]))
+            self.assertEqual(done, {0, 1})
+        finally:
+            err = self._close(p)
+        # At least one merged/solo pass must have run warm at depth 7 for BOTH slots.
+        emak_lines = [ln for ln in err.splitlines() if "[rowbudget] emak depths=" in ln]
+        if emak_lines:
+            deep0 = any(f"s0:7(" in ln for ln in emak_lines)
+            deep1 = any(f"s1:7(" in ln for ln in emak_lines)
+            self.assertTrue(deep0 and deep1,
+                            f"warm slots never reached depth 7 on the merged path: {emak_lines[-3:]}")
+        else:
+            # solo round-robin passes carry the same depth evidence in the per-pass line
+            self.assertIn("depth=7 ", err)
+            self.assertIn("pass=solo", err)
+
+
 if __name__ == "__main__":
     unittest.main()

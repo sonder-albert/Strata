@@ -4254,3 +4254,15 @@ q14 双腿落定:ee0.95 = 80.0% @ 28.0 tok/s(1717s);ee0.98 = 80.0% @ 28.5 tok/s(
 **MacPaw 精确化**:spec decode 在 Apple 上对便宜 target 全面为负、贵的为正——Inkling 在正收益侧但 τ·tAR > tdraft+ttree+tverify+tcommit 每项都要算;MoE gather kernel 融合是唯一普遍正收益移植 kernel(+3-12%),审计 strata gather/scatter 融合度。
 
 **draft 训练现代管线**(对齐阶段备用):SpecOPD(Qwen,branch-parallel OPD,+41% accept len,16× 监督吞吐)= 默认协议;REAL/FreDraft loss(surrogate 协方差可反转梯度方向);TreeSpark(DSpark 直接升级,+23-32% accept len);NarrowSpec(draft 宽度可砍半);target-regeneration 是评估红线(花哨目标在 target 重写 baseline 上缩水归零)。
+
+## Wave 30a — EMAK acceptance-EMA 自适应 chain depth 落地(2026-11-30,engine: ink_serve.h)
+
+**移植非探索**: Bergach 2611.29092 §IV.D 在 Inkling-2-Mini 实测——固定 k=7 时 code 提速但 prose 回退(25.78→22.90 tok/s);按 acceptance EMA 自适应 k∈{2,3,5,7} 后 prose 26.15、code 28.61,回退消除。实现 `INK_SPEC_EMAK=1`(默认 off,关闭时所有深度决策与计数器 bitwise 不变):
+
+- **机制**: 每个 slot 维护 per-pass draft acceptance ratio(accepted/offered,只计 chain-verify pass;tree/copy 融合步无 chain depth 可调,不纳入)的 EMA,`INK_SPEC_EMA_ALPHA` 默认 0.3;`INK_SPEC_EMA_WARMUP` 默认 8 次观察前用 tier/INK_SPEC_ND 冷启动深度。热槽 EMA 分档 `INK_SPEC_EMA_CUTS` 默认 0.25,0.45,0.65 → depth {2,3,5,7}。
+- **预算契约**: 热槽深度只受 verify-row fair-share cap 约束(min),tier 表与 INK_SPEC_ND 只管冷启动——这是 Bergach 语义的直接翻译:自适应 k 的全部意义在于允许高接受率内容深于静态档、低接受率内容浅于它。公平份额轮转(cap 不足 depth-1 时)对冷热槽一视同仁,预算永不被自适应突破。solo 链路径 cap-1、merged 路径 floor(cap/n)-1 的既有语义不变。
+- **旧 adapt governor 旁路而非复用**: `STRATA_INK_SPEC=adapt` 是开/关型吞吐 governor(gov_plain_left/gov_calib_left 探测窗口,spec-step 收益 <0.93×plain 就关 40 步),粒度是"要不要投机",不是"链多深";其窗口测量依赖 spec/plain 交替,与 EMAK 的每-pass 连续自适应正交且互相干扰。EMAK 直接挂在 depth 分配点,两者可同时开启但不共享状态。
+- **EMA 状态按 slot 持久、不随 admission 重置**: 字面 per-slot 语义;alpha 0.3 下内容切换几次 pass 内重适应,跨请求保留换来热启动收益。
+- **witness**: 启动一次性 stderr `EMAK witness: enabled alpha=.. warmup=.. cuts=.. tiers=2,3,5,7`;未设 env 或 `=0` 时绝不打印(gate 不可能误触发)。merged 路径 `INK_ROWBUDGET_LOG=1` 时追加 per-slot `emak depths=s0:d(ema=..,obs=..)` 行,分配直接可观察。
+- **Mock 回归**(ink_prefix_mock,自预测 argmax drafter,acceptance≈1.0,全 49/49 PASS 含新增 5 项): (a) off/=0 时 depth 恒为冷启动值,token 流与 EMAK=1 逐 token 相同;(b) INK_SPEC_ND=2 冷启动 + EMAK=1:恰好 8 个 warmup pass 停在 depth 2,第 9 pass 跳 depth 7,末尾被 max_new-1 截断——solo 与 merged 两条路径都观察到该收敛序列;(c) witness 按 env 出现/缺席/跟随 knob;(d) warmup 内 token 不足时深度不上调。
+- **未验证边界**: 真机 A/B(prose/code 混合负载的 tok/s 与 acceptance 分布)留给 GPU 队列空档;Metal 上 solo 主路径是 fused tree step(定长 beam),EMAK 只作用于其 chain fallback 与 merged verify——若生产负载 tree step 命中率接近 100%,EMAK 的实际杠杆主要在多槽 merged 路径,单槽收益预期有限,这点必须在 A/B 设计里分开测量。

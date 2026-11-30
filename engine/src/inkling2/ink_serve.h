@@ -570,6 +570,13 @@ struct ActiveReq {
     int gov_win_steps = 0;     // speculative steps in the current window
     int gov_win_emit = 0;      // tokens those steps produced
     double gov_gain = -1.0;    // smoothed gain of the last windows (< 0: none yet)
+    // INK_SPEC_EMAK=1 acceptance-EMA adaptive chain depth state (wave30, Bergach 2611.29092 §IV.D port).
+    // Deliberately NOT reset on admission: the EMA is per-slot state. Slot reuse re-weights the
+    // running estimate instead of restarting the warmup on every request; alpha 0.3 adapts within
+    // a few verify passes, so cross-request content shifts cost little and warm slots keep their
+    // learned depth. Cold start is per-slot (emak_obs == 0), not per-request.
+    double emak_acc = -1.0;    // EMA of per-pass draft acceptance ratio; < 0: no observation yet
+    int emak_obs = 0;          // number of chain-verify passes observed on this slot
 };
 
 struct ServeConfig {
@@ -1218,6 +1225,67 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
     }();
     static const bool rowbudget_log = std::getenv("INK_ROWBUDGET_LOG") != nullptr;
     static const bool vmerge_deduct = std::getenv("INK_VMERGE_DEDUCT") != nullptr;
+    // INK_SPEC_EMAK=1 (wave30): acceptance-EMA adaptive chain depth, the Bergach 2611.29092 §IV.D
+    // mechanism ported to the chain-verify scheduler. On Inkling-2-Mini, fixed k=7 speeds up code
+    // but REGRESSES prose (25.78 -> 22.90 tok/s); adapting k in {2,3,5,7} by the running acceptance
+    // EMA removes the regression entirely (prose 26.15, code 28.61). Verified mechanism, port not
+    // exploration. When enabled:
+    //   - each slot keeps an EMA of its per-pass draft acceptance ratio (drafts accepted / drafts
+    //     offered within one chain-verify pass; both fused tree and copy steps excluded — they
+    //     carry no chain depth to adapt);
+    //   - cold slots (fewer than warmup observations) keep the tier/env default depth;
+    //   - warm slots replace the tier depth by their EMA tier: ema < c2 -> 2, < c3 -> 3,
+    //     < c5 -> 5, else 7. The shared verify-row fair-share cap (and, when INK_SPEC_ND is
+    //     explicit, that override) still ceilings the result — the budget contract never loosens;
+    //   - default off: every depth decision and every counter is bitwise identical to pre-EMAK.
+    // Env: INK_SPEC_EMA_ALPHA (default 0.3), INK_SPEC_EMA_WARMUP passes (default 8),
+    // INK_SPEC_EMA_CUTS=c2,c3,c5 (default 0.25,0.45,0.65 — the same cut ordering as the tiers).
+    struct EmakCfg {
+        bool on = false;
+        double alpha = 0.3;
+        int warmup = 8;
+        double c2 = 0.25, c3 = 0.45, c5 = 0.65;
+    };
+    static const EmakCfg emak_cfg = [] {
+        EmakCfg k;
+        const char* sw = std::getenv("INK_SPEC_EMAK");
+        k.on = sw && sw[0] != '0';   // INK_SPEC_EMAK=1 enables; =0 (or unset) keeps pre-EMAK behavior bitwise
+        if (const char* e = std::getenv("INK_SPEC_EMA_ALPHA")) k.alpha = std::atof(e);
+        if (const char* e = std::getenv("INK_SPEC_EMA_WARMUP")) k.warmup = std::max(1, std::atoi(e));
+        if (const char* e = std::getenv("INK_SPEC_EMA_CUTS")) {
+            double cuts[3] = {k.c2, k.c3, k.c5};
+            std::string v(e);
+            size_t pos = 0;
+            int idx = 0;
+            while (pos < v.size() && idx < 3) {
+                size_t comma = v.find(',', pos);
+                cuts[idx++] = std::atof(v.substr(pos, comma == std::string::npos ? comma : comma - pos).c_str());
+                if (comma == std::string::npos) break;
+                pos = comma + 1;
+            }
+            k.c2 = cuts[0]; k.c3 = cuts[1]; k.c5 = cuts[2];
+        }
+        return k;
+    }();
+    if (emak_cfg.on) {
+        fprintf(stderr, "EMAK witness: enabled alpha=%.3g warmup=%d cuts=%.3g,%.3g,%.3g tiers=2,3,5,7\n",
+                emak_cfg.alpha, emak_cfg.warmup, emak_cfg.c2, emak_cfg.c3, emak_cfg.c5);
+    }
+    // One observation per chain-verify pass: ratio = drafts accepted / drafts offered in THIS pass.
+    // Seed the EMA with the first observation; decay alpha afterwards.
+    auto emak_update = [&](ActiveReq& rq, int accepted_drafts, int nd) {
+        if (!emak_cfg.on || nd < 1) return;
+        const double ratio = static_cast<double>(accepted_drafts) / nd;
+        rq.emak_acc = (rq.emak_acc < 0.0) ? ratio
+                     : emak_cfg.alpha * ratio + (1.0 - emak_cfg.alpha) * rq.emak_acc;
+        ++rq.emak_obs;
+    };
+    // Warm-slot depth, or 0 when the tier default still owns the decision (cold or disabled).
+    auto emak_depth = [&](const ActiveReq& rq) -> int {
+        if (!emak_cfg.on || rq.emak_obs < emak_cfg.warmup || rq.emak_acc < 0.0) return 0;
+        const double e = rq.emak_acc;
+        return (e < emak_cfg.c2) ? 2 : (e < emak_cfg.c3) ? 3 : (e < emak_cfg.c5) ? 5 : 7;
+    };
     // Rotation cursor for verify-cap oversubscription (per-server, like spec_multi's
     // rr_cursor). Only advances when the cap actually truncates the slot set.
     int vsub_cursor = 0;
@@ -1536,10 +1604,17 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
             int32_t draft_ids[8]{};
             std::string derr;
             static const int spec_nd_cap = [] { const char* e = std::getenv("INK_SPEC_ND"); return e ? atoi(e) : 7; }();
+            // EMAK warm slot: the EMA tier replaces INK_SPEC_ND as the depth source (per the wave30
+            // port contract, warm depth is budget-capped only); a cold slot keeps the default. The
+            // verify-row ceiling (cap - 1 rows minus the anchor) applies to both, so a warm chain
+            // can never cost more rows than the shared budget allows.
+            int chain_cap = spec_nd_cap;
+            const int solo_emak = emak_depth(rq);
+            if (solo_emak > 0) chain_cap = solo_emak;
             // cut 3: the solo chain verify costs nd+1 rows of the same hard verify-row
             // budget; clamp the chain so the anchor row always fits within the cap.
             // (default depth 7 -> 8 rows <= default cap 16: non-binding for existing schedules)
-            const int spec_nd_rows = verify_row_cap > 0 ? std::min(spec_nd_cap, verify_row_cap - 1) : spec_nd_cap;
+            const int spec_nd_rows = verify_row_cap > 0 ? std::min(chain_cap, verify_row_cap - 1) : chain_cap;
             const int max_d = std::min(spec_nd_rows, rq.max_new - rq.generated - 1);
             const double gov_b0 = now_s();
             int nd = backend.dspark_draft(rq.slot, rq.next_tok, rq.cur_pos, max_d, draft_ids, derr);
@@ -1606,6 +1681,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 int accepted = 0;
                 bool done = false;
                 const char* fin = nullptr;
+                const int emak_acc0 = rq.drafts_accepted;
                 for (int i = 0; i <= nd; ++i) {
                     float* lg = use_cand ? nullptr : logits_buf.data() + static_cast<size_t>(i) * V;
                     if (use_amax ? amax_ids[static_cast<size_t>(i)] < 0
@@ -1661,6 +1737,9 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 if (std::getenv("STRATA_INK_VDEBUG") && vstep_no && vstep_no <= 40) {
                     fprintf(stderr, "[vdebug STEP] #%d nd=%d accepted=%d\n", vstep_no, nd, accepted);
                 }
+                // EMAK: one acceptance observation per solo chain-verify pass (drafts only —
+                // the bonus/correction token is trunk output, not a draft decision).
+                emak_update(rq, rq.drafts_accepted - emak_acc0, nd);
                 if (!done) {
                     if (accepted <= nd) {
                         // Rolled back to anchor + accepted tokens
@@ -1816,9 +1895,24 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                         }
                     }
                 }
+                // EMAK warm-slot ceiling: the EMA tier is the depth source and the shared
+                // verify-row fair share is the ONLY cap on it (the tier table / INK_SPEC_ND own
+                // the cold start, per the wave30 port contract). share_ceiling reconstructs the
+                // budget ceiling without the tier clamp: >= 1 when the fair share admits it,
+                // exactly 1 in the rotation regime (depth_alloc was forced to 1), so a warm chain
+                // never exceeds what the same slot's cold chain could cost. Disabled/cold slots
+                // fall through to depth_alloc, which is the pre-EMAK value bitwise.
+                const int emak_share_ceiling = [&] {
+                    if (!emak_cfg.on || verify_row_cap <= 0 || n_spec_eligible <= 0) return 0;
+                    const int share = verify_row_cap / n_spec_eligible - 1;
+                    return share < 1 ? 1 : share;
+                }();
                 for (int s : spec_slots) {
                     auto& rq = reqs[s];
-                    const int max_d = std::min(depth_alloc, rq.max_new - rq.generated - 1);
+                    int slot_depth = depth_alloc;
+                    const int ed = emak_depth(rq);
+                    if (ed > 0) slot_depth = (emak_share_ceiling > 0) ? std::min(ed, emak_share_ceiling) : ed;
+                    const int max_d = std::min(slot_depth, rq.max_new - rq.generated - 1);
                     if (max_d < 1) continue;
                     std::string derr;
                     int nd = backend.dspark_draft(rq.slot, rq.next_tok, rq.cur_pos, max_d, draft_ids_all[s], derr);
@@ -1873,6 +1967,20 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                         for (int s = 0; s < P; ++s) pf_rows += vmerge_fed[s];
                         fprintf(stderr, "[rowbudget] pass=vmerge eligible=%d depth=%d rows:verify=%d prefill=%d cap=%d rotated=%d\n",
                                 n_spec_eligible, depth_alloc, vr, pf_rows, verify_row_cap, rotated ? 1 : 0);
+                        // EMAK per-slot depth evidence: nd itself is the drafted depth, so the
+                        // allocation is directly observable per slot without changing the line
+                        // format consumed by the row-budget tests (this field only exists when on).
+                        if (emak_cfg.on) {
+                            fprintf(stderr, "[rowbudget] emak depths=");
+                            bool first = true;
+                            for (int s = 0; s < P; ++s) {
+                                if (nd_all[s] <= 0) continue;
+                                fprintf(stderr, "%ss%d:%d(ema=%.3g,obs=%d)", first ? "" : ",", s, nd_all[s],
+                                        reqs[s].emak_acc, reqs[s].emak_obs);
+                                first = false;
+                            }
+                            fprintf(stderr, "\n");
+                        }
                     }
                     // Verify on fused argmax when every drafted slot is greedy + penalty-free
                     // (same path as single-slot verify): logits never materialize; 4B per row.
@@ -1928,6 +2036,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                         int accepted = 0;
                         bool done = false;
                         const char* fin = nullptr;
+                        const int emak_acc0 = rq.drafts_accepted;
                         for (int i = 0; i <= nd; ++i) {
                             const int lr = row_off + i;
                             float* lg = (use_amax || use_cand) ? nullptr
@@ -1998,6 +2107,8 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                             }
                         }
                         row_off += nd + 1;
+                        // EMAK: one acceptance observation per merged-verify pass for this slot.
+                        emak_update(rq, rq.drafts_accepted - emak_acc0, nd);
                         if (!done) {
                             if (accepted <= nd) {
                                 backend.rollback_slot(rq.slot, rq.cur_pos + accepted);
