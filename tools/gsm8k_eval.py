@@ -30,10 +30,21 @@ def gold(answer_field):
     m = re.search(r'####\s*\$?([\-0-9,\.]+)', answer_field)
     return m.group(1).replace(',', '').rstrip('.') if m else None
 
-def serve_batch(jobs, parallel, gen, env_extra, gen_kwargs='', model=None):
-    """jobs: list of (rid, ids). Returns {rid: token list}.
+class ServeResult(dict):
+    """{rid: token list} plus a `.done` attribute: the set of rids the server
+    actually finished (DONE line seen). Rids that timed out mid-generation or
+    were never submitted are absent from .done — rows outside .done are
+    not_run and must not count in accuracy denominators."""
+    done = frozenset()
+
+
+def serve_batch(jobs, parallel, gen, env_extra, gen_kwargs='', model=None, timecap=3600):
+    """jobs: list of (rid, ids). Returns (ServeResult, stderr_tail).
     model: explicit pack path — callers reusing this driver (math500 etc.) must pass theirs;
-    default keeps the historical GSM8K_MODEL behavior."""
+    default keeps the historical GSM8K_MODEL behavior.
+    timecap: wall-clock budget in seconds for the whole batch (default 3600,
+    the historical hard-coded cap). Rows not finished inside the cap are
+    reported via ServeResult.done, never as wrong answers."""
     env = dict(os.environ)
     env.update(env_extra)
     kv = env_extra.pop('GSM8K_KV', None)
@@ -50,13 +61,14 @@ def serve_batch(jobs, parallel, gen, env_extra, gen_kwargs='', model=None):
         line = p.stdout.readline()
         if line.startswith('READY ') or not line: break
     # submit all; server queues internally? No - slots limited. Submit in waves.
-    outs = {}
+    outs = ServeResult()
     active = set()
     pending = list(jobs)
     submitted = {}
     done_ct = 0
     target = len(jobs)
     t0 = time.time()
+    done_rids = set()
     def submit(job):
         rid, ids = job
         p.stdin.write('GENERATE %s %d %s' % (rid, gen, gen_kwargs) + ','.join(map(str, ids)) + '\n')
@@ -65,7 +77,7 @@ def serve_batch(jobs, parallel, gen, env_extra, gen_kwargs='', model=None):
     while pending and len(active) < parallel:
         j = pending.pop(0)
         submit(j); active.add(j[0])
-    while done_ct < target and time.time() - t0 < 3600:
+    while done_ct < target and time.time() - t0 < timecap:
         line = p.stdout.readline()
         if not line: break
         if line.startswith('T r'):
@@ -75,6 +87,7 @@ def serve_batch(jobs, parallel, gen, env_extra, gen_kwargs='', model=None):
         elif line.startswith('DONE r'):
             rid = line.split()[1]
             done_ct += 1
+            done_rids.add(rid)
             active.discard(rid)
             while pending and len(active) < parallel:
                 j = pending.pop(0)
@@ -93,8 +106,9 @@ def serve_batch(jobs, parallel, gen, env_extra, gen_kwargs='', model=None):
         err = open('/tmp/inkengine_last.stderr').read()
         err_tail = '\n'.join(err.splitlines()[-8:])
     except Exception: pass
+    outs.done = frozenset(done_rids)
     if done_ct < target:
-        print(f'WARNING: server ended early, {done_ct}/{target} done. stderr tail:\n{err_tail}')
+        print(f'WARNING: server ended early, {done_ct}/{target} done. Unfinished rows are scored as not_run, never as wrong answers. stderr tail:\n{err_tail}')
     return outs, err_tail
 
 def main():
@@ -114,6 +128,9 @@ def main():
     ap.add_argument('--boxed', action='store_true',
                     help='use the nokeep-style boxed instruction prompt + strict/number dual scoring '
                          '(requires or implies community comparability work)')
+    ap.add_argument('--timecap', type=int, default=3600,
+                    help='wall-clock batch budget in seconds; rows not finished inside the cap '
+                         'are excluded from accuracy as not_run (coverage reported separately)')
     args = ap.parse_args()
 
     from transformers import AutoTokenizer
@@ -151,59 +168,71 @@ def main():
     gk = ''
     if args.temp > 0:
         gk = 'temperature=%.3f seed=%d ' % (args.temp, args.seed)
-    outs, err_tail = serve_batch(jobs, args.parallel, args.gen, env_extra, gk)
+    outs, err_tail = serve_batch(jobs, args.parallel, args.gen, env_extra, gk, timecap=args.timecap)
     dt = time.time() - t0
     correct = 0
     total = 0
+    total_jobs = len(meta)
     ntok = 0
     detail = []
     strict_hit = number_hit = 0
     for rid, g in meta.items():
         toks = outs.get(rid, [])
+        ran = rid in outs.done
         ntok += len(toks)
         text = tok.decode(toks)
         pred = extract(text)
-        total += 1
-        try:
-            ok = bool(pred) and g is not None and abs(float(pred) - float(g)) < 1e-4
-        except (TypeError, ValueError):
-            ok = False
-        if args.boxed:
-            # dual scoring (nokeep protocol): strict = exact numeric match of the LAST \\boxed{},
-            # number = lenient single-number reading tolerant of units/separators
-            import mathcheck_nokeep as mc
-            from math500_eval import boxed_spans
-            boxes = boxed_spans(text)
-            goldn = mc.gold_number(g)
-            s_ok = n_ok = False
-            if boxes and goldn is not None:
-                bn = mc.number_value(boxes[-1])
-                n_ok = bn is not None and mc.same_number(bn, goldn)
-                raw = boxes[-1].strip().replace(',', '').replace('\\!', '').replace(' ', '')
-                try:
-                    s_ok = abs(float(raw) - goldn) <= 1e-6 * max(1.0, abs(goldn))
-                except ValueError:
-                    s_ok = False
-            strict_hit += s_ok
-            number_hit += n_ok
-            ok = n_ok  # the community-comparable headline is the lenient number
-        if ok: correct += 1
+        if ran:
+            total += 1
+        ok = False
+        if ran:
+            # Partial output of a timed-out row is not evidence: only finished rows
+            # are scored. not_run rows enter neither correct nor the accuracy denominator.
+            try:
+                ok = bool(pred) and g is not None and abs(float(pred) - float(g)) < 1e-4
+            except (TypeError, ValueError):
+                ok = False
+            if args.boxed:
+                # dual scoring (nokeep protocol): strict = exact numeric match of the LAST \\boxed{},
+                # number = lenient single-number reading tolerant of units/separators
+                import mathcheck_nokeep as mc
+                from math500_eval import boxed_spans
+                boxes = boxed_spans(text)
+                goldn = mc.gold_number(g)
+                s_ok = n_ok = False
+                if boxes and goldn is not None:
+                    bn = mc.number_value(boxes[-1])
+                    n_ok = bn is not None and mc.same_number(bn, goldn)
+                    raw = boxes[-1].strip().replace(',', '').replace('\\!', '').replace(' ', '')
+                    try:
+                        s_ok = abs(float(raw) - goldn) <= 1e-6 * max(1.0, abs(goldn))
+                    except ValueError:
+                        s_ok = False
+                strict_hit += s_ok
+                number_hit += n_ok
+                ok = n_ok  # the community-comparable headline is the lenient number
+            if ok: correct += 1
         # keep head+tail text for failure forensics (bounded; full text can be 100KB+ at gen 3072)
-        detail.append({'rid': rid, 'gold': g, 'pred': pred, 'ok': ok, 'ntok': len(toks),
+        detail.append({'rid': rid, 'status': 'finished' if ran else 'not_run',
+                       'gold': g, 'pred': pred, 'ok': ok, 'ntok': len(toks),
                        'head': text[:400], 'tail': text[-400:]})
     acc = correct / max(1, total)
-    crashed = sum(1 for r in detail if r['ntok'] == 0)
+    coverage = total / max(1, total_jobs)
+    crashed = sum(1 for r in detail if r['status'] == 'finished' and r['ntok'] == 0)
     crash_note = f' CRASHED_ROWS={crashed} (zero-token rows: engine died, these are NOT wrong answers)' if crashed else ''
     boxed_note = f' strict={strict_hit/max(1,total):.4f} number={number_hit/max(1,total):.4f}' if args.boxed else ''
-    print(f'RESULT lcd={args.lcd} n={total} correct={correct} acc={acc:.4f}{boxed_note} time={dt:.0f}s tok_total={ntok} tok/s={ntok/max(1,dt):.1f}{crash_note}')
+    cov_note = f' coverage={total}/{total_jobs}={coverage:.3f}' if total < total_jobs else ''
+    print(f'RESULT lcd={args.lcd} n={total} correct={correct} acc={acc:.4f}{boxed_note}{cov_note} time={dt:.0f}s tok_total={ntok} tok/s={ntok/max(1,dt):.1f}{crash_note}')
     if args.out:
         with open(args.out, 'w') as f:
-            json.dump({'lcd': args.lcd, 'n': total, 'correct': correct, 'acc': acc,
+            json.dump({'lcd': args.lcd, 'n': total, 'total_jobs': total_jobs, 'coverage': coverage,
+                       'correct': correct, 'acc': acc,
                        'strict_acc': (strict_hit / max(1, total)) if args.boxed else None,
                        'number_acc': (number_hit / max(1, total)) if args.boxed else None,
                        'time_s': dt, 'tok_per_s': ntok/max(1,dt), 'stderr_tail': err_tail, 'detail': detail,
                        'protocol': {'gen': args.gen, 'temp': args.temp, 'seed': args.seed, 'parallel': args.parallel,
-                                    'env': args.env, 'model': MODEL, 'chat_effort': args.chat, 'boxed': args.boxed},
+                                    'env': args.env, 'model': MODEL, 'chat_effort': args.chat, 'boxed': args.boxed,
+                                    'timecap': args.timecap},
                        'crashed_rows': crashed}, f)
 
 if __name__ == '__main__':

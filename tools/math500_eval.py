@@ -40,6 +40,30 @@ try:
 except Exception:
     _hendrycks_equiv = None
 
+
+def mathscan_normalize(s):
+    """Symmetric latex normalizations for math_verify blind spots:
+    1) row separators with optional spacing args:  \\\\[2pt]  ->  \\\\
+       (math_verify parses the bracketed length as a factor multiplied into the next row)
+    2) a leading simple assignment:  \\mathbf v=<matrix>  ->  <matrix>
+       (the lhs text poisons the latex-to-sympy parse; both sides are normalized so the
+       transformation is never asymmetric)."""
+    s = re.sub(r'(\\\\+)\[[^\]]*\]', r'\1', s)
+    s = re.sub(r'^\s*(\\(?:mathbf|vec|boldsymbol|bm)\s*\{?\s*\w\s*\}?|\w)\s*(\^\s*T)?\s*=\s*', '', s)
+    return s
+
+
+def _math_verify_equiv(pred_str, gold_str):
+    try:
+        from math_verify import parse, verify, LatexExtractionConfig
+        cfg = [LatexExtractionConfig()]
+        g = parse('$' + gold_str.strip() + '$', extraction_config=cfg)
+        p = parse('$' + pred_str.strip() + '$', extraction_config=cfg)
+        return bool(verify(g, p))
+    except Exception:
+        return False
+
+
 def check(pred_str, gold_str):
     """hendrycks is_equiv (community protocol) with math_verify fallback."""
     if _hendrycks_equiv is not None:
@@ -48,15 +72,13 @@ def check(pred_str, gold_str):
                 return True
         except Exception:
             pass
-    try:
-        from math_verify import parse, verify, LatexExtractionConfig
-        cfg = [LatexExtractionConfig()]
-        g = parse('$' + gold_str.strip() + '$', extraction_config=cfg)
-        p = parse('$' + pred_str.strip() + '$', extraction_config=cfg)
-        if verify(g, p):
-            return True
-    except Exception:
-        pass
+    if _math_verify_equiv(pred_str, gold_str):
+        return True
+    # second attempt on the normalized pair (assignment stripping + row-separator cleanup);
+    # applied to both sides symmetrically so it cannot manufacture a match from nothing.
+    np_, ng = mathscan_normalize(pred_str), mathscan_normalize(gold_str)
+    if (np_, ng) != (pred_str, gold_str) and _math_verify_equiv(np_, ng):
+        return True
     norm = lambda s: re.sub(r'\s+', '', s).replace('\\left', '').replace('\\right', '')
     return norm(pred_str) == norm(gold_str)
 
@@ -73,6 +95,9 @@ def main():
     ap.add_argument('--env', action='append', default=[])
     ap.add_argument('--chat', type=float, default=0.0, metavar='EFFORT',
                     help='render prompts via Inkling chat template with this effort (community protocol)')
+    ap.add_argument('--timecap', type=int, default=3600,
+                    help='wall-clock batch budget in seconds; rows not finished inside the cap '
+                         'are excluded from accuracy as not_run (coverage reported separately)')
 
     args = ap.parse_args()
 
@@ -113,36 +138,51 @@ def main():
         if k:
             env_extra[k] = v
     gk = 'temperature=%.3f seed=%d ' % (args.temp, args.seed) if args.temp > 0 else ''
-    outs, err_tail = serve_batch(jobs, args.parallel, args.gen, env_extra, gk, model=MODEL)
+    outs, err_tail = serve_batch(jobs, args.parallel, args.gen, env_extra, gk, model=MODEL,
+                                 timecap=args.timecap)
     dt = time.time() - t0
     correct = total = ntok = 0
+    total_jobs = len(meta)
     by_level = {}
     detail = []
     for rid, m in meta.items():
         toks = outs.get(rid, [])
+        ran = rid in outs.done
         ntok += len(toks)
         text = tok.decode(toks)
         boxes = boxed_spans(text)
         pred = boxes[-1] if boxes else None
-        total += 1
-        ok = bool(pred) and check(pred, m['answer'])
-        correct += ok
-        lv = str(m.get('level'))
-        a, b = by_level.get(lv, (0, 0))
-        by_level[lv] = (a + ok, b + 1)
-        detail.append({'rid': rid, 'level': m['level'], 'subject': m['subject'], 'ok': ok,
+        ok = False
+        if ran:
+            # only finished rows carry evidence — a timed-out or never-started row
+            # is not_run and enters neither the accuracy denominator nor by_level.
+            total += 1
+            ok = bool(pred) and check(pred, m['answer'])
+            correct += ok
+            lv = str(m.get('level'))
+            a, b = by_level.get(lv, (0, 0))
+            by_level[lv] = (a + ok, b + 1)
+        detail.append({'rid': rid, 'status': 'finished' if ran else 'not_run',
+                       'level': m['level'], 'subject': m['subject'], 'ok': ok,
                        'ntok': len(toks), 'pred': (pred or '')[:200], 'gold': m['answer'][:200]})
     acc = correct / max(1, total)
-    print(f'RESULT n={total} correct={correct} acc={acc:.4f} time={dt:.0f}s tok_total={ntok} tok/s={ntok/max(1,dt):.1f}')
+    coverage = total / max(1, total_jobs)
+    cov_note = f' coverage={total}/{total_jobs}={coverage:.3f}' if total < total_jobs else ''
+    print(f'RESULT n={total} correct={correct} acc={acc:.4f}{cov_note} time={dt:.0f}s tok_total={ntok} tok/s={ntok/max(1,dt):.1f}')
     for lv in sorted(by_level):
         a, b = by_level[lv]
         print(f'  level {lv}: {a}/{b} = {a/max(1,b):.3f}')
     if args.out:
         with open(args.out, 'w') as f:
-            json.dump({'bench': 'math500', 'n': total, 'correct': correct, 'acc': acc,
+            json.dump({'bench': 'math500', 'n': total, 'total_jobs': total_jobs, 'coverage': coverage,
+                       'correct': correct, 'acc': acc,
                        'time_s': dt, 'tok_per_s': ntok / max(1, dt),
                        'by_level': {k: {'correct': v[0], 'n': v[1]} for k, v in by_level.items()},
-                       'env': env_extra, 'stderr_tail': err_tail, 'detail': detail}, f)
+                       'env': env_extra, 'stderr_tail': err_tail,
+                       'protocol': {'gen': args.gen, 'temp': args.temp, 'seed': args.seed,
+                                    'parallel': args.parallel, 'timecap': args.timecap,
+                                    'chat_effort': args.chat},
+                       'detail': detail}, f)
 
 
 if __name__ == '__main__':
