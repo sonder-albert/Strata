@@ -4423,3 +4423,12 @@ EXL3 方法论里 unembed shortlist 的本地验证(572k completion tokens,share
 ## humaneval 协议教训补充(2026-12-01)
 
 raw-mode(续写)与 chat-mode(完整实现)的 humaneval 是**两个不同任务**:前者签名在 prompt 里模型续写函数体,后者模型自己写签名。截断/拼接规则不可混用——q35 的 0.0 伪影即来源于此。修复后 harness(extract_chat_code + truncate_chat_completion)支持四种输出形状,验证在 commit 917f1b766。
+
+## Wave 34 — 接受率三轴分解 + capture 点位审计 + Splash 参照(2026-12-01,Nash;详见 research/survey-wave34.md)
+
+1. **接受率三轴分解(P1)**: 接受长度 = (a) 纯架构差距(bf16 target 上 DFlash2 4.8-5.0 vs DSpark 3.5) + (b) selector 质量(oracle top-16 余量 6.79 vs 实际 4.27,只回收 1/5) + (c) SQ-10 量化错位(未测量)。零训练实验: bf16 target + incoai draft 测接受率,与 SQ-10 的 0.77 对比——一次 bench 量化错位贡献,决定复训 tap 的 target 口径。
+2. **capture 点位审计(P1)**: Inkling draft 读 layer INPUTS@[5,23,41,48](visit 4/22/40 的 residual-stream partial sum,未经 norm)+ final norm;config target_layer_ids 为 1-indexed "layer input" 语义,ids[-1]==48 映射 final norm。复训前必须用同一输入做 HF hook vs INK_TAPDUMP 逐张量对比——若点位不一致,训练目标本身错位。
+3. **Splash(inco Apache-2.0 C++/Metal)**: batch-aware merged-verify 成熟参照(48-visit 调度、per-lane draft state、StepCosts::choose 在线经济 verify 行数、单提交 cycle),设计文档参照升级候选。
+4. **DFlash2 schema 行业事实标准**: 复训产物守住 DFlash2DraftModel config schema ⇒ 全世界引擎自动部署;上游 Strata 量化 draft(552MB/331MiB 驻留,attention-8bit+FFN-SF4)是发布形态参考。
+5. **GLM-5.4 官方背书**: loop 放大 kernel 碎片开销,必须融合才有生产速度(与 ExactLoop 独立互证;我们 QKVR/-144 dispatches 同方向)。
+6. mlx-lm #2086 带宽归一 ≈28.8 tok/s(M1 Max 等价),strata 31 tok/s 仍领先,MLX 在追赶。
