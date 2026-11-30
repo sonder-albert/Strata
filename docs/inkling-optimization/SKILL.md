@@ -4356,3 +4356,14 @@ verifyheavy n40 parallel8: expert overlap/pass-pair p01=0.65/8 p02=0.53/8 p12=0.
 ## Wave 32d — q32 sharegpt 轨迹采集(server casualty,部分收割)
 
 n500 gen1024 跑到 361/500 行服务器终止(harness casualty,与 math500 同源)。**增量 flush 修复奏效**:361 行已写盘而非全损,3.4MB。遗留 schema 注意:新版字段是 completion_ids/completion_text/effort 等(不再是 think/answer)。q39 续采腿在队列。
+
+## Wave 33 — 社区线索收割(2026-11-30,Kierkegaard;详见 research/survey-wave33.md)
+
+判决速览:
+1. **nanoattention single-sync — REFERENCE-only**: 152 tok/s 是 M3 Ultra(800GB/s)数字,带宽归一到 M1 Max ≈29-32 tok/s 与 strata 同效率,**禁止横向引用**。可移植: accept 入 GPU + commit/propose 接力 + 每周期单 wait 调度模板(P2 进 merged-verify 设计)。
+2. **Floodgates(2611.33896) — ADOPT-候选**: DFlash2 复训的正交升级——mask-suffix 并行起草 + LoRA 只在 drafting 激活 + 直读最终 loop KV(deep prefix cache),与 strata per-visit KV 兼容。收益依赖 all-depth supervision(Inkling 没有)⇒ LoRA 训练是必须项。7.5× 不可外推(32-loop 模型)。P2 与 DFlash2 复训同数据对比。
+3. **raspy135 noloop 方法学 — ADOPT-候选 P1**: cycle-survival copy 概率最小化(target 0.02) + 非循环位 KL 锚定(β=5.0) 的离线 SFT,只动 120 attention 矩阵,与 FP-Solve 168 控制矩阵不相交可叠加。**成品基于 Unbound(实测 completion 协议 -30pp) ⇒ 必须在 sq10 上重训,不能用成品权重**。noloop-sq10.strata(我们 pack 的)是社区成品对照组,判决在 q44。
+4. **EXL3 — REFERENCE-only**: trellis 本体无同协议精度对比;值钱的是评估纪律——std 6 域 KLD+top1/5 float64(P1 进 canonical bench)、32K vocab shortlist(unembed 358MB/token 第二大字节流,理论收益超 SF4 trunk 整体,P2)、on-quantized-trunk 微调 drafter(独立复现我们 on-policy 结论)。
+5. **Verre — REJECT**: 纯人格 LoRA,无量化 bench,自己还要 repetition_penalty=1.05 兜底,与 termination 治疗零相关。
+
+**跨线索最高优先**: (a) 评估基建统一 KLD/top1+keep_kl+flip-rate+byte-exact 四层门;(b) sq10 cycle-survival SFT 复刻(几百 step 量级)——直接决定 run4 之后的形态。
