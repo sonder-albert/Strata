@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <fstream>
 #include <iostream>
@@ -1143,6 +1144,16 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
     std::vector<int> logit_slots;
     std::vector<float> logits_buf;
 
+    // PassComposer compositor seam (INK_PASS_COMPOSER=1, default off). Values are
+    // exactly as written: =0 or unset keeps the pre-seam dispatch bitwise.
+    static const bool pass_composer = [] {
+        const char* e = std::getenv("INK_PASS_COMPOSER");
+        return e && e[0] != '0';
+    }();
+    if (pass_composer) {
+        fprintf(stderr, "PassComposer witness: enabled (compositor dispatch, byte-equivalent extraction)\n");
+    }
+
     // ---- PassComposer (CB-server v2 cut 1): the scheduling if-chain as explicit pass priority ----
     //
     // What this is: a pure reorganization of the dispatch that already existed. Every pass keeps
@@ -1289,6 +1300,10 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
     // Rotation cursor for verify-cap oversubscription (per-server, like spec_multi's
     // rr_cursor). Only advances when the cap actually truncates the slot set.
     int vsub_cursor = 0;
+    // INK_SPEC_BATCH_PREFILL alternation credit: set when a merged-verify pass consumes
+    // while a prefill is outstanding, consumed by the next iteration's composition
+    // (cross-iteration state — must NOT live in the loop body).
+    bool sbp_yield_pending = false;
 
     // cut-3 shared fill: distribute prompt rows of prefilling slots across the batch,
     // round-robin with budget/min_slot_chunk concentration. `decode_pass` marks the
@@ -1805,20 +1820,59 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         // 2c. Multi-stream chain speculation: every decoding slot drafts independently,
         // then ONE merged forward_batch verifies all chains. Trunk weight streaming is
         // shared across slots - the core continuous-batching advantage, now with speculation.
+        //
+        // PassComposer first increment: the pass bodies are split at their natural
+        // composition/execution seam. Composition (drafting IS row creation here — the
+        // cut-1 coupling) produces the row set; execution forwards it once and consumes.
+        // The cross-lambda row state is per-iteration scratch, re-zeroed at the head of
+        // compose_verify_rows (identical to the original per-pass temporaries: exactly
+        // one merged-verify composition can run per iteration in both dispatch paths).
+        int32_t draft_ids_all[64][8];
+        int nd_all[64];
+        int n_spec = 0;
+        int mv_row_count = 0;
+        int mv_n_pf = 0;                       // prefilling slots counted at composition time
+        std::vector<int> vmerge_fed;           // prefill rows fed by the vmerge fill
+        // hoisted to loop scope: composition reads them for the gate/yield, execution
+        // reads them for the alternation credit — same env, read once per process as before.
+        static const bool spec_batch_prefill = std::getenv("INK_SPEC_BATCH_PREFILL") != nullptr;
+        static const bool verify_merge_prefill = std::getenv("INK_VERIFY_MERGE_PREFILL") != nullptr;
+
+        // Composited-pass descriptor: what the unified compose step hands to dispatch.
+        // Rows themselves already live in the shared `batch` (the pre-existing
+        // architecture); the descriptor carries kind/viability plus the compose->execute
+        // handoff. SoloSpec is deliberately NOT a kind: the fused tree step is not
+        // row-based at all (cut-1 coupling) and stays outside the compositor.
+        enum class PassKind { Verify, Coalesced };
+        struct PassRows {
+            PassKind kind;
+            bool viable = false;
+            std::vector<int> prefill_fed;      // Coalesced handoff (existing compose->consume channel)
+            double t_step0 = 0.0;
+        };
+
         // PassComposer executor: the gate predicate verbatim in inverted early-exit form
         // (spec_batch && use_dspark && n_active > 1); body unchanged from the if-chain original.
-        auto run_merged_verify_pass = [&]() -> PassStatus {
-        if (!(spec_batch && use_dspark && n_active > 1)) return PassStatus::FallThrough;
+        // Compose half: viability gate, drafting, row push, vmerge fill, budget telemetry.
+        auto compose_verify_rows = [&]() -> bool {
+        if (!(spec_batch && use_dspark && n_active > 1)) return false;
         {
             int n_pf = 0, n_dec = 0;
             for (int s = 0; s < P; ++s) {
                 if (!reqs[s].active) continue;
                 if (reqs[s].prefill_pos < reqs[s].prompt_len) ++n_pf; else ++n_dec;
             }
+            mv_n_pf = n_pf;
             // INK_SPEC_BATCH_PREFILL=1: keep merged verify running while other slots
-            // prefill (verify still rides its own forward_batch). Default off: original
-            // conservative gate.
-            static const bool spec_batch_prefill = std::getenv("INK_SPEC_BATCH_PREFILL") != nullptr;
+            // prefill. Verify rides its own forward_batch (prefill rows do NOT join the
+            // batch — that is INK_VERIFY_MERGE_PREFILL's contract), so the coalesced pass
+            // must still get iterations to feed the prompt rows: the pass yields every
+            // other iteration while a prefill is outstanding (sbp_yield_pending, set when
+            // a verify pass consumes with prefilling slots present). Without the yield
+            // the priority chain starves prefill completely — merged verify consumes
+            // every iteration and prefill makes zero progress until ALL decoding slots
+            // finish (measured pre-fix on the mock harness: 0 PP advances during a
+            // 25-token decode window). Default off: original conservative gate.
             // INK_VERIFY_MERGE_PREFILL=1: prefill rows ride THE SAME forward_batch as the
             // verify rows - one weight streaming covers decode verification AND prompt
             // ingestion. Rows are appended after the verify rows with want_logits=false
@@ -1827,12 +1881,25 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
             // bookkeeping run through the SAME helpers the coalesced pass uses; the
             // coalesced pass re-reads prefill_pos and never re-feeds these rows.
             // Byte-exactness A/B: tools/cb_prefillmerge_ab.py.
-            static const bool verify_merge_prefill = std::getenv("INK_VERIFY_MERGE_PREFILL") != nullptr;
             if ((n_pf == 0 || spec_batch_prefill || verify_merge_prefill) && n_dec > 0) {
-                // draft chains per slot
-                int32_t draft_ids_all[64][8]{};
-                int nd_all[64] = {};
-                int n_spec = 0;
+                // INK_SPEC_BATCH_PREFILL alternation yield: after a consumed verify pass
+                // left prefilling slots outstanding, this iteration belongs to the
+                // coalesced pass. The credit is consumed only when prefill actually
+                // remains AND separate-forward mode is active (vmerge mode feeds the
+                // prefill rows inside the verify pass itself, so it never yields).
+                if (sbp_yield_pending) {
+                    if (!verify_merge_prefill && n_pf > 0) {
+                        sbp_yield_pending = false;
+                        if (rowbudget_log) fprintf(stderr, "[rowbudget] pass=vmerge yield: prefill rows owed to coalesced pass\n");
+                        return false;
+                    }
+                    sbp_yield_pending = false;
+                }
+                // draft chains per slot — re-zeroed exactly where the original
+                // per-pass temporaries were value-initialized (one composition/iteration).
+                std::memset(draft_ids_all, 0, sizeof(draft_ids_all));
+                std::memset(nd_all, 0, sizeof(nd_all));
+                n_spec = 0;
                 // CB-v2 concurrency-tiered chain depth (wave 11 evidence: vLLM Dynamic-SD BS-tiered K,
                 // vllm-metal MTP +20% at conc-1 vs +0% at conc-8). Verify rows cost ~15ms marginal
                 // on M1 Max — far above GPU-server economics — so the default tiers are aggressive:
@@ -1921,15 +1988,15 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 if (n_spec > 0) {
                     batch.clear();
                     batch.capture_taps = true;
-                    int row_count = 0;
+                    mv_row_count = 0;
                     for (int s = 0; s < P; ++s) {
                         if (nd_all[s] <= 0) continue;
                         auto& rq = reqs[s];
                         batch.push(s, rq.cur_pos, rq.next_tok, true);
-                        ++row_count;
+                        ++mv_row_count;
                         for (int i = 0; i < nd_all[s]; ++i) {
                             batch.push(s, rq.cur_pos + 1 + i, draft_ids_all[s][i], true);
-                            ++row_count;
+                            ++mv_row_count;
                         }
                     }
                     // CB-v2 cut 3 (INK_VERIFY_MERGE_PREFILL=1): non-final prefill rows ride
@@ -1941,7 +2008,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                     // coalesced-step machinery, so the last prompt token always goes through
                     // the normal path. Bookkeeping replicates the coalesced-step prefill
                     // update right after the forward pass (vmerge_fed below).
-                    std::vector<int> vmerge_fed(P, 0);
+                    vmerge_fed.assign(P, 0);
                     if (verify_merge_prefill && n_pf > 0) {
                         static const int vmerge_cap = [] { const char* e = std::getenv("INK_VMERGE_CAP"); return e ? atoi(e) : 0; }();
                         // cut 3: the prefill budget is computed from the shared row budget
@@ -1954,10 +2021,10 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                         // (verify rows deduct from the budget) — see the cut-3 header.
                         int vmerge_budget = vmerge_cap > 0 ? vmerge_cap : std::max(chunk_sz, n_active);
                         if (prefill_cap > 0) vmerge_budget = std::min(vmerge_budget, prefill_cap);
-                        if (vmerge_deduct) vmerge_budget = std::max(0, vmerge_budget - row_count);
+                        if (vmerge_deduct) vmerge_budget = std::max(0, vmerge_budget - mv_row_count);
                         merged_img_embeds.clear();
                         fill_prefill_rows(vmerge_budget, /*decode_pass=*/false, vmerge_fed);
-                        for (int s = 0; s < P; ++s) row_count += vmerge_fed[s];
+                        for (int s = 0; s < P; ++s) mv_row_count += vmerge_fed[s];
                         if (!merged_img_embeds.empty()) batch.img_embeds = merged_img_embeds.data();
                     }
                     if (rowbudget_log) {
@@ -1982,6 +2049,25 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                             fprintf(stderr, "\n");
                         }
                     }
+                    // End of merged-verify composition: the rows sit in `batch`, the chain
+                    // bookkeeping in the hoisted per-iteration arrays. Composition viability
+                    // means "the gate passed" — a pass that drafted nothing (n_spec == 0)
+                    // is still viable; its fall-through happens inside execution, exactly
+                    // as the if-chain's did.
+                }
+                return true;
+            }
+            return false;
+        }
+        };
+
+        // PassComposer executor: forward the composed rows once, then consume — prefill
+        // rows first (shared consume helper), then per-slot chain verification with
+        // emissions, repairs and rollback. Body unchanged from the if-chain original.
+        auto execute_verify_rows = [&]() -> PassStatus {
+        if (n_spec <= 0) return PassStatus::FallThrough;
+        {   // the two extra brace levels preserve the original indentation depth of the
+        {   // moved body (n_spec/gate blocks now live in composition) — same cut-1 rule.
                     // Verify on fused argmax when every drafted slot is greedy + penalty-free
                     // (same path as single-slot verify): logits never materialize; 4B per row.
                     // Otherwise candidate rows (1KB/row); full logits only as the last fallback.
@@ -2013,7 +2099,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                         }
                     }
                     if (!use_amax && !use_cand) {
-                        logits_buf.resize(static_cast<size_t>(row_count) * V);
+                        logits_buf.resize(static_cast<size_t>(mv_row_count) * V);
                         if (!backend.forward_batch(batch, logits_buf.data(), nullptr, ferr)) {
                             proto("ERR fatal GPU error: %s", ferr.c_str());
                             return PassStatus::Fatal;
@@ -2150,13 +2236,25 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                             finish_req(rq, fin);
                         }
                     }
-                    if (any_emitted) return PassStatus::Consumed;
-                }
-            }
+                    if (any_emitted) {
+                        // INK_SPEC_BATCH_PREFILL alternation: this pass consumed while a
+                        // prefill was outstanding in separate-forward mode — the next
+                        // iteration is owed to the coalesced pass so prompt rows advance
+                        // (otherwise the priority chain starves prefill to zero progress).
+                        if (spec_batch_prefill && !verify_merge_prefill && mv_n_pf > 0) sbp_yield_pending = true;
+                        return PassStatus::Consumed;
+                    }
+        }
         }
         // Merged verify was viable by gate but drafted nothing (n_spec == 0) or produced no
         // emissions: the coalesced pass runs in the same iteration, as in the if-chain.
         return PassStatus::FallThrough;
+        };
+
+        // PassComposer executor entry: composition decides viability, execution runs it.
+        auto run_merged_verify_pass = [&]() -> PassStatus {
+            if (!compose_verify_rows()) return PassStatus::FallThrough;
+            return execute_verify_rows();
         };
 
         // 3. Continuous Batched 48-Visit Step across ALL active slots (B = 1..64)!
@@ -2199,11 +2297,10 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         // t_step0 is taken at the pass boundary (as in the if-chain original: after the
         // preamble, before row composition) so step_ms/prompt_ms accounting is unchanged in
         // meaning; the few microseconds of lambda construction are not protocol-visible.
-        auto run_coalesced_pass = [&]() -> PassStatus {
-        std::vector<int> prefill_fed(P, 0);
-        double t_step0 = now_s();
-        compose_coalesced_rows(prefill_fed);
-
+        // First increment: execution is its own lambda taking the compose->consume handoff,
+        // so the compositor dispatch (INK_PASS_COMPOSER=1) can invoke the identical
+        // compose/execute pair through the unified seam. Body unchanged.
+        auto execute_coalesced_rows = [&](std::vector<int>& prefill_fed, double t_step0) -> PassStatus {
         const int n_want = batch.count_logits();
         // Candidate rows (the 128 best logits of each wanted row, exact) instead of the full 200058-float rows, when the backend can and
         // no wanted slot needs its whole row (a penalty changes logits anywhere in it).  Many slots: 64 rows are 51 MB per step otherwise.
@@ -2362,6 +2459,63 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         return PassStatus::Consumed;
         };
 
+        // PassComposer executor entry: composition then execution through the shared pair —
+        // identical call sequence to the pre-split body.
+        auto run_coalesced_pass = [&]() -> PassStatus {
+            std::vector<int> prefill_fed(P, 0);
+            double t_step0 = now_s();
+            compose_coalesced_rows(prefill_fed);
+            return execute_coalesced_rows(prefill_fed, t_step0);
+        };
+
+        // ---- PassComposer compositor seam (INK_PASS_COMPOSER=1, default off) ----
+        //
+        // The unified compose/execute interface the design doc's row model is built on.
+        // This first increment is interface-only: for each kind the seam invokes the SAME
+        // composition/execution lambdas the dispatch executors use, in the same order, so
+        // the backend call sequence and protocol output are byte-identical by construction
+        // (compile-time argument: same functions, same arguments, same decision points).
+        //
+        // compose_pass_rows(kind) — rows collection phase for one pass kind. Verify rows
+        //   are draft-driven (the cut-1 coupling: chain rows do not exist before drafting),
+        //   so composition includes the per-slot dspark_draft calls; prefill/decode rows
+        //   are pure slot-state reads. The rows themselves live in the shared `batch` —
+        //   hoisting them into PassRows is a later increment; the seam fixes OWNERSHIP
+        //   first, storage second.
+        // execute_pass_rows(rows) — 单次 forward + 分发 phase. Exactly one execute per
+        //   viable composition; a non-viable composition is discarded before any row is
+        //   composed, so nothing is ever half-executed.
+        //
+        // Deliberately not composited: SoloSpec (the fused tree step is not row-based),
+        // cross-kind row mixing (position-exclusivity — a real merge needs the GPU
+        // TPROF evidence the wave-28d amendment demands first), and any behavioral
+        // change: the env gate selects a structural variant, never a numeric one.
+        auto compose_pass_rows = [&](PassKind kind, PassRows& rows) {
+            rows.viable = false;
+            switch (kind) {
+                case PassKind::Verify:
+                    rows.kind = kind;
+                    rows.viable = compose_verify_rows();
+                    break;
+                case PassKind::Coalesced:
+                    rows.kind = kind;
+                    rows.t_step0 = now_s();
+                    rows.prefill_fed.assign(P, 0);
+                    compose_coalesced_rows(rows.prefill_fed);
+                    rows.viable = true;    // the coalesced pass is the always-available fallback
+                    break;
+            }
+        };
+        auto execute_pass_rows = [&](PassRows& rows) -> PassStatus {
+            switch (rows.kind) {
+                case PassKind::Verify:
+                    return execute_verify_rows();
+                case PassKind::Coalesced:
+                    return execute_coalesced_rows(rows.prefill_fed, rows.t_step0);
+            }
+            return PassStatus::FallThrough;   // unreachable: PassKind is exhaustive
+        };
+
         // ---- PassComposer dispatch: the unified priority function ----
         // SoloSpec > MergedVerify > Coalesced; the first pass that consumes the iteration wins.
         // A pass returning FallThrough yields to the next candidate within the same iteration
@@ -2371,7 +2525,31 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         // instead of editing the executors. Cut 3 already centralizes the row BUDGET above
         // the loop (verify_row_cap fair-share allocation + the shared prefill fill/consume);
         // what remains positional is only which pass consumes a token position.
-        {
+        //
+        // INK_PASS_COMPOSER=1 routes the row-based passes through the compositor seam
+        // instead of the executor entries. The two dispatch shapes differ only in WHERE
+        // compose/execute are invoked: the same viability predicates are evaluated in the
+        // same order, and the same compose/execute lambda pairs run with the same
+        // per-iteration state — so both paths are behavior-identical, and the default
+        // path is the pre-increment text modulo the extraction itself (compile-time
+        // equivalence argument in the commit message).
+        if (pass_composer) {
+            PassStatus st = PassStatus::FallThrough;
+            if (solo_spec_gate()) st = run_solo_spec_pass();
+            if (st == PassStatus::Fatal) return 1;
+            if (st == PassStatus::Consumed) continue;
+            PassRows vr{};
+            compose_pass_rows(PassKind::Verify, vr);
+            if (vr.viable) {
+                st = execute_pass_rows(vr);
+                if (st == PassStatus::Fatal) return 1;
+                if (st == PassStatus::Consumed) continue;
+            }
+            PassRows cr{};
+            compose_pass_rows(PassKind::Coalesced, cr);
+            st = execute_pass_rows(cr);
+            if (st == PassStatus::Fatal) return 1;
+        } else {
             PassStatus st = PassStatus::FallThrough;
             if (solo_spec_gate()) st = run_solo_spec_pass();
             if (st == PassStatus::Fatal) return 1;

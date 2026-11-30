@@ -465,6 +465,74 @@ class MergedVerify(unittest.TestCase):
         # The flag must not REDUCE accepted drafts; the default may legitimately be lower.
         self.assertGreaterEqual(drafts1[1], drafts0[1])
 
+    def test_spec_batch_prefill_prefill_progresses_during_verify(self):
+        """INK_SPEC_BATCH_PREFILL starvation regression (fixed in the PassComposer first
+        increment): separate-forward mode keeps verify on its own forward_batch, so prompt
+        rows depend on the coalesced pass getting iterations. Before the alternation yield
+        the priority chain never yielded and prefill made ZERO progress while decoding slots
+        drafted (measured: 0 PP advances in a 25-token decode window). This test asserts
+        slot 0's PP lines interleave with slot 1's BT stream, i.e. prefill advances DURING
+        the verify window, and that the emitted tokens stay cold-exact."""
+        LONG = list(range(1, 512))   # 511 tokens: several 64-chunks of prefill
+
+        def drive(env_extra):
+            # INK_TEST_SLOW_MIDPREFILL_MS stretches slot 0's prefill across the whole
+            # decode window, so slot 0 can never be admitted while slot 1 is still
+            # streaming: every control-line T inside the capture unambiguously belongs
+            # to slot 1 (its admission token).
+            e = Engine(dspark=True, env_extra=dict(env_extra, INK_TEST_SLOW_MIDPREFILL_MS="80"))
+            try:
+                e.p.stdin.write("BGEN 0 3 " + ",".join(map(str, LONG)) + "\n")
+                e.p.stdin.write("BGEN 1 25 " + ",".join(map(str, self.SHORT)) + "\n")
+                e.p.stdin.flush()
+                seq, toks = [], []
+                end = __import__('time').monotonic() + 30
+                while __import__('time').monotonic() < end:
+                    line = e.p.stdout.readline()
+                    if not line:
+                        break
+                    if line.startswith("PP ") and int(line.split()[1]) > len(self.SHORT):
+                        seq.append("PF0")              # only slot 0's prompt exceeds 20 rows
+                    if line.startswith("T ") and len(toks) == 0:
+                        # the FIRST control-line token is slot 1's admission token, always:
+                        # its 20-row prompt finishes long before slot 0's 511 rows under
+                        # every schedule. Later control tokens belong to slot 0 and are
+                        # excluded; slot 1's stream continues on BT 1 lines.
+                        toks.append(int(line.split()[1]))
+                    if line.startswith("BT 1 "):
+                        seq.append("BT1")
+                        toks.append(int(line.split()[2]))
+                    if line.startswith("BDONE 1 "):
+                        break
+                return seq, toks
+            finally:
+                e.close()
+
+        seq1, toks1 = drive({"INK_SPEC_BATCH_PREFILL": "1"})
+        # correctness invariant: cold-exact greedy stream under the alternation policy
+        cold = Engine(dspark=True)
+        try:
+            cold.p.stdin.write("GEN 25 " + ",".join(map(str, self.SHORT)) + "\n")
+            cold.p.stdin.flush()
+            ref = []
+            while True:
+                line = cold.p.stdout.readline()
+                if not line or line.startswith("DONE "):
+                    break
+                if line.startswith("T "):
+                    ref.append(int(line.split()[1]))
+        finally:
+            cold.close()
+        self.assertEqual(toks1, ref[:len(toks1)])
+        first_bt = seq1.index("BT1")
+        last_bt = len(seq1) - 1 - seq1[::-1].index("BT1")
+        overlap_pf = seq1[first_bt + 1:last_bt].count("PF0")
+        self.assertGreater(overlap_pf, 0,
+                           "prefill starved: no PP advance inside the verify window — "
+                           "the INK_SPEC_BATCH_PREFILL alternation yield regressed")
+        # sanity: prefill actually completes within the window's lifetime in this scenario
+        self.assertGreaterEqual(seq1.count("PF0"), 2)
+
 
 class RowBudget(unittest.TestCase):
     """PassComposer cut 3: the shared verify-row budget (INK_VERIFY_ROW_CAP, default 16).
@@ -1091,6 +1159,92 @@ class EmakAdaptiveK(unittest.TestCase):
             # solo round-robin passes carry the same depth evidence in the per-pass line
             self.assertIn("depth=7 ", err)
             self.assertIn("pass=solo", err)
+
+
+class PassComposerSeam(unittest.TestCase):
+    """INK_PASS_COMPOSER=1 compositor dispatch (CB-server v2 first increment).
+
+    The env gate selects a structural variant only: the same compose/execute lambda pairs
+    run through compose_pass_rows/execute_pass_rows instead of the executor entries, so
+    every protocol byte must be identical. The observables are the witness line and
+    cross-env stream identity on workloads that exercise all three pass kinds plus the
+    INK_SPEC_BATCH_PREFILL alternation."""
+
+    LONG = list(range(1, 300))
+    SHORT = list(range(30, 50))
+
+    def _overlap(self, env_extra):
+        """Prefill/decode/verify mixed workload: slot 0 long prompt, slot 1 decoding.
+        Returns (stdout lines up to BDONE 1, stderr)."""
+        import os as _os
+        env = dict(_os.environ)
+        env["INK_TEST_DSPARK"] = "1"
+        env.update(env_extra)
+        if "INK_PASS_COMPOSER" not in env_extra:
+            # this class A/Bs executor-vs-compositor dispatch regardless of the outer
+            # environment: env_extra={} must mean "default dispatch" even when the whole
+            # suite itself runs under INK_PASS_COMPOSER=1.
+            env.pop("INK_PASS_COMPOSER", None)
+        p = subprocess.Popen([ENGINE], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, env=env)
+        while True:
+            line = p.stdout.readline()
+            if line.startswith("READY "):
+                break
+            if not line:
+                raise AssertionError("engine exited before READY")
+        p.stdin.write("BGEN 0 3 " + ",".join(map(str, self.LONG)) + "\n")
+        p.stdin.write("BGEN 1 25 " + ",".join(map(str, self.SHORT)) + "\n")
+        p.stdin.flush()
+        lines = []
+        end = __import__('time').monotonic() + 30
+        while __import__('time').monotonic() < end:
+            line = p.stdout.readline()
+            if not line:
+                break
+            lines.append(line.rstrip("\n"))
+            if line.startswith("BDONE 1 "):
+                break
+        p.stdin.write("QUIT\n")
+        p.stdin.flush()
+        p.stdin.close()
+        p.wait(timeout=10)
+        err = p.stderr.read()
+        p.stdout.close()
+        p.stderr.close()
+        self.assertEqual(p.returncode, 0, f"engine exit {p.returncode}")
+        return lines, err
+
+    def test_witness_only_when_enabled(self):
+        """A gate that cannot fail is not a gate: witness present when on, absent when
+        off and for the explicit =0 spelling."""
+        _, err_on = self._overlap({"INK_PASS_COMPOSER": "1"})
+        self.assertIn("PassComposer witness: enabled", err_on)
+        _, err_off = self._overlap({})
+        self.assertNotIn("PassComposer witness", err_off)
+        _, err_zero = self._overlap({"INK_PASS_COMPOSER": "0"})
+        self.assertNotIn("PassComposer witness", err_zero)
+
+    def test_compositor_stdout_byte_identical_to_default_dispatch(self):
+        """The whole stdout protocol stream (PP/BADM/BT/BDONE order included) must be
+        identical between the executor dispatch and the compositor dispatch after
+        timing-float normalization (PP/BDONE carry wall-clock floats that vary even in
+        default-vs-default runs) — the seam is a structural variant, never a numeric or
+        scheduling one."""
+        import re as _re
+        def norm(lines):
+            return [_re.sub(r"\d+\.\d+", "F", l) for l in lines]
+        for extra, label in [({}, "plain overlap"),
+                             ({"INK_SPEC_BATCH_PREFILL": "1"}, "sbp overlap"),
+                             ({"INK_VERIFY_MERGE_PREFILL": "1"}, "vmerge overlap")]:
+            out_def, _ = self._overlap(extra)
+            out_cmp, _ = self._overlap(dict(extra, INK_PASS_COMPOSER="1"))
+            self.assertEqual(norm(out_def), norm(out_cmp),
+                             f"{label}: compositor dispatch diverged from executor dispatch")
+            self.assertTrue(any(l.startswith("BT 1 ") for l in out_def),
+                            f"{label}: anti-vacuity — merged verify never emitted")
+            self.assertTrue(any(l.startswith("PP ") for l in out_def),
+                            f"{label}: anti-vacuity — prefill never progressed")
 
 
 if __name__ == "__main__":
