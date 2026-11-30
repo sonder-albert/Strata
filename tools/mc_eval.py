@@ -194,7 +194,7 @@ def main():
         st[0] += 1 if ok else 0
         st[1] += 1
         details.append({'i': i, 'subject': r['subject'], 'answer': r['answer'],
-                        'pred': pred, 'ok': ok, 'raw': text[:40]})
+                        'pred': pred, 'ok': ok, 'raw': text[:40], 'tail': text[-300:] if pred is None else ''})
 
     total = len(rows)
     acc = correct / max(1, total)
