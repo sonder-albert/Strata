@@ -4312,3 +4312,13 @@ q14 双腿落定:ee0.95 = 80.0% @ 28.0 tok/s(1717s);ee0.98 = 80.0% @ 28.5 tok/s(
 3. 与 wave32 文献互证确认:termination-rate(cap_hit + noparse)从此是所有 bench 腿的必备指标,mc_eval 已落地(commit 6dd681a71)。
 
 原始数据: research/mmlu_canonical.json / research/arcc_canonical.json(已归档);聚合: research/canonical-evidence.md §1。
+
+## Wave 31c — Target B: BF16X controllers/router 原生恢复落地(2026-11-30,Copernicus,commit 0d627c978)
+
+**交付**: `FMT_BF16X`(104) 新格式 + `ink_linear_bf16w`/`_mm`/`_exact_mm`/`ink_ctrl_gf_64_bf16` 四个 exact-order BF16W kernel(F32 kernel 的逐指令克隆,唯一差别是加载处 bf16 widening;lane 分配/归约顺序/tile/launch 完全不变)+ `push_linear` BF16X 分支精确镜像 F32 选择逻辑 + `terminal/tools/inkling_bf16x_repack.py`(逐 tensor 无损失门控 repack) + `ink_bf16w_bitwise_check` 合成 harness。
+
+**关键发现(推翻任务前提的一部分)**: sq10.strata 的 96 个 gain/forget controller tensor **不是** BF16 精确 widening,而是带 per-tensor scale 校准(0.992~1.003,各不相同,部分 ±1ulp)的量化感知校准值——舍回 BF16 是**有损**的。prime-step90.strata 与原 checkpoint 逐位一致(证明 scale 是 SQ10 校准引入)。72 个 down_weight+router tensor 则是精确 widening,可无损失恢复。
+
+**byte savings(M=1 decode)**: 无损失默认(down+router) **40.5MB/token(~1.6%,预期 +1~1.3% tok/s)**;全量 168 tensor 113.2MB(~4.5%)但 sq10 上 gain/forget 部分需要 lossy A/B 或走 prime-step90 无损路径。
+
+**验证链(排队 q46)**: 合成 bitwise harness → lossless-gated repack sq10-bf16ctrl.strata → greedy byte-identity A/B → tok/s 对比。采用决策以 harness memcmp + 端到端逐字节相同为门。
