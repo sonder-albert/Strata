@@ -4446,3 +4446,25 @@ wave34 提出的"DSpark/DFlash2 capture 语义可能不一致"经全链路核对
 用户线索"bound 应该是卡在不合理的分配操作上"的审计结果: serve 热路径最大的堆扰动是 **CandRows per-step 重建**——decode 循环里每次迭代在 lambda 内声明 `CandRows cand`,backend 用 `.assign()` 填充(libc++ 下 assign 当 count 变化时 free+realloc),verify 宽行时每步 alloc/zero 最高 ~4MB,30-40 步/秒 ⇒ 每秒 ~120-160MB 的无谓堆吞吐 + 页错误 + malloc 锁竞争。修复: (1) CandRows/amax_ids 提升到 serve-loop 作用域一次性声明; (2) backend 填充改 reserve+resize(容量复用,元素反正全覆盖)。**数值语义零变化**(mock 59/59,默认路径构造性 bit-identical)。StepBatch 本体已提升且 clear() 保容量,无此问题。剩余小额分配(StepBatch sb/rb 每行 ~40B×几行)不值得动。
 
 附带说明: 这不会影响 q36-51 队列有效性——bitwise 腿(q46/47/51)比较 default vs opt-in,分配提升不改数值;质量腿本来就是质量评估。
+
+## Wave 35 — One-Loop 状态预测器跳 pass(2026-12-01,leader;详见 research/survey-wave35.md)
+
+arXiv 2611.37142(Zhao & Tang)是 ctrlgate 之外**第一个在 Inkling 本体上有实测正向数字的 pass-削减机制**:pass-1 之后用轻量 predictor(masked-attn+FFN 模块 + 零初始化 affine head,ŝ = s₁ + RMS(s₁)W(H(s₁,a)))预测 pass-(R-1) 状态,再跑一个真的 final loop——2 native loops 替代 3。Inkling 实测:ARC 95.8 vs 全深度 97.2、GSM8K 51.4 反超 2-loop native 45.8;synthetic three-hop 77/128→115/128(全深度 124/128);continuation forward 1.38×。关键训练细节:纯 state 回归不够,目标必须含 task output 项;readout 对最后一个 native write 敏感,**永远保留 final loop**。理论赠品:K_G·∥ŝ−s∥<m 的 margin 充分条件(把"何时可安全跳 pass"变成可测量判据,与 verrow margin probe 兼容)。**死刑边界第三次修订:直接浅层 logits 读出死刑维持;学习式状态预测跳 pass 不在死刑名单**。立项前置:q40 pass-convergence 数据、hidden-state tap 采集;验收门 canonical bench(GSM8K ≤2pp 降、ARC-C ≤1.5pp 降、tok/s ≥1.25×)。与 Floodgates 正交可叠加,与 ctrlgate 同家族共用 tap 训练管线。排队位置:ctrlgate 之后第三个 arch adapter。
+
+## Survey wave 36 (2026-12-01) — FlyingStart + write-back validation
+
+Full detail: ~/dageno-modelbench/research/survey-wave36.md
+
+- **FlyingStart (2611.34492)** ADOPT-candidate: closed-form linear warm start of the next
+  token's recurrent state from the previous token's final state; training-free, <5% of one
+  loop, exit certificate unchanged so quality cannot silently degrade; +16-18% batched
+  throughput and STACKS on self-speculation (+10-14%). Pre-registered gate for Inkling:
+  fit on q40 pass-convergence tap data, adopt if tok/s >= 1.15x at <=1pp quality delta.
+  Adaptation caveat: target pass-R-equivalent state, not raw fixed point (messages inject
+  per-pass information).
+- **Preference write-back (2611.33468)**: external validation of ctrlgate's cheap-pass
+  training protocol; no-reference no-filtering supervision suffices — relaxes data filtering.
+- **DuoMI (2611.33952)**: MI penalties shaping cross-round expert reuse, zero inference cost;
+  add to adapter training recipes when next edited.
+- **Looped-MoE scaling (2611.34276)**: iso-budget optimum at 25-35% core depth; Inkling's
+  50% loop window is over-looped — supports inference-time depth rebalancing direction.
