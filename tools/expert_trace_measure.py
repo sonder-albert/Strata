@@ -6,6 +6,8 @@ Usage: expert_trace_measure.py --n 40 --parallel 8 --gen 256 --tag verifyheavy
 """
 import os, sys, json, subprocess, time, argparse
 
+import gpu_lock
+
 EXE = '/Users/sonder/dageno-modelbench/strata-fork/engine/build/inkling-mac/src/inkling2/strata-inkling'
 MODEL = os.environ.get('TRACE_MODEL', '/Users/sonder/dageno-modelbench/sq10.strata')
 TOKD = '/Users/sonder/dageno-modelbench/hf-orig'
@@ -43,10 +45,10 @@ def main():
     env['STRATA_METAL_KEEPALIVE_MS'] = '0'
     errpath = '/tmp/experttrace_%s.engine.stderr' % args.tag
     errf = open(errpath, 'w')
-    p = subprocess.Popen([EXE, '--serve', '--native', MODEL, '--draft', args.draft,
-                          '--parallel', str(args.parallel), '--max-context', '2048'],
-                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         stderr=errf, text=True, env=env)
+    p = gpu_lock.popen([EXE, '--serve', '--native', MODEL, '--draft', args.draft,
+                        '--parallel', str(args.parallel), '--max-context', '2048'],
+                       stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                       stderr=errf, text=True, env=env)
     while True:
         line = p.stdout.readline()
         if line.startswith('READY ') or not line:

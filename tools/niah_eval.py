@@ -17,6 +17,8 @@ Usage:
 """
 import argparse, json, os, subprocess, sys, time
 
+import gpu_lock
+
 EXE = '/Users/sonder/dageno-modelbench/strata-fork/engine/build/inkling-mac/src/inkling2/strata-inkling'
 TOKD = '/Users/sonder/dageno-modelbench/hf-orig'
 MODEL = os.environ.get('NIAH_MODEL', '/Users/sonder/dageno-modelbench/sq10.strata')
@@ -71,8 +73,8 @@ def main():
            '--parallel', str(args.parallel), '--max-context', str(args.max_context)]
     if args.kv:
         cmd += ['--kv', args.kv]
-    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         stderr=open('/tmp/inkengine_niah.stderr', 'w'), text=True, env=env)
+    p = gpu_lock.popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                       stderr=open('/tmp/inkengine_niah.stderr', 'w'), text=True, env=env)
     t0 = time.time(); ready = False
     while time.time() - t0 < 900:
         line = p.stdout.readline()

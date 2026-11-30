@@ -44,6 +44,8 @@ import sys
 import time
 from pathlib import Path
 
+import gpu_lock
+
 EXE = '/Users/sonder/dageno-modelbench/strata-fork/engine/build/inkling-mac/src/inkling2/strata-inkling'
 FAKE = '/Users/sonder/dageno-modelbench/strata-fork/tools/opd_a_fake_engine.py'
 HF = '/Users/sonder/dageno-modelbench/hf-orig'
@@ -86,8 +88,15 @@ class Engine:
         err = open(self.stderr_path, 'w')
         cmd = list(exe_cmd) + ['--serve', '--native', model, '--draft', 'on',
                                '--parallel', str(parallel), '--max-context', str(max_ctx)]
-        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  stderr=err, text=True, env=env)
+        popen = subprocess.Popen
+        # The deterministic fake engine is a CPU-only protocol stand-in; putting
+        # it behind the GPU mutex would make --cpu-smoke depend on unrelated GPU
+        # queue state.  Real strata-inkling invocations are mutexed per engine.
+        real_engine = any('strata-inkling' in os.path.basename(str(x)) for x in list(exe_cmd)[:1])
+        if real_engine:
+            popen = gpu_lock.popen
+        self.p = popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                       stderr=err, text=True, env=env)
         self._err_file = err
         self._buf = b''
         t0 = time.time()

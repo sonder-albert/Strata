@@ -3,6 +3,8 @@ Completion-only generation, stop at first def/class after the signature or EOS.
 Execution check: compile + run the generated function body with test cases."""
 import os, subprocess, sys, time, json, re, argparse, tempfile
 
+import gpu_lock
+
 EXE = '/Users/sonder/dageno-modelbench/strata-fork/engine/build/inkling-mac/src/inkling2/strata-inkling'
 MODEL = '/Users/sonder/dageno-modelbench/sq10.strata'
 TOKD = '/Users/sonder/dageno-modelbench/hf-orig'
@@ -11,10 +13,10 @@ DATA = '/Users/sonder/dageno-modelbench/bench-data/humaneval.jsonl'
 def serve_batch(jobs, parallel, gen, env_extra, gen_kwargs=''):
     env = dict(os.environ)
     env.update(env_extra)
-    p = subprocess.Popen([EXE, '--serve', '--native', MODEL, '--draft', 'off',
-                          '--parallel', str(parallel), '--max-context', '2048'],
-                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         stderr=subprocess.PIPE, text=True, env=env)
+    p = gpu_lock.popen([EXE, '--serve', '--native', MODEL, '--draft', 'off',
+                        '--parallel', str(parallel), '--max-context', '2048'],
+                       stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, text=True, env=env)
     while True:
         line = p.stdout.readline()
         if line.startswith('READY ') or not line: break

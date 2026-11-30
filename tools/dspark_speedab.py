@@ -13,6 +13,8 @@ Usage:
 """
 import argparse, json, os, subprocess, sys, time
 
+import gpu_lock
+
 EXE = '/Users/sonder/dageno-modelbench/strata-fork/engine/build/inkling-mac/src/inkling2/strata-inkling'
 TOKD = '/Users/sonder/dageno-modelbench/hf-orig'
 
@@ -31,10 +33,10 @@ def build_prompts(tok):
 def run_pack(model, prompts, parallel=4, max_ctx=4096):
     env = dict(os.environ)
     env['STRATA_METAL_KEEPALIVE_MS'] = '0'
-    p = subprocess.Popen([EXE, '--serve', '--native', model, '--draft', 'on',
-                          '--parallel', str(parallel), '--max-context', str(max_ctx)],
-                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         stderr=subprocess.DEVNULL, text=True, env=env)
+    p = gpu_lock.popen([EXE, '--serve', '--native', model, '--draft', 'on',
+                        '--parallel', str(parallel), '--max-context', str(max_ctx)],
+                       stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL, text=True, env=env)
     t0 = time.time(); ready = False
     while time.time() - t0 < 900:
         line = p.stdout.readline()

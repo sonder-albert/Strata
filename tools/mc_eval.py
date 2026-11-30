@@ -14,6 +14,8 @@ N in-context examples drawn from the dev split when available (mmlu only).
 """
 import argparse, json, os, random, re, subprocess, sys, time
 
+import gpu_lock
+
 EXE = '/Users/sonder/dageno-modelbench/strata-fork/engine/build/inkling-mac/src/inkling2/strata-inkling'
 TOKD = '/Users/sonder/dageno-modelbench/hf-orig'
 MODEL = os.environ.get('MC_MODEL', '/Users/sonder/dageno-modelbench/sq10.strata')
@@ -89,8 +91,8 @@ def serve_batch(jobs, parallel, gen):
     env['STRATA_METAL_KEEPALIVE_MS'] = '0'
     cli = [EXE, '--serve', '--native', MODEL, '--draft', 'off',
            '--parallel', str(parallel), '--max-context', '4096']
-    p = subprocess.Popen(cli, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         stderr=open('/tmp/inkengine_mc.stderr', 'w'), text=True, env=env)
+    p = gpu_lock.popen(cli, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                       stderr=open('/tmp/inkengine_mc.stderr', 'w'), text=True, env=env)
     t0 = time.time(); ready = False
     while time.time() - t0 < 900:
         line = p.stdout.readline()

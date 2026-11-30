@@ -17,6 +17,8 @@ Usage: emak_speedab.py --model sq10-dsparkdistill.strata --out /tmp/emak_ab.json
 """
 import argparse, json, os, subprocess, sys, time
 
+import gpu_lock
+
 EXE = '/Users/sonder/dageno-modelbench/strata-fork/engine/build/inkling-mac/src/inkling2/strata-inkling'
 TOKD = '/Users/sonder/dageno-modelbench/hf-orig'
 
@@ -38,10 +40,10 @@ def run_leg(model, prompts, extra_env, parallel=4, max_ctx=4096):
     env.update(extra_env)
     stderr_path = '/tmp/emak_engine_%s.stderr' % (extra_env.get('LEGNAME', 'x'))
     sf = open(stderr_path, 'w')
-    p = subprocess.Popen([EXE, '--serve', '--native', model, '--draft', 'on',
-                          '--parallel', str(parallel), '--max-context', str(max_ctx)],
-                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         stderr=sf, text=True, env=env)
+    p = gpu_lock.popen([EXE, '--serve', '--native', model, '--draft', 'on',
+                        '--parallel', str(parallel), '--max-context', str(max_ctx)],
+                       stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                       stderr=sf, text=True, env=env)
     t0 = time.time(); ready = False
     while time.time() - t0 < 900:
         line = p.stdout.readline()

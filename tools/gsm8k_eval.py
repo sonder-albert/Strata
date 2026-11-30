@@ -10,6 +10,8 @@ same-protocol control; never compare raw-mode numbers against community figures.
 """
 import os, subprocess, sys, time, json, re, argparse
 
+import gpu_lock
+
 EXE = '/Users/sonder/dageno-modelbench/strata-fork/engine/build/inkling-mac/src/inkling2/strata-inkling'
 MODEL = os.environ.get('GSM8K_MODEL', '/Users/sonder/dageno-modelbench/sq10.strata')
 TOKD = '/Users/sonder/dageno-modelbench/hf-orig'
@@ -54,9 +56,9 @@ def serve_batch(jobs, parallel, gen, env_extra, gen_kwargs='', model=None, timec
     if kv:
         cli += ['--kv', kv]
     errf = open('/tmp/inkengine_last.stderr', 'w')
-    p = subprocess.Popen(cli,
-                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         stderr=errf, text=True, env=env)
+    p = gpu_lock.popen(cli,
+                       stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                       stderr=errf, text=True, env=env)
     while True:
         line = p.stdout.readline()
         if line.startswith('READY ') or not line: break

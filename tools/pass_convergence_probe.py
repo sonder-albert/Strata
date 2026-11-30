@@ -15,8 +15,8 @@ Artifacts consumed (all produced by the engine, env-gated, default-off):
 
 Subcommands:
   collect   drive a serve session (~20 short prompts x gen64) with the three env taps on.
-            Refuses to start while another weight-loading process holds /tmp/gpu_engine_lock
-            unless --force is given (wave discipline: one GPU weight loader at a time).
+            Uses the shared /tmp/gpu_engine_lock mutex: it waits behind other
+            weight-loading processes unless --force bypasses that discipline.
   analyze   parse the artifacts, compute:
               (a) per-layer/pass-pair cosine similarity of q/k/v (adjacent passes + vs-final)
               (b) shallow-readout agreement replay (pass-boundary hidden -> unembed argmax vs
@@ -43,6 +43,8 @@ from pathlib import Path
 
 import numpy as np
 
+import gpu_lock
+
 EXE_DEFAULT = '/Users/sonder/dageno-modelbench/strata-fork/engine/build/inkling-mac/src/inkling2/strata-inkling'
 MODEL_DEFAULT = os.environ.get('PROBE_MODEL', '/Users/sonder/dageno-modelbench/sq10.strata')
 TOKD = '/Users/sonder/dageno-modelbench/hf-orig'
@@ -51,7 +53,6 @@ HF_BF16 = '/Users/sonder/dageno-modelbench/hf-bf16/model.safetensors'
 
 D_HIDDEN = 2304
 UNPADDED = 200058
-GPU_LOCK = '/tmp/gpu_engine_lock'
 
 # 20 short prompts spanning prose/code/math/multilingual so ripeness is not a genre artifact.
 PROMPTS = [
@@ -83,22 +84,7 @@ PROMPTS = [
 def collect(args):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    got_lock = False
-    if not args.force:
-        try:
-            os.mkdir(GPU_LOCK)
-            got_lock = True
-        except FileExistsError:
-            sys.exit('GPU engine lock %s exists — another weight-loading process is active. '
-                     'Refusing to start. Rerun with --force only when the queue is free.' % GPU_LOCK)
-    try:
-        _collect_inner(args, out)
-    finally:
-        if got_lock:
-            try:
-                os.rmdir(GPU_LOCK)
-            except OSError:
-                pass
+    _collect_inner(args, out)
 
 
 def _collect_inner(args, out):
@@ -123,10 +109,11 @@ def _collect_inner(args, out):
     env['STRATA_METAL_KEEPALIVE_MS'] = '0'
     errpath = str(out / 'engine.stderr')
     sf = open(errpath, 'w')
-    p = subprocess.Popen([args.exe, '--serve', '--native', args.model, '--draft', 'off',
-                          '--parallel', str(args.parallel), '--max-context', str(args.max_ctx)],
-                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         stderr=sf, text=True, env=env)
+    popen = subprocess.Popen if args.force else gpu_lock.popen
+    p = popen([args.exe, '--serve', '--native', args.model, '--draft', 'off',
+               '--parallel', str(args.parallel), '--max-context', str(args.max_ctx)],
+              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+              stderr=sf, text=True, env=env)
     t0 = time.time()
     ready = False
     while time.time() - t0 < 900:
