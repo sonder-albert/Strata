@@ -4403,3 +4403,23 @@ $P tools/kld_eval.py --teacher ~/dageno-modelbench/hf-bf16 \
 ```
 
 **待 GPU/引擎侧验证**: (1) hf-bf16 单模型 CPU 前向的真实吞吐与 48 行全量时长——没跑过权重,32GB 上 interleaved 双模型会 swap,生产应走 cache 模式;(2) .strata 学生需要引擎 logits 通道补齐后才有意义;(3) teacher 用哪个 checkpoint(hf-bf16=官方 bf16 转换 vs hf-orig nvfp4 直读)需与 canonical bench 的 reference 定义对齐。
+
+## Wave 33b — vocab shortlist 覆盖测量(2026-12-01,leader,真实流量)
+
+EXL3 方法论里 unembed shortlist 的本地验证(572k completion tokens,sharegpt+wildchat 真实生成流量,vocab=199998):
+
+| shortlist | traffic coverage |
+|---|---|
+| 8192 | 92.42% |
+| 16384 | 97.83% |
+| 20000 | 98.88% |
+| **24576** | **99.68%** |
+| 26418(全部出现过的) | 100% |
+
+**收益核算**: unembed 是第二大字节流 ~358MB/token(decode 每步全量读取计算 logits)。24K shortlist(12% of vocab)砍掉 ~88% ⇒ **单步省 ~310MB DRAM 流量,超过整个 SF4 trunk(~260MB)**,理论上 decode 提速 15-25%(75-80% DRAM bound 下)。EXL3 的 32K=99.31% 与我们的 24K=99.68% 互证(流量构成不同)。
+
+**关键语义边界**: shortlist 是**有损行为变更**——表外 token 永远无法被生成(多语言/生僻代码/emoji 尾部 0.3%)。与无损优化(QKVR/BF16X)不同类,必须过 KLD drift gate + 定向 bench(多语言域)才能上;**且只影响 logits 计算,输入侧 embed 不动**。实施形态:unembed 矩阵行裁剪 + argmax/softmax 在裁剪空间、表外 token 映射到 unk——draft 侧 EXL3/nanoattention 两家已在生产验证此安全性。优先级 P1(单项最大杠杆),排期在 QKVR/BF16X 验证之后。
+
+## humaneval 协议教训补充(2026-12-01)
+
+raw-mode(续写)与 chat-mode(完整实现)的 humaneval 是**两个不同任务**:前者签名在 prompt 里模型续写函数体,后者模型自己写签名。截断/拼接规则不可混用——q35 的 0.0 伪影即来源于此。修复后 harness(extract_chat_code + truncate_chat_completion)支持四种输出形状,验证在 commit 917f1b766。
