@@ -27,6 +27,7 @@
 #include "ink_metal_common.h"
 #include "ink_metal_vision.h"
 #include "../ink_batch.h"
+#include "../ink_vsl.h"
 
 namespace ink_metal {
 
@@ -178,6 +179,19 @@ struct InkMetalRunner {
     mtl::Pipeline p_dsp_build_meff_q8, p_dsp_meff_argmax_q8, p_dsp_meff_top3_q8, p_dsp_top3_red;
     mtl::Pipeline p_dsp_meff_top4_q8, p_dsp_beam4_init_s1, p_dsp_mjoint_beam4_bf16, p_dsp_mjoint_beam4_q8;
     mtl::Pipeline p_dsp_mrnn_beam4, p_dsp_meff_beam4_top2_q8, p_dsp_beam4_select;
+    mtl::Pipeline p_vsl_remap;
+
+    // vocab-shortlist in-graph remap: ids[0..count-1] crop-row -> original token id, inserted right
+    // after the argmax/top-k reduction that produced them so every downstream consumer (embed gather,
+    // markov row lookup, verify input) sees original ids. No dispatches in non-shortlist mode.
+    void push_vsl_remap(std::vector<mtl::Dispatch>& ds, const mtl::Arg& ids_arg, int count) {
+        if (!vsl.active || count <= 0) return;
+        mtl::Dispatch d;
+        d.p = &p_vsl_remap;
+        d.grid[0] = 1; d.tg[0] = (uint32_t)count;
+        d.args = {ids_arg, mtl::Arg::B(bd_vsl_ids), mtl::Arg::V(vsl.n())};
+        ds.push_back(std::move(d));
+    }
     bool use_dspark_meff = false;
 
     // Limits & capacities
@@ -287,6 +301,15 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
     std::unordered_map<int, FeatureHistory> feature_history;
     double last_gpu_ms = 0.0;
 
+    // ---- vocab shortlist (ink_vsl.h, docs/inkling-optimization/vocab-shortlist-design.md) ----
+    // Active only with INK_VOCAB_SHORTLIST=1 + a manifest-embedded shortlist whose count matches
+    // the unembed rows. vn is the OUTPUT vocab width everywhere below: logits rows, unembed GEMM N,
+    // argmax/topk strides. Input-side widths (embed lookups) stay c.vocab_padded and are untouched.
+    // bd_vsl_ids is the crop-row -> original-token-id table for the in-graph remap kernel.
+    ink2::InkVsl vsl;
+    int vn = 0;
+    mtl::Buffer bd_vsl_ids;
+
     // kv_dtype_fp8: 1 allocates the main KV cache as FP8_E4M3 (half bytes/token, lossy);
     // tree scratch KV and the DSpark KV stay FP16 (tree rows requantize on commit).
     bool init(mtl::Context& ctx, InkMetalModel& m, int slots, int ctx_len, int batch_cap,
@@ -301,6 +324,21 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         max_ctx = std::max(256, ctx_len);
         max_batch = std::max(64, batch_cap);
         use_dspark = enable_dspark && m.man.c.has_dspark;
+
+        // vocab-shortlist resolution (ink_vsl.h): env-gated, hard error on every invalid combination.
+        // The runner validates against the REAL unembed row count of this weight file.
+        {
+            ink2::InkManifest tmp;
+            tmp.vocab_shortlist = m.man.vocab_shortlist;
+            int64_t urows = 0;
+            if (m.man.has("model.llm.unembed.weight")) urows = (int64_t)m.man.get("model.llm.unembed.weight").rows();
+            if (!ink2::ink_vsl_resolve(tmp, urows, vsl, err)) return false;
+            vn = vsl.active ? vsl.n() : m.man.c.vocab_unpadded;
+            if (vsl.active) {
+                fprintf(stderr, "[ink_metal] vocab shortlist active: %d/%d rows (unembed %.1f%% of full)\n",
+                        vn, m.man.c.vocab_unpadded, 100.0 * vn / m.man.c.vocab_unpadded);
+            }
+        }
 
         // Compile Metal shader libraries
         if (!compile_shaders(kernel_dir, err)) return false;
@@ -467,12 +505,25 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         p_dsp_mrnn_beam4        = cx->pipeline(lib_dspark, "dspark_markov_rnn_update_beam4");
         p_dsp_meff_beam4_top2_q8 = cx->pipeline(lib_dspark, "dspark_meff_beam4_top2_q8");
         p_dsp_beam4_select       = cx->pipeline(lib_dspark, "dspark_beam4_select");
+        p_vsl_remap              = cx->pipeline(lib_dspark, "ink_vsl_remap");
+
+        // vocab-shortlist id table upload (crop row -> original token id), unified memory so both
+        // the remap kernel and host code read the same copy. Inactive mode: never allocated.
+        if (vsl.active) {
+            bd_vsl_ids = cx->alloc((size_t)vsl.n() * sizeof(int32_t));
+            if (bd_vsl_ids.ptr) {
+                std::memcpy(bd_vsl_ids.ptr, vsl.ids.data(), (size_t)vsl.n() * sizeof(int32_t));
+            } else {
+                err = "vocab shortlist: no memory for the id table";
+                return false;
+            }
+        }
 
         // Allocate KV caches & ShortConv state pools (WorkingSet-aware auto-ctx sizing for 16/24/32 GB Mac M1/M2/M3/M4!)
         const auto& c = mod->man.c;
         if (getenv("INK_DFLASH_LAYOUT")) for (const char* name : {"model.llm.embed.weight", "model.llm.embed_norm.weight", "model.llm.unembed.weight"}) {
             const auto& t = mod->man.get(name);
-            fprintf(stderr, "probe_tensor %s %s %llu %lld %lld %d %d\n", name, fmt_name(t.fmt), (unsigned long long)(mod->sec1_off+t.off), (long long)t.rows(), (long long)t.cols(), c.vocab_unpadded, c.vocab_padded);
+            fprintf(stderr, "probe_tensor %s %s %llu %lld %lld %d %d\n", name, fmt_name(t.fmt), (unsigned long long)(mod->sec1_off+t.off), (long long)t.rows(), (long long)t.cols(), vn, c.vocab_padded);
         }
         {
             const uint64_t ws_lim = cx->recommended_working_set();
@@ -749,8 +800,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             if ((uti.fmt == FMT_BF16 || uti.fmt == FMT_Q8ROW || uti.fmt == FMT_S6) &&
                 (hti.fmt == FMT_F32 || hti.fmt == FMT_BF16 || hti.fmt == FMT_Q8ROW) &&
                 hti.rows() == (uint64_t)D && hti.cols() == 256ul) {
-                bd_meff_sc = cx->alloc((size_t)c.vocab_unpadded * sizeof(float));
-                bd_meff_q  = cx->alloc((size_t)c.vocab_unpadded * 256ul);
+                bd_meff_sc = cx->alloc((size_t)vn * sizeof(float));
+                bd_meff_q  = cx->alloc((size_t)vn * 256ul);
                 mtl::Buffer w_hout_t = cx->alloc(256ul * D * sizeof(uint16_t));
                 uint16_t* dst_t = w_hout_t.as<uint16_t>();
                 auto f32_to_f16 = [](float f) -> uint16_t {
@@ -780,11 +831,11 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 int ufmt = (uti.fmt == FMT_BF16) ? 0 : (uti.fmt == FMT_Q8ROW) ? 1 : 2;
                 mtl::Dispatch dm;
                 dm.p = &p_dsp_build_meff_q8;
-                dm.grid[0] = (uint32_t)((c.vocab_unpadded + 15) / 16);
+                dm.grid[0] = (uint32_t)((vn + 15) / 16);
                 dm.tg[0] = 256;
                 dm.args = {mod->tw("model.llm.unembed.weight"), mtl::Arg::B(w_hout_t),
                            mtl::Arg::B(bd_meff_sc), mtl::Arg::B(bd_meff_q),
-                           mtl::Arg::V(c.vocab_unpadded), mtl::Arg::V(c.vocab_padded), mtl::Arg::V(ufmt)};
+                           mtl::Arg::V(vn), mtl::Arg::V(c.vocab_padded), mtl::Arg::V(ufmt)};
                 std::vector<mtl::Dispatch> one; one.push_back(std::move(dm));
                 cx->run_graph(one);
                 use_dspark_meff = true;
@@ -2830,11 +2881,11 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                            mtl::Arg::B(b_ee_norm), mtl::Arg::V(D)};
                 ds.push_back(std::move(dn));
                 push_trunk_linear(ds, "model.llm.unembed.weight", mtl::Arg::B(b_ee_norm),
-                                  mtl::Arg::B(b_logits), 1, c.vocab_unpadded);
+                                  mtl::Arg::B(b_logits), 1, vn);
                 mtl::Dispatch da;
                 da.p = &p_argmax_prob; da.grid[0] = 1; da.tg[0] = 256;
                 da.args = {mtl::Arg::B(b_logits), mtl::Arg::B(b_argmax), mtl::Arg::B(b_argmax_p),
-                           mtl::Arg::V(c.vocab_unpadded), mtl::Arg::V(c.logit_softcap)};
+                           mtl::Arg::V(vn), mtl::Arg::V(c.logit_softcap)};
                 ds.push_back(std::move(da));
                 ee_cuts.push_back((int)ds.size());
             }
@@ -2933,7 +2984,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 n_lg = 1;
                 const mtl::Arg h_arg = mtl::Arg::B(b_h_norm, (size_t)step.logits_last_only_idx * D * 4);
                 if (!logits_out && argmax_out && (uti.fmt == FMT_Q8ROW || uti.fmt == FMT_BF16 || uti.fmt == FMT_S6)) {
-                    const int V = c.vocab_unpadded;
+                    const int V = vn;
                     const int rpt = (uti.fmt == FMT_S6) ? 16 : 32;
                     const int nparts = (V + rpt - 1) / rpt;
                     std::memset(bd_tk_fin.ptr, 1, sizeof(int));   // one logits row: its finite flag
@@ -2951,9 +3002,9 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                                mtl::Arg::B(b_argmax), mtl::Arg::V(nparts)};
                     ds.push_back(std::move(dr));
                 } else {
-                    push_trunk_linear(ds, "model.llm.unembed.weight", h_arg, mtl::Arg::B(b_logits), 1, c.vocab_unpadded);
+                    push_trunk_linear(ds, "model.llm.unembed.weight", h_arg, mtl::Arg::B(b_logits), 1, vn);
                     if (logits_out) {
-                        int tot = c.vocab_unpadded;
+                        int tot = vn;
                         mtl::Dispatch d;
                         d.p = &p_softcap; d.grid[0] = (uint32_t)((tot + 255) / 256); d.tg[0] = 256;
                         d.args = {mtl::Arg::B(b_logits), mtl::Arg::V(tot), mtl::Arg::V(c.logit_softcap)};
@@ -2963,7 +3014,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         mtl::Dispatch d;
                         d.p = &p_argmax_prob; d.grid[0] = 1; d.tg[0] = 256;
                         d.args = {mtl::Arg::B(b_logits), mtl::Arg::B(b_argmax), mtl::Arg::B(b_argmax_p),
-                                  mtl::Arg::V(c.vocab_unpadded), mtl::Arg::V(c.logit_softcap)};
+                                  mtl::Arg::V(vn), mtl::Arg::V(c.logit_softcap)};
                         ds.push_back(std::move(d));
                     }
                 }
@@ -2986,7 +3037,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 }
                 const mtl::Buffer& h_src = gather_rows ? b_h_gather : b_h_norm;
                 if (!logits_out && argmax_out && n_lg == 1 &&(uti.fmt == FMT_Q8ROW || uti.fmt == FMT_BF16 || uti.fmt == FMT_S6)) {
-                    const int V = c.vocab_unpadded;
+                    const int V = vn;
                     const int rpt = (uti.fmt == FMT_S6) ? 16 : 32;
                     const int nparts = (V + rpt - 1) / rpt;
                     std::memset(bd_tk_fin.ptr, 1, sizeof(int));   // one logits row: its finite flag
@@ -3004,7 +3055,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                                mtl::Arg::B(b_argmax), mtl::Arg::V(nparts)};
                     ds.push_back(std::move(dr));
                 } else if (!logits_out && argmax_out && n_lg <= 4 && (uti.fmt == FMT_Q8ROW || uti.fmt == FMT_BF16 || uti.fmt == FMT_S6)) {
-                    const int V = c.vocab_unpadded;
+                    const int V = vn;
                     const int nparts = (V + 15) / 16;
                     std::memset(bd_tk_fin.ptr, 1, (size_t)n_lg * sizeof(int));   // per-row finite flags
                     mtl::Dispatch du;
@@ -3030,7 +3081,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     // merge tree reduces them in-graph. Final keys land in bd_fk_out, one row per n_lg row.
                     if (!ensure_fused_topk()) { err = "no memory for fused topk scratch"; return false; }
                     std::memset(bd_tk_fin.ptr, 1, (size_t)n_lg * sizeof(int));   // per-row finite flags (#879)
-                    const int V = c.vocab_unpadded;
+                    const int V = vn;
                     const int n_tiles = (V + 63) / 64;
                     for (int m0 = 0; m0 < n_lg; m0 += 8) {
                         const int mm = std::min(8, n_lg - m0);
@@ -3092,20 +3143,20 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                             const int mm = std::min(8, n_lg - m0);
                             mtl::Dispatch du;
                             du.p = &p_lin_sk6_mm8;
-                            du.grid[0] = (uint32_t)((c.vocab_unpadded + 63) / 64);
+                            du.grid[0] = (uint32_t)((vn + 63) / 64);
                             du.tg[0] = 256;
                             du.args = {mod->tw("model.llm.unembed.weight"),
                                        mtl::Arg::B(h_src, (size_t)m0 * D * 4),
-                                       mtl::Arg::B(b_logits, (size_t)m0 * c.vocab_unpadded * 4),
-                                       mtl::Arg::V(c.vocab_unpadded), mtl::Arg::V(D), mtl::Arg::V(mm)};
+                                       mtl::Arg::B(b_logits, (size_t)m0 * vn * 4),
+                                       mtl::Arg::V(vn), mtl::Arg::V(D), mtl::Arg::V(mm)};
                             ds.push_back(std::move(du));
                         }
                     } else {
                         push_trunk_linear(ds, "model.llm.unembed.weight", mtl::Arg::B(h_src), mtl::Arg::B(b_logits),
-                                          n_lg, c.vocab_unpadded);
+                                          n_lg, vn);
                     }
                     if (logits_out) {
-                        int tot = n_lg * c.vocab_unpadded;
+                        int tot = n_lg * vn;
                         mtl::Dispatch d;
                         d.p = &p_softcap; d.grid[0] = (uint32_t)((tot + 255) / 256); d.tg[0] = 256;
                         d.args = {mtl::Arg::B(b_logits), mtl::Arg::V(tot), mtl::Arg::V(c.logit_softcap)};
@@ -3115,7 +3166,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         mtl::Dispatch d;
                         d.p = &p_argmax_prob; d.grid[0] = (uint32_t)n_lg; d.tg[0] = 256;
                         d.args = {mtl::Arg::B(b_logits), mtl::Arg::B(b_argmax), mtl::Arg::B(b_argmax_p),
-                                  mtl::Arg::V(c.vocab_unpadded), mtl::Arg::V(c.logit_softcap)};
+                                  mtl::Arg::V(vn), mtl::Arg::V(c.logit_softcap)};
                         ds.push_back(std::move(d));
                     }
                 }
@@ -3505,7 +3556,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
 
         if (step.compute_logits && n_lg > 0) {
             if (logits_out) {
-                std::memcpy(logits_out, b_logits.ptr, (size_t)n_lg * c.vocab_unpadded * sizeof(float));
+                std::memcpy(logits_out, b_logits.ptr, (size_t)n_lg * vn * sizeof(float));
             }
             if (argmax_out) {
                 std::memcpy(argmax_out, b_argmax.ptr, (size_t)n_lg * sizeof(int32_t));
@@ -3734,9 +3785,9 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 db.args = {mtl::Arg::B(bd_cur), mod->dw("dspark.markov_head.hidden_out.bias"), mtl::Arg::B(bd_h)};
                 ds.push_back(std::move(db));
             }
-            push_trunk_linear(ds, "model.llm.unembed.weight", mtl::Arg::B(bd_h), mtl::Arg::B(b_logits), n_steps, c.vocab_unpadded);
+            push_trunk_linear(ds, "model.llm.unembed.weight", mtl::Arg::B(bd_h), mtl::Arg::B(b_logits), n_steps, vn);
         }
-        const int V = c.vocab_unpadded;
+        const int V = vn;
         const int nparts_meff = (V + 31) / 32;
         for (int s = 1; s <= n_steps; ++s) {
             {
@@ -3776,6 +3827,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 dr.args = {mtl::Arg::B(bd_part_val), mtl::Arg::B(bd_part_idx),
                            mtl::Arg::B(bd_tok_chain, (size_t)s * 4), mtl::Arg::V(nparts_meff)};
                 ds.push_back(std::move(dr));
+                // crop-row -> original id before the next chain step reads it (embed/markov rows)
+                push_vsl_remap(ds, mtl::Arg::B(bd_tok_chain, (size_t)s * 4), 1);
             } else {
                 push_dspark_linear(ds, "dspark.markov_head.hidden_out.weight", mtl::Arg::B(bd_latent), mtl::Arg::B(bd_corr), 1);
                 {
@@ -3789,10 +3842,11 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     ds.push_back(std::move(d));
                 }
                 push_trunk_linear(ds, "model.llm.unembed.weight", mtl::Arg::B(bd_comb), mtl::Arg::B(bd_logits),
-                                  1, c.vocab_unpadded);
+                                  1, vn);
                 mtl::Dispatch da; da.p = &p_argmax_rows; da.grid[0] = 1; da.tg[0] = 256;
-                da.args = {mtl::Arg::B(bd_logits), mtl::Arg::B(bd_tok_chain, (size_t)s * 4), mtl::Arg::V(c.vocab_unpadded)};
+                da.args = {mtl::Arg::B(bd_logits), mtl::Arg::B(bd_tok_chain, (size_t)s * 4), mtl::Arg::V(vn)};
                 ds.push_back(std::move(da));
+                push_vsl_remap(ds, mtl::Arg::B(bd_tok_chain, (size_t)s * 4), 1);
             }
         }
 
@@ -3890,7 +3944,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         const int main_len = std::min(7, std::min(tree_budget - 1, max_ctx - anchor_pos - 2));
         if (main_len <= 0) return 0;
         const int D = c.hidden;
-        const int V = c.vocab_unpadded;
+        const int V = vn;
         const int nparts_meff = (V + 31) / 32;
 
         // Seed tok_chain[0] = anchor_tok and zero initial Markov state bd_tree_states[0]
@@ -4064,6 +4118,10 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                            mtl::Arg::B(bd_tree_top3_v, (size_t)(s - 1) * 3ul * 4),
                            mtl::Arg::V(nparts_meff)};
                 ds.push_back(std::move(dr));
+                // crop-row -> original ids: the main-chain token feeds the next step's embed/markov
+                // lookups, and the top-3 branch candidates seed bd_tree_btoks through the host planner
+                push_vsl_remap(ds, mtl::Arg::B(bd_tok_chain, (size_t)s * 4), 1);
+                push_vsl_remap(ds, mtl::Arg::B(bd_tree_top3_i, (size_t)(s - 1) * 3ul * 4), 3);
             }
         }
         cx->run_graph(ds);
@@ -4221,6 +4279,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         dr.args = {mtl::Arg::B(bd_part_val), mtl::Arg::B(bd_part_idx),
                                    mtl::Arg::B(bd_tree_btoks, (size_t)(bi * 8 + k) * sizeof(int32_t)), mtl::Arg::V(nparts_meff)};
                         dsb.push_back(std::move(dr));
+                        push_vsl_remap(dsb, mtl::Arg::B(bd_tree_btoks, (size_t)(bi * 8 + k) * sizeof(int32_t)), 1);
                     }
                 }
             }
@@ -4270,7 +4329,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         const int max_depth = std::min(max_depth_cap, std::min(7, std::min(max_budget - 1, max_ctx - anchor_pos - 2)));
         if (max_depth <= 0) return 0;
         const int D = c.hidden;
-        const int V = c.vocab_unpadded;
+        const int V = vn;
         const int nparts = (V + 31) / 32;
 
         bd_tok_chain.as<int32_t>()[0] = anchor_tok;
@@ -4429,6 +4488,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                            mtl::Arg::B(bd_beam_toks), mtl::Arg::B(bd_beam_logp), mtl::Arg::B(bd_beam_pidx),
                            mtl::Arg::B(bd_beam_pool), mtl::Arg::V(nparts)};
                 ds.push_back(std::move(di));
+                push_vsl_remap(ds, mtl::Arg::B(bd_beam_toks), 4);
             }
         }
 
@@ -4473,6 +4533,11 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                              mtl::Arg::B(bd_beam_toks), mtl::Arg::B(bd_beam_logp), mtl::Arg::B(bd_beam_pidx),
                              mtl::Arg::B(bd_beam_pool), mtl::Arg::V(s), mtl::Arg::V(nparts)};
                 ds.push_back(std::move(dsel));
+                // crop-row -> original ids for the next depth's markov row lookups. The pool entries
+                // the extraction reads on the host are converted there instead (they are written by
+                // this same kernel from the un-remapped keys, so host conversion is the only correct
+                // point for them — see the pool read below).
+                push_vsl_remap(ds, mtl::Arg::B(bd_beam_toks), 4);
             }
         }
 
@@ -4505,11 +4570,15 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             if ((int)cand_tok.size() >= max_budget) break;
             const auto& pn = pool[pidx];
             if (pn.logp < -12.0f) break;
+            // vocab-shortlist: pool tokens are cropped-unembed rows written by beam4_select from the
+            // un-remapped keys (the in-graph remap only fixes bd_beam_toks for the next depth's markov
+            // lookups). Convert exactly once, here at the single read point.
+            const int32_t pn_tok = vsl.active ? vsl.map(pn.tok) : pn.tok;
             const int par_node = (pn.parent_pool < 0) ? 0 : pool_to_node[pn.parent_pool];
             if (par_node < 0) continue;  // parent not yet added (should never happen by strict logp monotonicity)
             bool dup = false;
             for (int k = par_node + 1; k < (int)cand_tok.size(); ++k) {
-                if (cand_par[k] == par_node && cand_tok[k] == pn.tok) {
+                if (cand_par[k] == par_node && cand_tok[k] == pn_tok) {
                     pool_to_node[pidx] = k;
                     dup = true;
                     break;
@@ -4518,7 +4587,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             if (dup) continue;
             const int nid = (int)cand_tok.size();
             pool_to_node[pidx] = nid;
-            cand_tok.push_back(pn.tok);
+            cand_tok.push_back(pn_tok);
             cand_par.push_back(par_node);
             cand_dep.push_back(pn.depth);
             cand_p.push_back(std::exp((double)pn.logp));

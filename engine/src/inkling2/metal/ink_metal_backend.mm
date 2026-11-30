@@ -80,6 +80,8 @@ public:
 
     bool dspark_ready() const override { return runner_.use_dspark; }
 
+    bool supports_vocab_shortlist() const noexcept override { return true; }
+
     std::string device_info() const override {
         return cx_.device_name() + " (workSet=" +
                std::to_string((int)(cx_.recommended_working_set() / (1024ull * 1024ull * 1024ull))) + " GiB)";
@@ -470,7 +472,7 @@ public:
             }
         }
         if (batch.n_tokens > slice_cap) {
-            const int V = mod_.man.c.vocab_unpadded;
+            const int V = runner_.vn;
             int out_row = 0;
             for (int off = 0; off < batch.n_tokens; off += slice_cap) {
                 const int take = std::min(slice_cap, batch.n_tokens - off);
@@ -542,7 +544,7 @@ public:
                 for (int m = 0; m < st.M; ++m) if (batch.want_logits[m]) st.logits_rows.push_back(m);
                 if (!runner_.forward_batch(st, logits_out, nullptr, err)) return false;
             } else {
-                const int V = mod_.man.c.vocab_unpadded;
+                const int V = runner_.vn;
                 std::vector<float> all_lg((size_t)st.M * V);
                 st.logits_last_only_idx = -1;
                 if (!runner_.forward_batch(st, all_lg.data(), nullptr, err)) return false;
@@ -704,13 +706,19 @@ public:
         } else {
             // materialized-logits fallback (nrows > 4 non-fused): check the rows in b_logits
             const float* lg = (const float*)runner_.b_logits.ptr;
-            const int V = mod_.man.c.vocab_unpadded;
+            const int V = runner_.vn;
             for (int r = 0; r < nrows; ++r) {
                 const float* row = lg + (size_t)r * V;
                 for (int g = 0; g < V; g += 67) {
                     if (!std::isfinite(row[g])) { out_ids[(size_t)r] = -1; break; }
                 }
             }
+        }
+        // vocab-shortlist: the GPU argmax ids are cropped-unembed rows; the backend-facing contract
+        // is ORIGINAL token ids (the serve loop never sees the crop space outside logits rows).
+        // -1 (nonfinite row marker) passes through unchanged by construction of the map.
+        if (runner_.vsl.active) {
+            for (int r = 0; r < nrows; ++r) out_ids[(size_t)r] = runner_.vsl.map(out_ids[(size_t)r]);
         }
         return true;
     }
@@ -762,7 +770,7 @@ public:
                 for (int m = 0; m < st.M; ++m) if (batch.want_logits[m]) st.logits_rows.push_back(m);
             }
         }
-        const int V = mod_.man.c.vocab_unpadded;
+        const int V = runner_.vn;
         // fused unembed+topk for 5..16 rows: mm8-identical GEMM with logits never materialized.
         // fewer rows keep the legacy materialize+run_topk route (exactness of the mv baseline path).
         static const bool no_fused = std::getenv("STRATA_INK_NO_FUSED_TOPK") != nullptr;
@@ -797,6 +805,9 @@ public:
                 float fv;
                 std::memcpy(&fv, &b, 4);
                 if (id < 0 || id >= V) id = 0;
+                // vocab-shortlist: candidate keys are cropped rows; emit ORIGINAL token ids so the
+                // serve-side sampling/history (original ids throughout) never re-maps them.
+                if (runner_.vsl.active) id = runner_.vsl.map(id);
                 out.val[(size_t)k * kInkCandidates + j] = fv;
                 out.idx[(size_t)k * kInkCandidates + j] = id;
             }
@@ -865,6 +876,9 @@ public:
             st.compute_logits=true; st.record_verify_ring=true;
             int32_t ids[8]{};
             if (!runner_.forward_batch(st,nullptr,ids,err)) return -1;
+            // vocab-shortlist: verify argmax rows are cropped-space indices; convert to original
+            // token ids before comparing against the (original-id) IPC proposals.
+            if (runner_.vsl.active) for (int z = 0; z < st.M; ++z) ids[z] = runner_.vsl.map(ids[z]);
             int matched=0;
             while (matched<proposed && ids[matched]==st.tok_ids[matched+1]) ++matched;
             std::copy(ids,ids+matched+1,out_emitted);
@@ -891,6 +905,7 @@ public:
             st.compute_logits = true;
             int32_t tok = 0;
             if (!runner_.forward_batch(st, nullptr, &tok, err)) return -1;
+            if (runner_.vsl.active) tok = runner_.vsl.map(tok);
             out_emitted[0] = tok;
             if (out_drafted) *out_drafted = 0;
             last_ver_slot_ = -1;
@@ -950,6 +965,9 @@ public:
             st.record_verify_ring = true;
             int32_t ver_ids[32]{};
             if (!runner_.forward_batch(st, nullptr, ver_ids, err)) return -1;
+            // vocab-shortlist: verify argmax rows are cropped-space indices; convert once, then every
+            // comparison (against original-id draft tokens) and every emission is in original ids.
+            if (runner_.vsl.active) for (int z = 0; z < tm; ++z) ver_ids[z] = runner_.vsl.map(ver_ids[z]);
 
             const int rem = std::min(tm - 1, max_emit - 1);
             int acc = 0;
@@ -993,6 +1011,7 @@ public:
         st.tree_anc_mask = tree.anc_masks;
         int32_t ver_ids[32]{};
         if (!runner_.forward_batch(st, nullptr, ver_ids, err)) return -1;
+        if (runner_.vsl.active) for (int z = 0; z < tm; ++z) ver_ids[z] = runner_.vsl.map(ver_ids[z]);
 
         std::vector<int32_t> path;
         path.reserve(8);
@@ -1056,6 +1075,10 @@ public:
         st.record_verify_ring = true;
         int32_t ver_ids[32]{};
         if (!runner_.forward_batch(st, nullptr, ver_ids, err)) return -1;
+        // vocab-shortlist: the copy proposals are original ids (host-matched history tokens,
+        // already membership-filtered in ink_serve.h); convert the cropped verify argmax rows once
+        // so the acceptance comparison and emissions are original ids.
+        if (runner_.vsl.active) for (int z = 0; z < tm; ++z) ver_ids[z] = runner_.vsl.map(ver_ids[z]);
 
         int acc = 0;
         const int rem = tm - 1;
@@ -1087,7 +1110,7 @@ public:
         }
         StepBatch b;
         b.push(0, 0, 1, true);
-        std::vector<float> lg((size_t)mod_.man.c.vocab_unpadded);
+        std::vector<float> lg((size_t)runner_.vn);
         runner_.reset_slot(0);
         if (!forward_batch(b, lg.data(), nullptr, err)) return false;
         for (float v : lg) {

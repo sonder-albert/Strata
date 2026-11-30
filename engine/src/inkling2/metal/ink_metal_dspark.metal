@@ -1458,3 +1458,21 @@ kernel void dspark_beam4_select(
         beam_pidx[tid] = win_pidx[tid];
     }
 }
+
+// vocab-shortlist remap (docs/inkling-optimization/vocab-shortlist-design.md): the draft chains
+// produce token ids as CROPPED-unembed row indices, but every downstream consumer (the embed
+// row gather of the next chain step, the markov_w1 row lookup, the verify batch input) needs
+// ORIGINAL token ids. One thread rewrites ids[0] = table[ids[0]] in place, inside the same
+// command buffer, immediately after the producing argmax/top-k reduction. ids[0] < 0 or >= n
+// passes through unchanged (defensive; neither occurs with a valid table). Inactive by default:
+// the dispatch is only encoded when the runner's shortlist mode is on, so non-shortlist graphs
+// are bit-identical.
+kernel void ink_vsl_remap(
+    device int* ids              [[buffer(0)]],
+    device const int* table      [[buffer(1)]],   // [n] crop row -> original token id
+    constant int& n              [[buffer(2)]],
+    uint tid [[thread_index_in_threadgroup]]) {
+    // one thread per id: the dispatch threadgroup size IS the id count
+    const int v = ids[tid];
+    if (v >= 0 && v < n) ids[tid] = table[v];
+}

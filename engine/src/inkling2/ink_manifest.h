@@ -193,6 +193,10 @@ struct InkManifest {
     std::unordered_map<std::string, TInfo> dspark_tensors;
     std::string chat_template;
     std::string tokenizer_json;  // optional in v1.1 (may be empty if external tokenizer.json)
+    // vocab_shortlist (additive manifest key, vocab-shortlist repack): original token ids in
+    // cropped-unembed row order. Empty on every non-repacked file. logits index i <-> token
+    // vocab_shortlist[i]; resolution/validation lives in ink_vsl.h.
+    std::vector<int32_t> vocab_shortlist;
 
     const TInfo* find_trunk(const std::string& n) const {
         auto it = trunk.find(n);
@@ -324,6 +328,10 @@ inline bool parse_manifest(const std::string& json_text, InkManifest& m, std::st
                 m.dspark_tensors[ti.name] = std::move(ti);
             }
             m.dspark.present = !m.dspark_tensors.empty();
+        }
+        if (const JVal* vsl = man.get("vocab_shortlist"); vsl && vsl->t == JVal::ARR) {
+            m.vocab_shortlist.reserve(vsl->a.size());
+            for (const auto& x : vsl->a) m.vocab_shortlist.push_back(static_cast<int32_t>(x.i()));
         }
         if (keep_tokenizer) {
             if (const JVal* ct = man.get("chat_template"); ct && ct->t == JVal::STR) m.chat_template = ct->str();

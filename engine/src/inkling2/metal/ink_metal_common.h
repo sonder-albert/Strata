@@ -212,6 +212,9 @@ struct InkManifest {
     std::string tokenizer_json;
     std::unordered_map<std::string, InkTensorInfo> T;
     std::unordered_map<std::string, InkTensorInfo> D;  // dspark tensors
+    // vocab_shortlist (additive manifest key of the vocab-shortlist repack): original token ids
+    // in cropped-unembed row order. Empty on non-repacked files. Resolution: ink_vsl.h.
+    std::vector<int32_t> vocab_shortlist;
 
     bool has(const std::string& n) const { return T.count(n) > 0; }
     const InkTensorInfo& get(const std::string& n) const {
@@ -263,6 +266,10 @@ inline bool parse_ink_manifest(const std::string& json_text, InkManifest& m, std
         if (const auto* b = root.get("build")) m.build = b->str();
         if (const auto* ct = root.get("chat_template")) m.chat_template = ct->str();
         if (const auto* tj = root.get("tokenizer_json")) m.tokenizer_json = tj->str();
+        if (const auto* vsl = root.get("vocab_shortlist"); vsl && vsl->t == hy4::JVal::Arr) {
+            m.vocab_shortlist.reserve(vsl->a.size());
+            for (const auto& x : vsl->a) m.vocab_shortlist.push_back((int32_t)x.i());
+        }
 
         const hy4::JVal& cfg = root.at("config");
         const hy4::JVal& tc = cfg.at("text_config");
@@ -621,6 +628,7 @@ struct InkMetalModel {
         man.build = mf.m.build;
         man.chat_template = mf.m.chat_template;
         man.tokenizer_json = mf.m.tokenizer_json;
+        man.vocab_shortlist = mf.m.vocab_shortlist;
         const auto& sc = mf.m.c;
         InkCfg& c = man.c;
         c.n_phys = sc.n_phys;

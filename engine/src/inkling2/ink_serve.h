@@ -30,6 +30,7 @@
 #include "ink_batch.h"
 #include "ink_manifest.h"
 #include "ink_vision.h"
+#include "ink_vsl.h"
 
 namespace ink2 {
 
@@ -194,7 +195,16 @@ inline int32_t sample_candidates(const float* cv, const int32_t* ci, int V, cons
 }
 
 inline int32_t sample_logits(float* lg, int V, const SampleOpts& s, const std::vector<int32_t>& hist, std::mt19937_64& rng,
-                             double* lp_out = nullptr) {
+                             double* lp_out = nullptr,
+                             const InkVsl* vsl = nullptr) {
+    // vocab-shortlist mode (ink_vsl.h): lg rows live in the cropped space, history entries are original
+    // token ids. vsl->rev[orig] -> crop row (-1 = off-list = skip the penalty); a sampled crop index
+    // converts to its original token id via vsl->ids before returning. nullptr = the default full-vocab
+    // path, statement-for-statement unchanged.
+    const bool use_vsl = vsl && vsl->active;
+    auto penalty_row = [&](int32_t tok) -> int32_t {
+        return use_vsl ? vsl->unmap(tok) : tok;
+    };
     if (s.penalties() && s.last_n > 0) {
         size_t start = static_cast<size_t>(std::max(0, s.pen_from));
         if (hist.size() > start) {
@@ -202,13 +212,17 @@ inline int32_t sample_logits(float* lg, int V, const SampleOpts& s, const std::v
             std::unordered_map<int32_t, int> cnt;
             for (size_t i = from; i < hist.size(); ++i) ++cnt[hist[i]];
             for (const auto& kv : cnt) {
-                if (kv.first < 0 || kv.first >= V) continue;
-                float& x = lg[kv.first];
+                const int32_t row = penalty_row(kv.first);
+                if (row < 0 || row >= V) continue;
+                float& x = lg[row];
                 if (s.rep != 1.0f) x = (x > 0.0f) ? (x / s.rep) : (x * s.rep);
                 x -= static_cast<float>(kv.second) * s.freq + (s.pres != 0.0f ? s.pres : 0.0f);
             }
         }
     }
+    auto to_orig = [&](int32_t crop) -> int32_t {
+        return use_vsl ? vsl->map(crop) : crop;
+    };
     if (s.greedy()) {
         int32_t best = 0;
         float mx = lg[0];
@@ -228,14 +242,14 @@ inline int32_t sample_logits(float* lg, int V, const SampleOpts& s, const std::v
             ink_top_dist(tv.data(), K, 1.0f, s.min_p, s.top_p, p, z);
             *lp_out = std::log(p[0] / z);
         }
-        return best;
+        return to_orig(best);
     }
     const int K = std::min(std::max(1, s.top_k), std::min(V, 128));
     std::vector<int> idx;
     ink_top_k_ids(lg, V, K, idx);
     std::vector<float> tv((size_t)K);
     for (int i = 0; i < K; ++i) tv[(size_t)i] = lg[idx[(size_t)i]];
-    return ink_sample_top(tv.data(), idx.data(), K, s, rng, lp_out);
+    return to_orig(ink_sample_top(tv.data(), idx.data(), K, s, rng, lp_out));
 }
 
 inline bool finite_logits(const float* lg, int V) noexcept {
@@ -252,13 +266,24 @@ inline bool finite_logits(const float* lg, int V) noexcept {
 // Marginal distribution of emitted tokens is 100% mathematically identical to sample_logits()!
 inline int32_t verify_draft_logits(
     float* lg, int V, const SampleOpts& s, const std::vector<int32_t>& hist,
-    std::mt19937_64& rng, int32_t draft_tok, bool& accepted) {
+    std::mt19937_64& rng, int32_t draft_tok, bool& accepted,
+    const InkVsl* vsl = nullptr) {
+    // vocab-shortlist mode: rows live in the cropped space, draft_tok arrives as an original token id
+    // (the backend-facing drafter contract). Reverse-mapped to its crop row once; an off-list draft
+    // token keeps draft_pos -1, so its acceptance probability is exactly 0 and it is always rejected
+    // (the correct semantics: the cropped target distribution can never emit it).
+    const bool use_vsl = vsl && vsl->active;
     accepted = false;
     if (s.greedy()) {
-        const int32_t tok = sample_logits(lg, V, s, hist, rng);
+        // greedy compares in original-id space: sample_logits already converted its pick
+        const int32_t tok = sample_logits(lg, V, s, hist, rng, nullptr, vsl);
         accepted = (tok == draft_tok);
         return tok;
     }
+    if (use_vsl) draft_tok = vsl->unmap(draft_tok);
+    auto to_orig = [&](int32_t crop) -> int32_t {
+        return use_vsl ? vsl->map(crop) : crop;
+    };
     if (s.penalties() && s.last_n > 0) {
         size_t start = static_cast<size_t>(std::max(0, s.pen_from));
         if (hist.size() > start) {
@@ -266,8 +291,9 @@ inline int32_t verify_draft_logits(
             std::unordered_map<int32_t, int> cnt;
             for (size_t i = from; i < hist.size(); ++i) ++cnt[hist[i]];
             for (const auto& kv : cnt) {
-                if (kv.first < 0 || kv.first >= V) continue;
-                float& x = lg[kv.first];
+                const int32_t row = use_vsl ? vsl->unmap(kv.first) : kv.first;
+                if (row < 0 || row >= V) continue;
+                float& x = lg[row];
                 if (s.rep != 1.0f) x = (x > 0.0f) ? (x / s.rep) : (x * s.rep);
                 x -= static_cast<float>(kv.second) * s.freq + (s.pres != 0.0f ? s.pres : 0.0f);
             }
@@ -304,18 +330,18 @@ inline int32_t verify_draft_logits(
         z += p[i];
         if (idx[i] == draft_tok) draft_pos = i;
     }
-    if (z <= 0.0) return idx[0];
+    if (z <= 0.0) return to_orig(idx[0]);
     const double p_draft = (draft_pos >= 0) ? (p[draft_pos] / z) : 0.0;
     std::uniform_real_distribution<double> u01(0.0, 1.0);
     if (draft_pos >= 0 && (keep == 1 || u01(rng) < p_draft)) {
         accepted = true;
-        return draft_tok;
+        return to_orig(draft_tok);
     }
     // Rejected: sample from residual p(x) over i != draft_pos
     const double z_rem = z - (draft_pos >= 0 ? p[draft_pos] : 0.0);
     if (z_rem <= 0.0) {
         accepted = (draft_pos >= 0);
-        return (draft_pos >= 0) ? draft_tok : idx[0];
+        return to_orig((draft_pos >= 0) ? draft_tok : idx[0]);
     }
     const double r = u01(rng) * z_rem;
     double c = 0.0;
@@ -324,9 +350,9 @@ inline int32_t verify_draft_logits(
         if (i == draft_pos) continue;
         last_valid = idx[i];
         c += p[i];
-        if (r <= c) return idx[i];
+        if (r <= c) return to_orig(idx[i]);
     }
-    return last_valid;
+    return to_orig(last_valid);
 }
 
 // Anti-loop repetition detector: detects pathological n-gram stalling while avoiding false positives on structured YAML/JSON (#6620)
@@ -704,7 +730,24 @@ inline int prompt_ckpt_position(const std::vector<int32_t>& ids, int64_t tail_ro
 
 inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& backend) {
     const InkCfg& c = mf.m.c;
-    const int V = c.vocab_unpadded;
+    // vocab-shortlist resolution (ink_vsl.h): env-gated, hard error on every invalid combination.
+    // When active, every logits row the backend produces is `vsl.n()` wide (the cropped space);
+    // input token ids everywhere stay original ids. `V` below is the LOGITS width only.
+    InkVsl vsl;
+    {
+        std::string verr;
+        if (!ink_vsl_resolve(mf.m, 0, vsl, verr)) {
+            proto("ERR %s", verr.c_str());
+            return 1;
+        }
+    }
+    if (vsl.active && !backend.supports_vocab_shortlist()) {
+        proto("ERR INK_VOCAB_SHORTLIST=1 but backend %s does not implement crop-space logits rows "
+              "(only the metal backend does) — refusing to run a corrupted row layout",
+              backend.backend_name());
+        return 1;
+    }
+    const int V = vsl.active ? vsl.n() : c.vocab_unpadded;
     const int P = std::max(1, std::min(kMaxParallelSlots, cfg.bopts.parallel));
     const int chunk_sz = std::max(1, backend.effective_chunk() > 0 ? backend.effective_chunk() : cfg.bopts.chunk);
     // STRATA_INK_PREFILL_CAP=N: tokens of prompt read per step while another slot decodes (default 0 = no cap, as before).
@@ -1367,6 +1410,14 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 proto("ERR %s", serr.c_str());
                 return true;
             }
+            if (vsl.active) {
+                // SCORE needs full-vocab teacher-forced logits; the repacked unembed physically has only
+                // the shortlist rows, so the full distribution does not exist anywhere in this process.
+                // Explicit refusal per the design contract — score shortlist-mode drift gates on a
+                // full-vocab engine instead (the crop never affects its measurements there).
+                proto("SCORE_ERR %s shortlist_mode", sc.req_id.c_str());
+                return true;
+            }
             if (static_cast<int>(sc.ids.size()) >= eff_max_ctx) {
                 proto("ERR SCORE: ids length out of range (1..%d)", eff_max_ctx - 1);
                 return true;
@@ -1807,8 +1858,16 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 }();
                 if (copy_prop) {
                     int32_t props[16]{};
-                    const int n_prop = copy_proposals(rq.gen_ids, props, 8, 5,
-                                                     rq.copy_full_accept);
+                    int n_prop = copy_proposals(rq.gen_ids, props, 8, 5,
+                                                rq.copy_full_accept);
+                    if (vsl.active) {
+                        // Copied tokens are history ids; a verify argmax can never equal an off-list
+                        // token, so the first off-list proposal would be a guaranteed rejection.
+                        // Truncate the chain there (and never propose a chain that starts off-list).
+                        int keep = 0;
+                        while (keep < n_prop && vsl.contains(props[keep])) ++keep;
+                        n_prop = keep;
+                    }
                     if (n_prop > 0) {
                         n_emit = backend.copy_spec_step_greedy(
                             rq.slot, rq.next_tok, rq.cur_pos,
@@ -1969,8 +2028,8 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                         draft_ok = (i < nd) && (tok == draft_ids[i]);
                     } else {
                         tok = (i < nd)
-                            ? verify_draft_logits(lg, V, rq.s, rq.hist, rq.rng, draft_ids[i], draft_ok)
-                            : sample_logits(lg, V, rq.s, rq.hist, rq.rng);
+                            ? verify_draft_logits(lg, V, rq.s, rq.hist, rq.rng, draft_ids[i], draft_ok, &vsl)
+                            : sample_logits(lg, V, rq.s, rq.hist, rq.rng, nullptr, &vsl);
                     }
                     rq.hist.push_back(tok);
                     rq.gen_ids.push_back(tok);
@@ -2028,6 +2087,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                             if (backend.forward_batch(rb, rlg.data(), nullptr, rerr)) {
                                 int32_t best = 0;
                                 for (int v = 1; v < V; ++v) if (rlg[v] > rlg[best]) best = v;
+                                if (vsl.active) best = vsl.map(best);   // crop-row argmax -> original token id
                                 rq.next_tok = best;
                                 ++accepted;      // the repair step also feeds the bonus token: position advances past it
                                 // cached_prefix holds one entry per trunk-committed input. The emit loop
@@ -2395,8 +2455,8 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                                 draft_ok = (i < nd) && (tok == draft_ids_all[s][i]);
                             } else {
                                 tok = (i < nd)
-                                    ? verify_draft_logits(lg, V, rq.s, rq.hist, rq.rng, draft_ids_all[s][i], draft_ok)
-                                    : sample_logits(lg, V, rq.s, rq.hist, rq.rng);
+                                    ? verify_draft_logits(lg, V, rq.s, rq.hist, rq.rng, draft_ids_all[s][i], draft_ok, &vsl)
+                                    : sample_logits(lg, V, rq.s, rq.hist, rq.rng, nullptr, &vsl);
                             }
                             if (verrow_log) {
                                 const int32_t dtok = (i < nd) ? draft_ids_all[s][i] : -1;
@@ -2458,6 +2518,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                                     if (backend.forward_batch(rb, rlg.data(), nullptr, rerr)) {
                                         int32_t best = 0;
                                         for (int v = 1; v < V; ++v) if (rlg[v] > rlg[best]) best = v;
+                                        if (vsl.active) best = vsl.map(best);   // crop-row argmax -> original token id
                                         rq.next_tok = best;
                                         ++accepted;
                                         rq.cached_prefix.push_back(repair_in);
@@ -2638,7 +2699,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
             int32_t tok = use_cand
                 ? sample_candidates(cand.val.data() + static_cast<size_t>(wi) * InkBackend::kInkCandidates,
                                     cand.idx.data() + static_cast<size_t>(wi) * InkBackend::kInkCandidates, V, rq.s, rq.rng, lpp)
-                : sample_logits(lg, V, rq.s, rq.hist, rq.rng, lpp);
+                : sample_logits(lg, V, rq.s, rq.hist, rq.rng, lpp, &vsl);
             rq.hist.push_back(tok);
             rq.gen_ids.push_back(tok);
             rq.next_tok = tok;

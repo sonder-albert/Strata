@@ -6,7 +6,58 @@
 
 namespace {
 void require(bool ok) { if (!ok) std::abort(); }
+
+// INK_TEST_VSL=<comma ids>: the mock model embeds this vocab_shortlist in its manifest,
+// emulating a shortlist-repacked backend. The serve loop still gates on the real
+// INK_VOCAB_SHORTLIST=1, so the error combinations (gate off + embedded list, gate on +
+// no list) are directly testable. Semantics mirror the metal backend's contract:
+// logits rows are crop-width, the deterministic peak lands on the crop row of the
+// recurrent hot token (row 0 when that token is off-list), and every draft/argmax id
+// crossing the backend boundary is an ORIGINAL token id.
+inline ink2::InkVsl mock_vsl() {
+    ink2::InkVsl v;
+    const char* e = std::getenv("INK_TEST_VSL");
+    if (!e || !*e) return v;
+    std::string s = e;
+    size_t p = 0;
+    while (p < s.size()) {
+        char* ee = nullptr;
+        long x = std::strtol(s.c_str() + p, &ee, 10);
+        if (ee == s.c_str() + p) break;
+        v.ids.push_back(static_cast<int32_t>(x));
+        p = static_cast<size_t>(ee - s.c_str());
+        if (p < s.size() && s[p] == ',') ++p;
+    }
+    if (v.ids.empty()) return v;
+    int32_t mx = 0;
+    for (int32_t id : v.ids) if (id > mx) mx = id;
+    v.rev.assign((size_t)mx + 1, -1);
+    for (size_t i = 0; i < v.ids.size(); ++i) v.rev[(size_t)v.ids[i]] = (int32_t)i;
+    v.active = true;
+    return v;
+}
+
 class MockBackend final : public ink2::InkBackend {
+    const ink2::InkVsl vsl = mock_vsl();
+    // logits row width this backend produces (crop width in vsl mode, full 64 otherwise)
+    int width() const { return vsl.active ? vsl.n() : 64; }
+    // the deterministic hot original token id for recurrent state r, in the output space
+    // the real backend would produce: the crop row of (1 + r%62) when on-list, else crop
+    // row 0 — then back to the original token id. Off-vsl this is exactly 1 + r % 62.
+    int32_t predict(uint64_t r) const {
+        const int32_t hot = 1 + static_cast<int32_t>(r % 62);
+        if (!vsl.active) return hot;
+        int32_t row = vsl.unmap(hot);
+        if (row < 0) row = 0;
+        return vsl.map(row);
+    }
+    // crop row of the +10 peak for recurrent state r (crop space)
+    int32_t peak_row(uint64_t r) const {
+        const int32_t hot = 1 + static_cast<int32_t>(r % 62);
+        if (!vsl.active) return hot;
+        int32_t row = vsl.unmap(hot);
+        return row < 0 ? 0 : row;
+    }
     struct Checkpoint { std::vector<int32_t> prefix; uint64_t recurrent = 0; };
     std::vector<int32_t> global[2];
     uint64_t recurrent[2] = {};
@@ -51,6 +102,8 @@ public:
         }
     }
     const char* backend_name() const noexcept override { return "prefix-test"; }
+    // the mock emulates the metal backend's crop-space row contract whenever INK_TEST_VSL is set
+    bool supports_vocab_shortlist() const noexcept override { return vsl.active; }
     std::string device_info() const override { return "mock"; }
     ink2::BackendStats stats() const override { return {}; }
     bool init(const ink2::InkModelFile&, const ink2::BackendOpts&, std::string&) override { return true; }
@@ -104,7 +157,7 @@ public:
         uint64_t r = recurrent[slot];
         for (int i = 0; i < max_draft; ++i) {
             r = r * 131 + (i == 0 ? anchor_tok : out[i - 1]);
-            out[i] = 1 + static_cast<int32_t>(r % 62);
+            out[i] = predict(r);
         }
         return max_draft;
     }
@@ -125,7 +178,7 @@ public:
         int32_t chain_tok = anchor_tok;
         for (int i = 0; i < tm; ++i) {
             r = r * 131 + chain_tok;
-            const int32_t pred = 1 + static_cast<int32_t>(r % 62);
+            const int32_t pred = predict(r);
             if (i < tm - 1) {
                 const int32_t prop = proposals[i];
                 if (prop == pred) {           // accepted: this proposal equals the argmax
@@ -170,8 +223,9 @@ public:
             recurrent[s] = recurrent[s] * 131 + b.token_ids[i];
             ++position[s];
             if (b.want_logits[i]) {
-                std::fill(logits + row * 64, logits + (row + 1) * 64, -10.0f);
-                logits[row * 64 + 1 + recurrent[s] % 62] = 10.0f;
+                const int W = width();
+                std::fill(logits + row * W, logits + (row + 1) * W, -10.0f);
+                logits[row * W + peak_row(recurrent[s])] = 10.0f;
                 ++row;
             }
         }
@@ -190,7 +244,8 @@ public:
         // The CandRows layout contract: row r lives at [r * kInkCandidates .. ) even when
         // k < kInkCandidates — only the first k entries are meaningful.
         constexpr int STRIDE = ink2::InkBackend::kInkCandidates;
-        out.k = std::min(STRIDE, 64);   // vocab 64: full rows, ties everywhere
+        const int W = width();
+        out.k = std::min(STRIDE, W);   // vocab 64 (or the crop width in vsl mode): full rows, ties everywhere
         out.val.assign((size_t)out.rows * STRIDE, -10.0f);
         out.idx.assign((size_t)out.rows * STRIDE, 0);
         out.finite.assign((size_t)out.rows, 1);
@@ -204,14 +259,20 @@ public:
             if (b.want_logits[i]) {
                 // larger logit first (the +10 peak), then the -10.0 ties in ascending id —
                 // the forward_batch_cand contract order, exactly what ink_top_k_ids emits.
-                const int32_t peak = 1 + static_cast<int32_t>(recurrent[s] % 62);
+                // vsl mode: rows are the crop space computed internally, but every id crossing
+                // the backend boundary is the ORIGINAL token id (the metal backend's contract) —
+                // the peak is the original id of its crop row, the ties are the crop rows in
+                // ascending order mapped back to original ids.
+                const int32_t peak_row_v = peak_row(recurrent[s]);
+                const int32_t peak = vsl.active ? vsl.map(peak_row_v) : peak_row_v;
                 int wj = 0;
                 out.idx[(size_t)row * STRIDE + wj] = peak;
                 out.val[(size_t)row * STRIDE + wj] = 10.0f;
                 ++wj;
                 for (int32_t id = 0; id < out.k && wj < out.k; ++id) {
-                    if (id == peak) continue;
-                    out.idx[(size_t)row * STRIDE + wj] = id;
+                    const int32_t oid = vsl.active ? vsl.map(id) : id;
+                    if (oid == peak) continue;
+                    out.idx[(size_t)row * STRIDE + wj] = oid;
                     out.val[(size_t)row * STRIDE + wj] = -10.0f;
                     ++wj;
                 }
@@ -228,6 +289,9 @@ int main() {
     model.m.c.eos_token_id = 63;
     model.m.c.eot_token_id = 63;
     model.m.dspark.present = std::getenv("INK_TEST_DSPARK") != nullptr;
+    // INK_TEST_VSL=<comma ids>: embed a vocab_shortlist in the mock manifest (the serve loop
+    // resolves it against INK_VOCAB_SHORTLIST exactly as the real engine does).
+    model.m.vocab_shortlist = mock_vsl().ids;
     ink2::ServeConfig cfg;
     cfg.bopts.parallel = 2;
     cfg.bopts.chunk = 64;

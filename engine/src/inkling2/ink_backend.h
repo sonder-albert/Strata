@@ -96,6 +96,12 @@ public:
     // Load Section 1 trunk + DSpark + 3x loop-weighted Section 4 experts into device/host memory
     virtual bool init(const InkModelFile& model, const BackendOpts& opts, std::string& err) = 0;
 
+    // vocab-shortlist mode (ink_vsl.h): true when the backend computes its unembed in the cropped
+    // space and returns crop-width logits rows under INK_VOCAB_SHORTLIST=1. Backends that always
+    // produce full-width rows (CPU) must NOT claim it: the serve loop hard-errors the combination
+    // instead of corrupting crop-sized host buffers.
+    virtual bool supports_vocab_shortlist() const noexcept { return false; }
+
     // Slot lifecycle (0 <= slot < opts.parallel)
     virtual bool alloc_slot(int slot, int max_ctx, KvDtype kv_dtype, std::string& err) = 0;
     virtual void free_slot(int slot) = 0;

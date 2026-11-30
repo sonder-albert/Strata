@@ -1441,5 +1441,218 @@ class PassComposerSeam(unittest.TestCase):
                             f"{label}: anti-vacuity — prefill never progressed")
 
 
+class VocabShortlist(unittest.TestCase):
+    """Vocab-shortlist decode hot path (docs/inkling-optimization/vocab-shortlist-design.md).
+
+    The mock backend emulates a shortlist-repacked engine through INK_TEST_VSL=<comma ids>
+    (embedded in the mock manifest) combined with the real env gate INK_VOCAB_SHORTLIST=1.
+    Contract under test: logits rows are crop-width on the backend, every token id crossing
+    the backend boundary or the protocol is an ORIGINAL id, penalties reverse-map original
+    history ids into the cropped rows (off-list = skip), SCORE is explicitly refused, and
+    both invalid gate/manifest combinations are hard errors — never a silent fallback.
+
+    The mock shortlist is ids 1..39 + eos 63 (40 crop rows); the mock's deterministic peak
+    is the crop row of (1 + r%62) when that token is on the list, else crop row 0 (id 1),
+    mirroring how a real cropped unembed simply cannot produce off-list probability mass."""
+
+    SL_IDS = list(range(1, 40)) + [63]
+    SL_ENV = {"INK_VOCAB_SHORTLIST": "1",
+              "INK_TEST_VSL": ",".join(str(x) for x in SL_IDS)}
+    MASK = (1 << 64) - 1
+
+    @classmethod
+    def predict(cls, r):
+        """The mock backend's deterministic hot original token id for recurrent state r."""
+        hot = 1 + r % 62
+        return hot if hot in cls.SL_IDS else 1
+
+    @classmethod
+    def ref_greedy(cls, ids, n):
+        """Reference greedy stream: replay the mock recurrent model over prompt + emissions."""
+        r = 0
+        for x in ids:
+            r = (r * 131 + x) & cls.MASK
+        out = []
+        for _ in range(n):
+            t = cls.predict(r)
+            out.append(t)
+            r = (r * 131 + t) & cls.MASK
+        return out
+
+    def _boot(self, env_extra):
+        """Boot the engine without Engine()'s READY-wait assumption; returns (proc, lines).
+        Used for the hard-error combinations, which exit before READY."""
+        env = dict(os.environ)
+        env.update(env_extra)
+        p = subprocess.Popen([ENGINE], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             text=True, env=env)
+        lines = []
+        while True:
+            line = p.stdout.readline()
+            if not line:
+                break
+            lines.append(line.strip())
+            if line.startswith("READY "):
+                break
+        if p.poll() is None:
+            try:
+                p.stdin.write("QUIT\n")
+                p.stdin.flush()
+            except BrokenPipeError:
+                pass
+            p.wait(timeout=10)
+        try:
+            p.stdin.close()
+        except Exception:
+            pass
+        p.stdout.close()
+        return p, lines
+
+    def test_gate_off_with_embedded_shortlist_is_a_hard_error(self):
+        """Cropped weight + no opt-in: the default full-vocab path would read past the
+        cropped unembed rows, so the engine must refuse loudly instead of degrading."""
+        p, lines = self._boot({"INK_TEST_VSL": "1,2,3"})
+        self.assertEqual(p.returncode, 1)
+        self.assertTrue(any(l.startswith("ERR ") and "INK_VOCAB_SHORTLIST" in l for l in lines),
+                        lines)
+
+    def test_gate_on_without_shortlist_is_a_hard_error(self):
+        """Opt-in with nothing to activate: refuse, never silently run full-vocab."""
+        p, lines = self._boot({"INK_VOCAB_SHORTLIST": "1"})
+        self.assertEqual(p.returncode, 1)
+        self.assertTrue(any(l.startswith("ERR ") and "no vocab_shortlist" in l for l in lines),
+                        lines)
+
+    def test_greedy_decode_ids_are_original_and_on_list(self):
+        """The id mapping end to end: crop-row argmax -> original token id on the wire,
+        exactly the reference stream of the mock recurrent model."""
+        e = Engine(env_extra=dict(self.SL_ENV))
+        try:
+            self.assertEqual(e.info.get("vocab"), str(len(self.SL_IDS)),
+                             "INFO vocab must report the crop width")
+            ids = list(range(1, 25))
+            toks, _ = e.request(ids)
+            self.assertEqual(toks, self.ref_greedy(ids, len(toks)))
+            self.assertTrue(len(toks) > 0)
+            for t in toks:
+                self.assertIn(t, self.SL_IDS, f"off-list token {t} emitted")
+        finally:
+            e.close()
+
+    def test_spec_stream_matches_plain_stream(self):
+        """Spec correctness in shortlist mode: draft ids are original ids, verify rows are
+        crop space, and the emitted stream is byte-identical to the non-drafting engine."""
+        ids = list(range(1, 25))
+        e_spec = Engine(dspark=True, env_extra=dict(self.SL_ENV))
+        e_plain = Engine(env_extra=dict(self.SL_ENV))
+        try:
+            toks_spec, _ = e_spec.request(ids)
+            toks_plain, _ = e_plain.request(ids)
+            self.assertEqual(toks_spec, toks_plain)
+            self.assertTrue(len(toks_spec) > 0)
+            ref = self.ref_greedy(ids, len(toks_plain))
+            self.assertEqual(toks_plain, ref, "spec+plain both diverged from the reference model")
+        finally:
+            e_spec.close()
+            e_plain.close()
+
+    def test_penalties_reverse_map_hits_the_on_list_row(self):
+        """Reverse-map correctness: hot token Y in the history + freq=30 pushes its crop row
+        decisively below the cold floor (+10 - 30 < -10), so argmax falls to a cold row.
+        If the penalty landed on the wrong row (or was skipped), Y would still be emitted."""
+        # prompt [5,7,7,7]: recurrent replay puts the raw hot row exactly on token 7 (on-list),
+        # which is also triple-present inside the penalty window — the penalty must suppress it.
+        prompt = [5, 7, 7, 7]
+        r = 0
+        for x in prompt:
+            r = (r * 131 + x) & self.MASK
+        hot_now = 1 + r % 62
+        self.assertEqual(hot_now, 7, "test premise broken: prompt must re-predict token 7")
+        self.assertIn(hot_now, self.SL_IDS, "test premise broken: hot token must be on-list")
+        e = Engine(env_extra=dict(self.SL_ENV))
+        try:
+            e.p.stdin.write("GEN 1 penalty_freq=30.0 penalty_last_n=64 "
+                            + ",".join(map(str, prompt)) + "\n")
+            e.p.stdin.flush()
+            got = None
+            while True:
+                line = e.p.stdout.readline()
+                if line.startswith("T "):
+                    got = int(line.split()[1])
+                if line.startswith("DONE"):
+                    break
+                if line.startswith("ERR"):
+                    raise AssertionError(line)
+            self.assertNotEqual(got, hot_now,
+                                "penalty did not suppress the repeated hot token — reverse-map broken")
+            self.assertIn(got, self.SL_IDS)
+        finally:
+            e.close()
+
+    def test_penalties_skip_off_list_history_without_corrupting_rows(self):
+        """Off-list history ids reverse-map to -1 and must be skipped — no panic, no wrong
+        row penalized: the hot on-list token is still emitted at full strength."""
+        # [5,40]: 40 is off the shortlist but inside the penalty window; the mock recurrence
+        # re-predicts on-list token 14, which is not in the history at all. With the off-list
+        # entry correctly skipped, 14 comes out unsuppressed.
+        prompt = [5, 40]
+        r = 0
+        for x in prompt:
+            r = (r * 131 + x) & self.MASK
+        hot_now = 1 + r % 62
+        self.assertEqual(hot_now, 14, "test premise broken: prompt must re-predict token 14")
+        self.assertNotIn(40, self.SL_IDS, "test premise broken: 40 must be off-list")
+        e = Engine(env_extra=dict(self.SL_ENV))
+        try:
+            e.p.stdin.write("GEN 1 penalty_freq=30.0 penalty_last_n=64 "
+                            + ",".join(map(str, prompt)) + "\n")
+            e.p.stdin.flush()
+            got = None
+            while True:
+                line = e.p.stdout.readline()
+                if line.startswith("T "):
+                    got = int(line.split()[1])
+                if line.startswith("DONE"):
+                    break
+                if line.startswith("ERR"):
+                    raise AssertionError(line)
+            self.assertIsNotNone(got)
+            # hot not suppressed (the only penalized tokens are off-list or non-hot): must be emitted
+            self.assertEqual(got, hot_now,
+                             "off-list penalty leaked onto a wrong row")
+        finally:
+            e.close()
+
+    def test_score_is_refused_in_shortlist_mode(self):
+        """SCORE needs full-vocab teacher-forced logits; the cropped unembed cannot produce
+        them anywhere in the process, so the protocol answer is an explicit refusal."""
+        e = Engine(env_extra=dict(self.SL_ENV))
+        try:
+            e.p.stdin.write("SCORE vsl1 1,2,3,4,5\n")
+            e.p.stdin.flush()
+            line = e.p.stdout.readline().strip()
+            self.assertEqual(line, "SCORE_ERR vsl1 shortlist_mode", line)
+        finally:
+            e.close()
+
+    def test_copy_prop_path_stream_matches_plain(self):
+        """Copy-proposal verify under shortlist mode: INK_COPY_PROP=1 exercises the proposal
+        filter; the emitted stream must stay identical to the plain engine (spec correctness
+        never depends on whether a proposal fired)."""
+        ids = list(range(1, 25))
+        env_copy = dict(self.SL_ENV)
+        env_copy["INK_COPY_PROP"] = "1"
+        e_copy = Engine(dspark=True, env_extra=env_copy)
+        e_plain = Engine(env_extra=dict(self.SL_ENV))
+        try:
+            toks_copy, _ = e_copy.request(ids)
+            toks_plain, _ = e_plain.request(ids)
+            self.assertEqual(toks_copy, toks_plain)
+            self.assertTrue(len(toks_copy) > 0)
+        finally:
+            e_copy.close()
+            e_plain.close()
+
+
 if __name__ == "__main__":
     unittest.main()
