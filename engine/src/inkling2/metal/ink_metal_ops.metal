@@ -842,6 +842,165 @@ kernel void ink_kv_norm_store_f16(
 }
 
 // ============================================================================
+// 5b. Fused QKVR-prep (Target A mega-fusion): one dispatch per visit replacing
+//     ink_sconv4_multi(K) + ink_sconv4_multi(V) + ink_qr_clip_tau + ink_kv_norm_store_f16.
+//     Bit-exactness contract (docs/inkling-optimization/qkvr-fusion-design.md):
+//     every arithmetic expression, literal, reduction tree (ops_tg_sum: simd_sum ->
+//     smem round-trip -> serial 0..3; R-head 4-step shuffle-xor), guard condition
+//     and write-back ladder is copied verbatim from the unfused kernels. Fusion
+//     removes only the b_k/b_v memory round-trip between sconv and norm/store.
+//
+//     Threadgroup decomposition per dispatch, grid = (slots*16 + M*24) TGs x 128 threads:
+//       [0, slots*8)            K units: (si, kh) -> loops the slot's tokens ascending,
+//                               per-lane sconv channel c = kh*128+tid, then clip+store
+//                               in-register (per-slot sequential ownership -> no cross-TG
+//                               hist hazard, loop body character-for-character the unfused one)
+//       [slots*8, slots*16)     V units: same shape, RMSNorm instead of clip
+//       [slots*16, ...)         QR units: (m, h) -> verbatim ink_qr_clip_tau body
+//     M=1 single-slot decode: 8+8+24 = 40 TGs. No atomics, no cross-TG sync anywhere.
+// ============================================================================
+kernel void ink_qkvr_fused(
+    device float* q_buf           [[buffer(0)]],   // [M, 24, 128] in-place
+    device const float* q_scale   [[buffer(1)]],   // [24, 128]
+    device float* r_buf           [[buffer(2)]],   // [M, 24, 16] in-place
+    device const float* r_scale   [[buffer(3)]],   // [24, 16]
+    device const int* pos_buf     [[buffer(4)]],   // [M]
+    constant int& is_swa          [[buffer(5)]],
+    device const float* xk_in     [[buffer(6)]],   // [M, 1024] raw K projection
+    device const float* xv_in     [[buffer(7)]],   // [M, 1024] raw V projection
+    device const float* k_static_w [[buffer(8)]],  // [1024, 4]
+    device const float* v_static_w [[buffer(9)]],  // [1024, 4]
+    device const float* kd_taps   [[buffer(10)]],  // [M, 8, 4] when has_dyn
+    device const float* vd_taps   [[buffer(11)]],  // [M, 8, 4] when has_dyn
+    constant int& has_dyn         [[buffer(12)]],
+    device float* hist_k          [[buffer(13)]],  // [slots, 3, 1024]
+    device float* hist_v          [[buffer(14)]],  // [slots, 3, 1024]
+    device const int* active_slots [[buffer(15)]],
+    device const int* slot_tok_off [[buffer(16)]],
+    device const int* slot_tok_cnt [[buffer(17)]],
+    device const int* slot_tok_idx [[buffer(18)]],
+    device float* k_yout          [[buffer(19)]],  // [M, 1024] sconv output (mirror of b_k)
+    device float* v_yout          [[buffer(20)]],  // [M, 1024] sconv output (mirror of b_v)
+    device float* ring_k          [[buffer(21)]],
+    device float* ring_v          [[buffer(22)]],
+    constant int& save_ring       [[buffer(23)]],
+    device uchar* k_cache         [[buffer(24)]],
+    device uchar* v_cache         [[buffer(25)]],
+    device const int* slot_ids    [[buffer(26)]],  // [M]
+    constant int& kv_stride       [[buffer(27)]],
+    constant int& kv_fp8          [[buffer(28)]],
+    constant int& n_slots         [[buffer(29)]],
+    uint tgp [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]]) {
+    threadgroup float sh[4];
+    const int u = int(tgp);
+    const int nkvu = n_slots * 8;
+    const int C = INK_NKV * INK_HD;  // 1024
+
+    if (u < nkvu * 2) {
+        // ---- K or V unit: per-(slot, kv-head) sequential-token sconv + norm + store ----
+        const bool is_v = (u >= nkvu);
+        const int uu = is_v ? (u - nkvu) : u;
+        const int si = uu >> 3;
+        const int kh = uu & 7;
+        const int slot = active_slots[si];
+        const int off = slot_tok_off[si];
+        const int cnt = slot_tok_cnt[si];
+        device const float* x_in = is_v ? xv_in : xk_in;
+        device const float* static_w = is_v ? v_static_w : k_static_w;
+        device const float* dyn_taps = is_v ? vd_taps : kd_taps;
+        device float* hist_pool = is_v ? hist_v : hist_k;
+        device float* y_out = is_v ? v_yout : k_yout;
+        device float* ring_out = is_v ? ring_v : ring_k;
+        device uchar* cache = is_v ? v_cache : k_cache;
+
+        const int c = kh * INK_HD + int(tid);
+        device float* h = hist_pool + (size_t)slot * 3 * C;
+        float h0 = h[0 * C + c];  // t-3
+        float h1 = h[1 * C + c];  // t-2
+        float h2 = h[2 * C + c];  // t-1
+
+        const float4 sw = *((device const float4*)(static_w + (size_t)c * 4));
+        const float scale = has_dyn ? (1.0f / 3.0f) : 0.4472135954999579f;  // 1/sqrt(5)
+        const int hd_idx = c >> 7;
+
+        for (int k = 0; k < cnt; ++k) {
+            const int m = slot_tok_idx[off + k];
+            const float cur = x_in[(size_t)m * C + c];
+            float acc = h0 * sw.x + h1 * sw.y + h2 * sw.z + cur * sw.w;
+            if (has_dyn) {
+                const float4 dt = *((device const float4*)(dyn_taps + ((size_t)m * 8 + hd_idx) * 4));
+                acc += cur * dt.x + h2 * dt.y + h1 * dt.z + h0 * dt.w;
+            }
+            const float yv = (cur + acc) * scale;
+            y_out[(size_t)m * C + c] = yv;
+            h0 = h1;
+            h1 = h2;
+            h2 = cur;
+            if (save_ring && si == 0 && k < 8) {
+                device float* rdst = ring_out + (size_t)k * 3 * C;
+                rdst[0 * C + c] = h0;
+                rdst[1 * C + c] = h1;
+                rdst[2 * C + c] = h2;
+            }
+
+            // ---- per-token norm + cache store, input value kept in register (yv) ----
+            const int mslot = slot_ids[m];
+            const int pos = pos_buf[m];
+            const int kpos = is_swa ? (pos % kv_stride) : pos;
+            const size_t dst_off = (((size_t)mslot * kv_stride + kpos) * INK_NKV + kh) * INK_HD + tid;
+            if (!is_v) {
+                const float kv = yv;
+                const float kss = ops_tg_sum(kv * kv, sh, tid, 128);
+                const float kfac = min(1.0f, 22.627416997969522f / (sqrt(kss) + 1e-6f));
+                if (kv_fp8 != 0) {
+                    k_cache[dst_off] = ops_f32_to_fp8e4m3((kv * kfac) * (1.0f / INK_KV_FP8_KSCALE));
+                } else {
+                    ((device half*)cache)[dst_off] = half(kv * kfac);
+                }
+            } else {
+                const float vv = yv;
+                const float vss = ops_tg_sum(vv * vv, sh, tid, 128);
+                const float vfac = rsqrt(vss / float(INK_HD) + INK_RMS_EPS);
+                if (kv_fp8 != 0) {
+                    cache[dst_off] = ops_f32_to_fp8e4m3((vv * vfac) * (1.0f / INK_KV_FP8_VSCALE));
+                } else {
+                    ((device half*)cache)[dst_off] = half(vv * vfac);
+                }
+            }
+        }
+        h[0 * C + c] = h0;
+        h[1 * C + c] = h1;
+        h[2 * C + c] = h2;
+        return;
+    }
+
+    // ---- QR unit: verbatim ink_qr_clip_tau body ----
+    const int uq = u - nkvu * 2;
+    const int m = uq / INK_NH;
+    const int hd = uq - m * INK_NH;
+    const float tau = is_swa ? 1.0f : log_pos_tau(pos_buf[m]);
+
+    device float* qp = q_buf + ((size_t)m * INK_NH + hd) * INK_HD;
+    const float qv = qp[tid] * q_scale[hd * INK_HD + tid];
+    const float qss = ops_tg_sum(qv * qv, sh, tid, 128);
+    const float qfac = min(1.0f, 22.627416997969522f / (sqrt(qss) + 1e-6f)) * tau;
+    qp[tid] = qv * qfac;
+
+    if (tid < 16) {
+        device float* rp = r_buf + ((size_t)m * INK_NH + hd) * INK_DREL;
+        const float rv = rp[tid] * r_scale[hd * INK_DREL + tid];
+        float rss = rv * rv;
+        rss += simd_shuffle_xor(rss, ushort(1));
+        rss += simd_shuffle_xor(rss, ushort(2));
+        rss += simd_shuffle_xor(rss, ushort(4));
+        rss += simd_shuffle_xor(rss, ushort(8));
+        const float rfac = min(1.0f, 8.0f / (sqrt(rss) + 1e-6f)) * tau;
+        rp[tid] = rv * rfac;
+    }
+}
+
+// ============================================================================
 // 6. Fused RelPos + Sink 24:8 GQA Flash Attention + Sigmoid Gate
 //    Computes exact:
 //      score(k) = dot(Q[m, h], K_cache[slot, kpos, h/3]) / sqrt(128) + dot(R[m, h], rel_proj_pad[:, min(pos-k, 1024)])
