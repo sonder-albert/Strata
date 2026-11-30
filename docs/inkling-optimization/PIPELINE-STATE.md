@@ -152,6 +152,19 @@ metacommentary / instant structural collapse). Muon true advantage 1.03× not 1.
   is the first rigorous measurement on a low-bit checkpoint.
 
 
+## Cloud platform status (2026-11-30 19:15)
+- Baidu AI Studio: PLATFORM-DEAD for PyTorch (kernel-level torch output
+  substitution measured; torch 2.6 IS sm_70-compatible — platform policy).
+  Instance stopped to conserve allowance. fp16 conversion artifacts lost
+  (ephemeral disk). See aistudio/A800-PLAN.md PLATFORM-BLOCK.
+- ModelScope free GPU (V100 24G, torch preinstalled in image): all read/exec
+  endpoints headless-verified; start API un-reversible (15+ permutations 400).
+  UNBLOCK = user clicks 启动 once in web console.
+- Colab T4: VM dies every few hours by design; bootstrap_runtime.py rebuilds
+  end-to-end; retry daemon on 8-min cadence running (screen colab-retry).
+- Kaggle: weekly 30h quota wall, watchdog auto-retries every 15 min.
+- Tinker: $10 credit unused; run4 decision waits on merged-prime canonical eval.
+
 ## Wave32 contract changes (2026-11-30 16:45)
 - fp8-KV RECLASSIFIED LOSSY (Exact-on-Paper: 3.36% answer flips at unchanged
   accuracy). Acceptance gate = paired per-request flip-rate, not accuracy.
