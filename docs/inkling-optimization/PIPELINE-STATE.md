@@ -69,19 +69,39 @@ dspark-distill v1 complete; watchdog leg4 fetches+sanity-evals automatically.
 
 
 
-## Ops log 2026-11-30 11:15 (wave31 coordination)
-- Orphaned duplicate queue waiters culled (double-fire risk); live chain q20 recollect RUNNING
-  (n600 trajectories, ~100/600 at 11:00, ETA ~+2h) then q21..q36.
-- q33 re-armed (screen died unobserved) + q36 IFEval REPAIR added (q18fix crashed on missing
-  nltk punkt_tab but still wrote done marker; punkt_tab now installed+verified).
-- fineweb shard download restarted resumable (curl -C - retry loop in screen fineweb-dl;
-  previous hf download died silently at 188MB/1859MB, unauthenticated rate limits).
-- prime run3 (steps 60-90, 32 prompts/step) training on Tinker, healthy: cap_hit 0.35->0.18,
-  reward 0.36->0.58 by step 62.
-- Sub-agent lanes: Aristotle=A800 batch (replaces Confucius, 429-dead); Singer=EMAK adaptive-k
-  engine impl (ink_serve.h, INK_SPEC_EMAK=1, mock-tested only); Ptolemy=survey wave31;
-  Dewey=canonical evidence harvest; Averroes=prime verdict/run3 supervision.
-- Kaggle ctrlgate still sole running kernel; weekly quota gate for loopgate/engram/dsa-graft.
+## Ops log 2026-11-30 12:10 (wave31 coordination)
+
+**Chain order now**: q21 MATH-500 canonical RUNNING (since 11:23, engine healthy) ->
+q22 loopcd omega -> q23/24 gsm8k canonical -> q25 dspark live rerun -> q27 shallow-logits
+confirm -> q28 EE verdict -> q29 OPD-A smoke -> q30 INK_MOE_FUSE A/B -> q31 canonical MC ->
+q32 sharegpt collect -> q33 expert trace (capture fixed wave29k) -> q34 wildchat collect ->
+q35 humaneval canonical -> q36 IFEval repair -> q37 EMAK A/B (engine a922d3066 landed,
+5-leg solo/merged split) -> q38 prefill-passes witness NIAH -> q40 pass-convergence probe
+(THE loop-spec transfer gate; c9728db19) -> q39 run3 trajectory resume (--skip-done, 463/600).
+
+**Landed since 11:15**:
+- EMAK adaptive-k (a922d3066): INK_SPEC_EMAK=1, acceptance-EMA depth {2,3,5,7}, mock 49/49,
+  witness+telemetry verified. Caveat: solo fused-tree path is fixed-length — EMAK leverage
+  is merged/multi-slot; A/B legs split accordingly.
+- pass-convergence probe facility (c9728db19): INK_QKV_TAP raw projection capture (pre-sconv,
+  conservative lower bound) + INK_TOPK_DUMP per-visit expert ids + analyze with pre-registered
+  verdicts (cos(p1,p2)>=0.90 RIPE / <0.70 NO-CONVERGENCE / middle=Floodgates-trained only).
+  Zero new kernels, default path zero cost. GPU measurement armed as q40.
+- fineweb 10BT shard 000 COMPLETE (1.86GB parquet verified, 1,048,581 rows) — engram mixture
+  data leg ready for the next kaggle repush window.
+- fp8kv compressed-domain audit: PASS (compressed bytes read direct from DRAM, dequant in
+  registers/smem only, byte traffic halves) — research/fp8kv-implementation.md.
+- wave31 survey integrated into personal skill: ELGO/ELPSD loop-aware GRPO (run4 candidate,
+  relayed to Averroes), DLoop lossless drafting loop (orthogonal to EMAK), temp-scaling death
+  clause precision (greedy-only), DuoMI expert Jaccard, GAAC Apple compressed-domain positive.
+- trajectory collector: --skip-done/--timecap added; q20 ran 137/600 (7200s cap), q39 resumes.
+- kaggle: weekly 30h quota wall hit ~09:00, ctrlgate+loopgate+engram+dsa-graft all
+  cancelAcknowledged; watchdog repushes automatically when quota frees (rolling window).
+- prime run3 (steps 60-90) nearly done: reward oscillating 0.4-0.62, cap_hit 0.21-0.44.
+
+**Sub-agent lanes**: Aristotle=A800 (normalSchedule free prep, parallel nvfp4->bf16 converter
+written, kernel ws held); Averroes=prime verdict supervision; Dewey done (canonical-evidence.md
+harvest + q38); Singer done (EMAK); Bohr done (passconv probe); Ptolemy done (wave31).
 
 ## Settled verdicts (do not reopen)
 LoopCD shelved. LoomKV dead. LatentMoE conversion DEAD×2 (wave13h experiment +
