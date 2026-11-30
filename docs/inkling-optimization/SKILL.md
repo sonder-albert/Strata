@@ -4440,3 +4440,9 @@ wave34 提出的"DSpark/DFlash2 capture 语义可能不一致"经全链路核对
 - sglang 上游 `srt/models/inkling2.py`: `_capture` 在每个 visit 层运行**之前**记录 `state.partial`(residual stream 输入),编号为 0-indexed visit。`ids[-1]==48` 无层对应,由 final-norm capture 单独追加(post-`norm(state.compute_output())`)。
 - 我们 Metal runner(`ink_metal_runner.h`): `visit` 同为 0-indexed;visits {5,23,41} 在 visit **开始时** copy `b_cur`(=residual stream,与 `state.partial` 同一物);tap[3] 显式 copy `b_h_norm`(post-final-norm)。
 - 结论: 三处语义逐项同一(层输入/residual stream + final norm)。**INK_TAPDUMP 采集的数据就是 incoai 的训练目标分布**,复训 tap 口径无需修正。剩余的审计任务只是数值验证(HF hook vs INK_TAPDUMP 同输入逐张量对比),非语义修正。
+
+## CB server 分配热路径修复(2026-12-01,leader;commit 049c6d1)
+
+用户线索"bound 应该是卡在不合理的分配操作上"的审计结果: serve 热路径最大的堆扰动是 **CandRows per-step 重建**——decode 循环里每次迭代在 lambda 内声明 `CandRows cand`,backend 用 `.assign()` 填充(libc++ 下 assign 当 count 变化时 free+realloc),verify 宽行时每步 alloc/zero 最高 ~4MB,30-40 步/秒 ⇒ 每秒 ~120-160MB 的无谓堆吞吐 + 页错误 + malloc 锁竞争。修复: (1) CandRows/amax_ids 提升到 serve-loop 作用域一次性声明; (2) backend 填充改 reserve+resize(容量复用,元素反正全覆盖)。**数值语义零变化**(mock 59/59,默认路径构造性 bit-identical)。StepBatch 本体已提升且 clear() 保容量,无此问题。剩余小额分配(StepBatch sb/rb 每行 ~40B×几行)不值得动。
+
+附带说明: 这不会影响 q36-51 队列有效性——bitwise 腿(q46/47/51)比较 default vs opt-in,分配提升不改数值;质量腿本来就是质量评估。
