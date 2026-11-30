@@ -209,3 +209,33 @@ attention settles, else we re-distill against a moving target.
 greedy byte-identical across paths · spec-check bitwise-exact · trust TPROF not
 tok/s · one weight-loading process at a time · long pollers = `screen -dmS`/tty ·
 watchers stat done-markers not byte counts · an A/B that can't fail isn't a gate.
+
+## 6. one-loop inference (2611.37142) — design entry added 2026-12-01
+
+Evidence base (this session): wave35 paper review ADOPT-verdict; wave36/q40 htap
+empirics — same-token pass1→pass3 linear predictability cos 0.8817 (n=79), while
+cross-token linear transfer fails (FlyingStart rejection). Together these say:
+**within-token pass-state prediction is learnable; across-token is not the right
+target**. 2611.37142's nonlinear masked-attn predictor is the correct model class.
+
+Design sketch for Inkling (48-visit, 3-pass, message-passing core):
+
+- predictor input: pass-1 exit states at core layers (the htap {6,18} boundary taps)
+  plus token embedding context; output: predicted pass-2 message inputs. The final
+  loop (pass 3) ALWAYS runs native — the paper's safety margin K_G·||ŝ−s||<m.
+- integration point: ink_metal_runner pass loop — pass 2 compute replaced by a
+  small predictor forward (host or Metal, ~1-2% of one pass cost), pass 3 reads
+  predicted messages instead of computed ones. Verrow probe margin metric already
+  exists for acceptance monitoring.
+- training: cloud (A800 pipeline now proven), same data as ctrlgate, target =
+  MSE(ŝ, s_pass2) + CE(final logits with predicted messages) — the paper's key
+  ablation shows the task-output term is required, state-MSE alone degrades.
+- acceptance gates (pre-registered): GSM8K ≤2pp drop, ARC-C ≤1.5pp drop,
+  tok/s ≥1.25× on canonical traffic, KLD gate vs baseline ≤ noise floor.
+- queue position: after ctrlgate validates the adapter-training pipeline end to end
+  (same cloud path, same fold-to-safetensors mechanics, same A/B harness).
+
+Data dependency satisfied: q40 htap.bin pass-boundary taps already collect exactly
+the (pass1-state, pass2-state) pairs needed for a first supervised fit; a longer
+collection run (n≥500 pairs) is required before training — scheduled as a queue leg
+after the canonical chain.
