@@ -152,6 +152,15 @@ metacommentary / instant structural collapse). Muon true advantage 1.03× not 1.
   is the first rigorous measurement on a low-bit checkpoint.
 
 
+## LoopCD sealed (2026-11-30 15:10, RCA complete)
+Formulation audit: our INK_LCD_W IS the paper's LoopCD-Hidden verbatim
+(nanoattention identical). Death is dose-response the paper itself predicts
+(gen window 0.2-0.3; 0.5 = MC dose) compounded by Inkling's pass0 being a
+non-trained exit (q27). linger/nanoattention quality claims confirmed
+fabricated/misread. SEALED. Hazard noted: if INK_EE revives, lcd axpby must
+skip EE-truncated h_R. Transferable lever: nanoattention fused dual-read /
+merged-verify spec stack instead.
+
 ## Wave 32 harvest (2026-11-30 14:50, queue25-29 results)
 - **LoopSkim DEAD** (q27, n=1200 positions x4 taps, endpoint sanity pass):
   mid-pass logits (visit 6/18/30) agree@final 1.25%, width2-chain 0.0% —
