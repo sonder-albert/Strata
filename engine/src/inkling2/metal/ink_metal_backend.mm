@@ -774,9 +774,16 @@ public:
 
         out.rows = nrows;
         out.k = std::min(kInkCandidates, V);
-        out.val.assign((size_t)nrows * kInkCandidates, 0.0f);
-        out.idx.assign((size_t)nrows * kInkCandidates, 0);
-        out.finite.assign((size_t)nrows, 1);
+        // Reuse the caller's capacity across steps: reserve-then-overwrite instead of assign()
+        // (assign frees+reallocs under libc++ when the count differs; the decode loop calls this
+        // 30-40x/s and every element is overwritten below anyway, so the old contents are never read).
+        const size_t need = (size_t)nrows * kInkCandidates;
+        if (out.val.capacity() < need) out.val.reserve(need);
+        if (out.idx.capacity() < need) out.idx.reserve(need);
+        out.val.resize(need);
+        out.idx.resize(need);
+        if (out.finite.capacity() < (size_t)nrows) out.finite.reserve((size_t)nrows);
+        out.finite.resize((size_t)nrows);
         const uint64_t* keys = (const uint64_t*)(fused ? runner_.bd_fk_out.ptr : runner_.bd_tk_out.ptr);
         const int* fin = (const int*)runner_.bd_tk_fin.ptr;
         const int kc = out.k;

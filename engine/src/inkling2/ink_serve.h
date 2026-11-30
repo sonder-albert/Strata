@@ -1138,6 +1138,13 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
     // streams one SK line per position, and returns. 0 = clean finish (errors included —
     // they answer on the protocol), 1 = fatal GPU error (the serve loop exits, as a
     // generation failure would).
+    // Hoisted per-step scratch: candidate rows + argmax ids. Declaring these inside the step
+    // bodies cost a free+realloc of up to rows*128*(4+4) bytes every decode step (30-40x/s);
+    // with the backend's reserve/resize path the capacity is now allocated once and reused.
+    // Single-threaded serve loop: every use site fully overwrites rows*.. entries it reads.
+    CandRows cand;
+    std::vector<int32_t> amax_ids;
+
     auto run_score = [&](const ParsedScore& sc, int slot) -> int {
         const double t0 = now_s();
         const int L = static_cast<int>(sc.ids.size());
@@ -1176,7 +1183,6 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 sb.push(slot, pos + k, sc.ids[pos + k], /*logits=*/true);
 
             std::string ferr;
-            CandRows cand;
             bool fwd_ok = true;
             if (use_cand) {
                 fwd_ok = backend.forward_batch_cand(sb, cand, ferr);
@@ -1387,7 +1393,6 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
     std::vector<float> merged_img_embeds;
     std::vector<int> logit_slots;
     std::vector<float> logits_buf;
-
     // PassComposer compositor seam (INK_PASS_COMPOSER=1, default off). Values are
     // exactly as written: =0 or unset keeps the pre-seam dispatch bitwise.
     static const bool pass_composer = [] {
@@ -1901,8 +1906,6 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 bool use_amax = !amax_off && backend.supports_greedy_argmax() && rq.s.greedy() && !rq.s.penalties();
                 bool use_cand = !use_amax && cand_ok && backend.supports_candidates() && rq.s.greedy() && !rq.s.penalties();
                 std::string ferr;
-                CandRows cand;
-                std::vector<int32_t> amax_ids;
                 if (use_amax) {
                     use_amax = backend.forward_batch_argmax(batch, amax_ids, ferr);
                     if (!use_amax && !ferr.empty() && backend.last_failure_is_kv_growth()) {
@@ -2324,8 +2327,6 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                     bool use_amax = !amax_off && all_greedy && backend.supports_greedy_argmax();
                     bool use_cand = !use_amax && cand_ok && all_greedy && backend.supports_candidates();
                     std::string ferr;
-                    CandRows cand;
-                    std::vector<int32_t> amax_ids;
                     const double spec_t0 = now_s();
                     if (use_amax) {
                         use_amax = backend.forward_batch_argmax(batch, amax_ids, ferr);
@@ -2551,7 +2552,6 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         bool use_cand = cand_ok && n_want > 0 && backend.supports_candidates();
         for (int wi = 0; use_cand && wi < n_want; ++wi) if (reqs[logit_slots[wi]].s.penalties()) use_cand = false;
         std::string ferr;
-        CandRows cand;
         bool fwd_ok = true;
         if (use_cand) {
             fwd_ok = backend.forward_batch_cand(batch, cand, ferr);
