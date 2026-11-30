@@ -121,14 +121,20 @@ def main():
     prompts = build_prompts(tok)
 
     legs = [
-        ('baseline', {'LEGNAME': 'baseline'}),
-        ('fixed7',   {'LEGNAME': 'fixed7', 'INK_SPEC_ND': '7'}),
-        ('emak',     {'LEGNAME': 'emak', 'INK_SPEC_EMAK': '1'}),
+        # merged-path legs (parallel=4): EMAK's main leverage per Singer's caveat
+        ('baseline', {'LEGNAME': 'baseline'}, 4),
+        ('fixed7',   {'LEGNAME': 'fixed7', 'INK_SPEC_ND': '7'}, 4),
+        ('emak',     {'LEGNAME': 'emak', 'INK_SPEC_EMAK': '1'}, 4),
+        # solo-path legs (parallel=1): fixed-length fused tree step dominates;
+        # EMAK expected near-zero leverage here — measured separately so the
+        # merged benefit is not diluted
+        ('emak_solo',  {'LEGNAME': 'emak_solo', 'INK_SPEC_EMAK': '1'}, 1),
+        ('base_solo',  {'LEGNAME': 'base_solo'}, 1),
     ]
     results = {}
-    for name, env in legs:
+    for name, env, par in legs:
         print('leg %s start %s' % (name, time.strftime('%H:%M:%S')), flush=True)
-        r = run_leg(args.model, prompts, env)
+        r = run_leg(args.model, prompts, env, parallel=par)
         if r is None:
             print('leg %s FAILED to start' % name)
             results[name] = None
@@ -143,6 +149,10 @@ def main():
         same = all(results[l]['tokens'].get(rid) == ref['tokens'].get(rid)
                    for l in ('emak', 'fixed7') for rid in ref['tokens'])
         verdict['byte_identical'] = bool(same)
+        if results.get('emak_solo') and results.get('base_solo'):
+            verdict['byte_identical_solo'] = all(
+                results['emak_solo']['tokens'].get(rid) == results['base_solo']['tokens'].get(rid)
+                for rid in results['base_solo']['tokens'])
         try:
             st = open(results['emak']['stderr_path']).read()
             verdict['emak_witness'] = 'EMAK' in st or 'emak' in st
