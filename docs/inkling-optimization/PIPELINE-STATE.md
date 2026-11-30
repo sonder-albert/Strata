@@ -151,6 +151,29 @@ metacommentary / instant structural collapse). Muon true advantage 1.03× not 1.
 - LoopCD community quality claims debunked (not in either repo); queue22 A/B
   is the first rigorous measurement on a low-bit checkpoint.
 
+
+## Wave 32 harvest (2026-11-30 14:50, queue25-29 results)
+- **LoopSkim DEAD** (q27, n=1200 positions x4 taps, endpoint sanity pass):
+  mid-pass logits (visit 6/18/30) agree@final 1.25%, width2-chain 0.0% —
+  no shallow-draft-via-intermediate-pass-logits scheme can work on Inkling.
+- **Early-exit = dead code path** (q28): zero EE counters even at forced
+  tau=0.5. Any EE measurement before engine wiring fix is vacuous.
+- **OPD-B defunded** (q29, real-engine): induced-context pos1 acceptance
+  drop 9.0% << preregistered 30% threshold across depths 1-3. Draft-induced
+  context corruption is NOT the live-reversal cause. Reversal mystery narrows
+  to measurement artifact or draft-distribution itself; q42 clean rerun will
+  decide (first q25+q25prime execution was race-contaminated: two 25GiB
+  weight sets resident, both legs wedged — invalid, requeued as q42 serial).
+- Canonical harvest so far (fixed harness): GSM8K sq10 strict 67.3/number
+  95.3 (=stock); hybrid x-base-trunk-unbound-exp strict 83.3/number 97.3
+  (+16pp over stock — HF-release headline); unbound-v3-sq10 strict 85.3/
+  number 98.0. MATH-500 sq10 finished-only 89.4-92.1% (q41 full n500 in
+  queue; nokeep 92.6 uses math_verify lenient — not same scale).
+- wave31 survey: ELGO/ELPSD loop-aware GRPO positive control (+1.88 avg);
+  naive per-loop reward shaping DEAD in their ablation. DLoop confidence
+  gating orthogonal to EMA-k. Temperature scaling dead only under greedy
+  verify (alive for stochastic verify, ~zero cost).
+
 ## Key wave-14..18 inputs
 - GLM-5.4 = industrial loop flagship: per-pass gate is loopgate/ctrlgate's
   750B control group; damp-gate form x_r = x_{r-1} + β(h−x); ARLoop 2611.05234
