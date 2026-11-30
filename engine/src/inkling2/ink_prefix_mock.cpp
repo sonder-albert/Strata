@@ -177,6 +177,49 @@ public:
         }
         return true;
     }
+    // INK_TEST_CAND=1: candidate rows, exercising the forward_batch_cand consumer paths
+    // (SCORE rows, candidate sampling). Same recurrent model as forward_batch: one +10 row
+    // peak at 1 + recurrent % 62 over a -10.0 floor, so the top-K ordering contract
+    // (larger logit first, smaller id first on equal logits) is directly checkable.
+    // Gated because GENERATE sampling silently switches to the cand path when it is
+    // available, and the pre-existing suite pins the full-row host-sampling stream.
+    bool supports_candidates() const noexcept override { return std::getenv("INK_TEST_CAND") != nullptr; }
+    bool forward_batch_cand(const ink2::StepBatch& b, ink2::CandRows& out, std::string&) override {
+        int row = 0;
+        out.rows = b.count_logits();
+        // The CandRows layout contract: row r lives at [r * kInkCandidates .. ) even when
+        // k < kInkCandidates — only the first k entries are meaningful.
+        constexpr int STRIDE = ink2::InkBackend::kInkCandidates;
+        out.k = std::min(STRIDE, 64);   // vocab 64: full rows, ties everywhere
+        out.val.assign((size_t)out.rows * STRIDE, -10.0f);
+        out.idx.assign((size_t)out.rows * STRIDE, 0);
+        out.finite.assign((size_t)out.rows, 1);
+        for (int i = 0; i < b.n_tokens; ++i) {
+            int s = b.slot_ids[i], p = b.pos[i];
+            require(position[s] == p);
+            global[s].resize(p + 1);
+            global[s][p] = b.token_ids[i];
+            recurrent[s] = recurrent[s] * 131 + b.token_ids[i];
+            ++position[s];
+            if (b.want_logits[i]) {
+                // larger logit first (the +10 peak), then the -10.0 ties in ascending id —
+                // the forward_batch_cand contract order, exactly what ink_top_k_ids emits.
+                const int32_t peak = 1 + static_cast<int32_t>(recurrent[s] % 62);
+                int wj = 0;
+                out.idx[(size_t)row * STRIDE + wj] = peak;
+                out.val[(size_t)row * STRIDE + wj] = 10.0f;
+                ++wj;
+                for (int32_t id = 0; id < out.k && wj < out.k; ++id) {
+                    if (id == peak) continue;
+                    out.idx[(size_t)row * STRIDE + wj] = id;
+                    out.val[(size_t)row * STRIDE + wj] = -10.0f;
+                    ++wj;
+                }
+                ++row;
+            }
+        }
+        return true;
+    }
 };
 }
 int main() {

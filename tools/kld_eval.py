@@ -18,26 +18,39 @@ PROVIDER STATUS (2026-11-30 investigation, do not re-derive):
              AutoModelForImageTextToText -> AutoModelForCausalLM fallback.
              CPU (default) or --device mps|cuda. NO GPU is touched unless the
              caller explicitly passes --device.
-  - strata : NOT implemented — the serve protocol has NO per-position logits
-             channel. Evidence from engine/src/inkling2/ink_serve.h:
-               * GENERATE k=v supports logprobs=1, but T rows then carry only
-                 the scalar rollout logprob OF THE EMITTED TOKEN (GRPO design);
-                 logprobs are mutually exclusive with drafting
-                 (INFO logprobs_off reason=draft_mutex).
-               * INK_TRAJ_LOG appends prompt_ids/gen_ids + timings only.
-               * INK_VERROW_DUMP rows carry at most top1/top2 ids+values inside
-                 merged verify passes — never reference-sequence positions.
-               * CLI --dump-logits (ink_metal_main.cpp) writes ONE position's
-                 logits (the prefill's last row), not per-position.
-               * forward_batch_cand exists internally (top-128 candidate rows)
-                 but is not exposed on any protocol line.
-             Engine-side completion needed for .strata-vs-.strata gating:
-             either a serve k=v flag that emits per-position top-K (K>=64)
-             id+value rows (ink_backend.h already returns kInkCandidates=128),
-             or a forward_batch logits file dump per prefill chunk. Until then
-             the torch path is the only executable one and BOTH teacher and
-             student must be HF checkpoints. If --provider strata is requested
-             the harness exits with a clear error instead of fabricating zeros.
+  - strata : provider stub NOT implemented yet, but the engine-side channel it
+             needs NOW EXISTS (2026-11-30, engine/src/inkling2/ink_serve.h):
+             the opt-in serve command
+               SCORE <req_id> [topk=N] <ids>
+             runs a synchronous teacher-forced forward over the ids in contiguous
+             prefill chunks and streams per-position top-K logits:
+               SCORE_BEGIN <req_id> len=<L> k=<keff> rows=<L> cand=<0|1>
+               SK <req_id> <pos> <k> <ids_b64> <vals_b64>     one per position,
+                     ascending; pos i is the distribution AFTER consuming ids[i],
+                     i.e. it predicts ids[i+1] — exactly iter_logits' row contract.
+                     ids_b64/vals_b64 are base64 of keff little-endian int32 /
+                     float32, pair-aligned, ordered larger-logit-first then
+                     smaller-id-first on equal logits (the forward_batch_cand
+                     contract); val[j] is the raw logit (softcap already applied)
+                     of token ids[j]. keff = min(topk, 128, vocab); default 64.
+               SCORE_DONE <req_id> <rows> <ms>
+               SCORE_ERR <req_id> <reason>  mid-run abort (rows already streamed
+                     stay valid); parse/validation errors answer ERR <msg>;
+                     a busy server answers QUEUED <req_id> <depth> first.
+             Semantics the provider implementation must respect:
+               * rows are exact forward values, not an approximation;
+               * K is a TRUNCATION of the distribution — the full-vocab softmax
+                 normalization this file performs is then approximate (tail mass
+                 unseen). For a drift GATE comparing two checkpoints of the same
+                 model family this is the accepted design; top-K mass coverage
+                 should be reported alongside the metrics;
+               * SCORE is text-only and synchronous inside the serve loop: run it
+                 on a dedicated engine instance, never the production serve;
+               * scoring borrows a slot and resets it; concurrent generation KV
+                 is untouched but decode pauses for the duration.
+             Provider implementation is the NEXT step (serve driver + base64
+             reassembly into [T, K] arrays + tail-mass-aware scoring); until
+             then --provider strata exits 3 instead of fabricating zeros.
 
   - Teacher logits can be cached to disk (--teacher-cache DIR) as fp16 memmap
     rows, so one teacher pass serves many student passes. The SELF-CHECK must
@@ -304,12 +317,12 @@ class TorchProvider:
 
 def open_strata_provider():
     sys.stderr.write(
-        'FATAL: --provider strata is not executable yet.\n'
-        'The strata serve protocol exposes no per-position logits channel\n'
-        '(logprobs=1 is only the emitted-token rollout scalar; INK_TRAJ_LOG has\n'
-        'token ids only; INK_VERROW_DUMP is verify-pass top1/top2 only).\n'
-        'Needed engine-side addition: per-position top-K logits on prefill rows\n'
-        'or a logits file dump. See tools/kld_eval.py module docstring.\n')
+        'FATAL: --provider strata is not executable yet — the harness-side\n'
+        'driver is unwritten. The engine-side channel EXISTS: the SCORE serve\n'
+        'command streams teacher-forced per-position top-K logits (see the\n'
+        'module docstring PROVIDER STATUS section for the exact wire format).\n'
+        'Needed next: a serve driver that issues SCORE and reassembles the\n'
+        'base64 SK rows into the [T, K] arrays the scorer consumes.\n')
     sys.exit(3)
 
 

@@ -376,6 +376,200 @@ class Logprobs(unittest.TestCase):
             e.close()
 
 
+class Score(unittest.TestCase):
+    """SCORE teacher-forced per-position top-K logits channel (the KLD drift gate's
+    engine-side piece).
+
+    Wire shape: SCORE <rid> [topk=N] <ids> -> SCORE_BEGIN, one 'SK rid pos k ids_b64
+    vals_b64' per position (base64 little-endian int32/float32, pair-aligned, larger
+    logit first / smaller id first on ties), SCORE_DONE; mid-run failure is SCORE_ERR.
+    The mock logits row is -10 everywhere except +10 at 1 + recurrent % 62 with
+    recurrent = recurrent*131 + token per fed position, so every expected row is
+    exactly recomputable on the host. Chunked coverage uses len > 64 (chunk 64)."""
+
+    MASK = (1 << 64) - 1
+
+    @staticmethod
+    def ref_rows(ids):
+        """Per-position expected peak token id for the mock recurrent model."""
+        r = 0
+        peaks = []
+        for x in ids:
+            r = (r * 131 + x) & Score.MASK
+            peaks.append(1 + r % 62)
+        return peaks
+
+    @staticmethod
+    def decode_row(line):
+        import base64, struct
+        parts = line.split()
+        pos, k = int(parts[2]), int(parts[3])
+        tid = list(struct.unpack("<%di" % k, base64.b64decode(parts[4])))
+        tv = list(struct.unpack("<%df" % k, base64.b64decode(parts[5])))
+        return pos, k, tid, tv
+
+    def _score(self, e, rid, ids, kv="", expect_err=False):
+        cmd = f"SCORE {rid} " + (kv + " " if kv else "") + ",".join(map(str, ids))
+        e.p.stdin.write(cmd + "\n")
+        e.p.stdin.flush()
+        rows, begin, done, err = [], None, None, None
+        end = __import__('time').monotonic() + 15
+        while __import__('time').monotonic() < end:
+            line = e.p.stdout.readline()
+            if not line:
+                raise AssertionError("engine exited during SCORE")
+            line = line.strip()
+            if line.startswith("SCORE_BEGIN"):
+                begin = line
+            elif line.startswith("SK "):
+                rows.append(line)
+            elif line.startswith("SCORE_DONE"):
+                done = line
+                break
+            elif line.startswith("SCORE_ERR"):
+                err = line
+                break
+            elif line.startswith("ERR "):
+                err = line
+                break
+        return begin, rows, done, err
+
+    def _check_rows(self, ids, rows, k_expect):
+        """Positions ascending and complete; every row carries the expected peak first
+        and the -10 ties in ascending id order behind it."""
+        peaks = self.ref_rows(ids)
+        self.assertEqual(len(rows), len(ids), "rows != positions (chunked prefill hole?)")
+        for line, expect_pos, peak in zip(rows, range(len(ids)), peaks):
+            pos, k, tid, tv = self.decode_row(line)
+            self.assertEqual(pos, expect_pos, "positions must stream in ascending order")
+            self.assertEqual(k, k_expect)
+            self.assertEqual(tid[0], peak, f"pos {pos}: peak id {tid[0]} != recurrent expectation {peak}")
+            self.assertEqual(tv[0], 10.0)
+            self.assertEqual(tv[1:], [-10.0] * (k - 1))
+            rest = [i for i in range(64) if i != peak]
+            self.assertEqual(tid[1:], rest[:k - 1], f"pos {pos}: tie order must be ascending id")
+
+    def test_cand_path_shape_and_values(self):
+        """INK_TEST_CAND=1: candidate rows; chunked sequence (len 139 > 2 x chunk 64)."""
+        e = Engine(env_extra={"INK_TEST_CAND": "1"})
+        try:
+            ids = list(range(1, 140))
+            begin, rows, done, err = self._score(e, "sc1", ids, kv="topk=8")
+            self.assertIsNone(err, err)
+            self.assertIn("k=8", begin)
+            self.assertIn("cand=1", begin)
+            self.assertIsNotNone(done)
+            self._check_rows(ids, rows, 8)
+        finally:
+            e.close()
+
+    def test_full_row_fallback_matches_cand_rows(self):
+        """No INK_TEST_CAND: the backend exposes no candidate rows, so SCORE truncates
+        host-side full rows. vocab 64 >= k 6 -> same rows as the cand path would give."""
+        e = Engine()
+        try:
+            ids = list(range(1, 140))
+            begin, rows, done, err = self._score(e, "fb1", ids, kv="topk=6")
+            self.assertIsNone(err, err)
+            self.assertIn("cand=0", begin)
+            self.assertIsNotNone(done)
+            self._check_rows(ids, rows, 6)
+            # cross-path identity: same request through the cand backend
+            e2 = Engine(env_extra={"INK_TEST_CAND": "1"})
+            try:
+                _, rows2, _, err2 = self._score(e2, "fb1", ids, kv="topk=6")
+                self.assertIsNone(err2, err2)
+                self.assertEqual(rows, rows2, "full-row fallback rows must equal cand rows")
+            finally:
+                e2.close()
+        finally:
+            e.close()
+
+    def test_topk_clamped_to_candidate_row_width_and_vocab(self):
+        """topk beyond kInkCandidates/vocab shrinks to the row width, declared honestly in
+        SCORE_BEGIN k= — never more entries than the wire shape promises."""
+        e = Engine(env_extra={"INK_TEST_CAND": "1"})
+        try:
+            begin, rows, done, err = self._score(e, "sc2", list(range(1, 20)), kv="topk=200")
+            self.assertIsNone(err, err)
+            self.assertIn("k=64", begin, "mock vocab is 64; 128-wide rows clamp to vocab")
+            self._check_rows(list(range(1, 20)), rows, 64)
+        finally:
+            e.close()
+
+    def test_default_topk_is_64(self):
+        e = Engine(env_extra={"INK_TEST_CAND": "1"})
+        try:
+            begin, rows, done, err = self._score(e, "sc3", list(range(1, 30)))
+            self.assertIsNone(err, err)
+            self.assertIn("k=64", begin)
+        finally:
+            e.close()
+
+    def test_parse_errors_answer_err_and_stream_nothing(self):
+        e = Engine(env_extra={"INK_TEST_CAND": "1"})
+        try:
+            _, rows, done, err = self._score(e, "bad", [1, 2, 3], kv="bogus=1")
+            self.assertIsNotNone(err)
+            self.assertTrue(err.startswith("ERR unsupported key"), err)
+            self.assertEqual(rows, [])
+            self.assertIsNone(done)
+            # a bare SCORE line is a usage error, not 'unknown command'
+            e.p.stdin.write("SCORE\n")
+            e.p.stdin.flush()
+            line = e.p.stdout.readline().strip()
+            self.assertTrue(line.startswith("ERR expected: SCORE"), line)
+        finally:
+            e.close()
+
+    def test_scored_slot_state_is_never_reused(self):
+        """After scoring on a slot, a generation whose prompt prefix-matches the scored
+        ids must NOT reuse scored KV: the slot's reuse bookkeeping was invalidated, so
+        reuse stays 0."""
+        e = Engine(env_extra={"INK_TEST_CAND": "1"})
+        try:
+            ids = list(range(1, 40))
+            _, _, done, err = self._score(e, "sc4", ids)
+            self.assertIsNotNone(done)
+            toks, reuse = e.request(ids)   # exact same prefix on the same slot (slot 0, solo)
+            self.assertEqual(reuse, 0, "scored KV leaked into reuse bookkeeping")
+            self.assertGreater(len(toks), 0)
+        finally:
+            e.close()
+
+    def test_score_queues_when_every_slot_is_busy(self):
+        """Both slots prefilling: SCORE answers QUEUED, then runs to completion after a
+        slot frees — it never preempts and never errors out."""
+        e = Engine(env_extra={"INK_TEST_CAND": "1"})
+        try:
+            LONG = list(range(1, 200))
+            SHORT = list(range(30, 50))
+            e.p.stdin.write("BGEN 0 0 " + ",".join(map(str, LONG)) + "\n")
+            e.p.stdin.write("BGEN 1 0 " + ",".join(map(str, SHORT)) + "\n")
+            e.p.stdin.write("SCORE q1 topk=4 5,6,7,8\n")
+            e.p.stdin.flush()
+            saw_queued = False
+            rows, done = [], None
+            end = __import__('time').monotonic() + 30
+            while __import__('time').monotonic() < end:
+                line = e.p.stdout.readline()
+                if not line:
+                    break
+                if line.startswith("QUEUED q1"):
+                    saw_queued = True
+                if line.startswith("SK q1"):
+                    rows.append(line.strip())
+                if line.startswith("SCORE_DONE q1"):
+                    done = line.strip()
+                    break
+            self.assertTrue(saw_queued, "SCORE must queue behind busy slots")
+            self.assertIsNotNone(done, "queued SCORE never completed")
+            self.assertEqual(len(rows), 4)
+            self._check_rows([5, 6, 7, 8], rows, 4)
+        finally:
+            e.close()
+
+
 class MergedVerify(unittest.TestCase):
     """Merged multi-slot verify + prefill exclusion (spec_batch / INK_SPEC_BATCH_PREFILL).
 

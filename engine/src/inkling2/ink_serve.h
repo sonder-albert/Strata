@@ -51,6 +51,33 @@ inline void proto(const char* fmt, ...) {
     fflush(stdout);
 }
 
+// Long protocol lines that do not fit proto()'s 1024-byte buffer (the SCORE SK rows
+// carry up to 128 x 8 bytes of base64 payload). Same framing: one line, flush.
+inline void proto_line(const std::string& s) {
+    fputs(s.c_str(), stdout);
+    fputc('\n', stdout);
+    fflush(stdout);
+}
+
+// RFC 4648 base64 of a little-endian byte blob. Used for the SCORE row payload:
+// 2048 positions x 64 pairs as text floats would be 10+ MB per request; as two
+// base64 blobs per row it is ~0.7 KB per position (10x density, exact bits).
+inline std::string b64_encode(const void* data, size_t len) {
+    static const char* T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const uint8_t* p = static_cast<const uint8_t*>(data);
+    std::string out;
+    out.reserve((len + 2) / 3 * 4);
+    for (size_t i = 0; i < len; i += 3) {
+        uint32_t v = static_cast<uint32_t>(p[i]) << 16;
+        if (i + 1 < len) v |= static_cast<uint32_t>(p[i + 1]) << 8;
+        if (i + 2 < len) v |= p[i + 2];
+        out += T[(v >> 18) & 63];
+        out += T[(v >> 12) & 63];
+        out += (i + 1 < len) ? T[(v >> 6) & 63] : '=';
+        out += (i + 2 < len) ? T[v & 63] : '=';
+    }
+    return out;
+}
 struct SampleOpts {
     float temperature = 0.0f;
     float top_p = 1.0f;
@@ -458,6 +485,74 @@ inline bool parse_gen_cmd(const std::string& line, ParsedGen& r, std::string& er
             }
         } else if (key == "pcie_frac" || key == "spec_min_p" || key == "prefill_pipe") {
             continue;
+        } else {
+            err = "unsupported key " + key;
+            return false;
+        }
+    }
+    return parse_id_list(w.back(), r.ids, err);
+}
+
+// ---- SCORE: teacher-forced per-position top-K logits channel ----
+//
+// The KLD distribution-drift gate (tools/kld_eval.py) needs the logits row of EVERY
+// position of a reference token sequence, which neither GENERATE's emitted-token
+// rollout logprob (logprobs=1) nor the verify-path top1/top2 dumps can give. SCORE
+// answers that: it feeds the ids teacher-forced in contiguous chunks (the positions
+// a normal prefill submits, so row i is the distribution after consuming ids[i] —
+// it predicts ids[i+1], the standard causal shift) and streams the K best
+// (token_id, logit_value) pairs of every position back, one protocol line each.
+//
+// Request line:  SCORE <req_id> [k=v ...] <ids>
+//   keys: topk=N (1..kInkCandidates, default 64; clamped above and never above vocab)
+// Reply lines:
+//   SCORE_BEGIN <req_id> len=<L> k=<keff> rows=<L> cand=<0|1>   once, before rows
+//   SK <req_id> <pos> <k> <ids_b64> <vals_b64>                  one per position, ascending;
+//          ids_b64/vals_b64 are base64 of keff little-endian int32 / float32, pair-aligned
+//          and in the forward_batch_cand contract order (larger logit first, smaller id
+//          first on equal logits); val[j] is the logit of ids[j].
+//   SCORE_DONE <req_id> <rows> <ms>                             after the final row
+// Errors: parse/validation failure answers  ERR <message>          (nothing streams);
+//         a mid-run failure answers          SCORE_ERR <req_id> <reason>  (partial rows stay valid).
+//         When every slot is busy the line queues like GENERATE:   QUEUED <req_id> <depth>.
+//
+// Semantics contract (what the eval harness relies on):
+//   - rows are exact forward_batch candidate values, not an approximation;
+//   - scoring is TEXT-ONLY (no image= key), one sequence per request;
+//   - the run is synchronous inside the serve loop: concurrent requests pause while it
+//     scores (their KV is untouched), so it belongs on a dedicated eval engine, not the
+//     production serve;
+//   - the borrowed slot is reset and its reuse bookkeeping (cached/checkpoint prefixes)
+//     invalidated before scoring, so later requests can never inherit the scored state;
+//   - everything is opt-in: no GENERATE/BGEN/GEN line, default path byte or behavior
+//     changes (the SCORE branch only fires on lines starting with "SCORE ").
+struct ParsedScore {
+    std::string req_id;
+    int topk = 64;
+    std::vector<int32_t> ids;
+};
+
+inline bool parse_score_cmd(const std::string& line, ParsedScore& r, std::string& err) {
+    std::vector<std::string> w;
+    size_t i = 0;
+    while (i < line.size()) {
+        while (i < line.size() && line[i] == ' ') ++i;
+        size_t j = i;
+        while (j < line.size() && line[j] != ' ') ++j;
+        if (j > i) w.push_back(line.substr(i, j - i));
+        i = j;
+    }
+    if (w.size() < 3) { err = "expected: SCORE <req_id> [k=v ...] <ids>"; return false; }
+    r.req_id = w[1];
+    for (size_t k = 2; k + 1 < w.size(); ++k) {
+        size_t eq = w[k].find('=');
+        if (eq == std::string::npos) { err = "bad key " + w[k]; return false; }
+        std::string key = w[k].substr(0, eq), val = w[k].substr(eq + 1);
+        if (key == "topk") {
+            char* e = nullptr;
+            const long n = std::strtol(val.c_str(), &e, 10);
+            if (e == val.c_str() || *e || n < 1) { err = "bad topk"; return false; }
+            r.topk = std::min(static_cast<long>(InkBackend::kInkCandidates), n);
         } else {
             err = "unsupported key " + key;
             return false;
@@ -1037,6 +1132,127 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
     size_t preempt_count = 0, preempt_rescued = 0;
 
     bool quit_requested = false;
+
+    // Teacher-forced per-position top-K scoring (see ParsedScore for the protocol contract).
+    // Synchronous: borrows one free slot, runs the chunked teacher-forced forwards itself,
+    // streams one SK line per position, and returns. 0 = clean finish (errors included —
+    // they answer on the protocol), 1 = fatal GPU error (the serve loop exits, as a
+    // generation failure would).
+    auto run_score = [&](const ParsedScore& sc, int slot) -> int {
+        const double t0 = now_s();
+        const int L = static_cast<int>(sc.ids.size());
+        auto witness = [&](const char* outcome) {
+            fprintf(stderr, "[ink-serve] SCORE witness: rid=%s len=%d topk=%d slot=%d ms=%.1f outcome=%s\n",
+                    sc.req_id.c_str(), L, sc.topk, slot, (now_s() - t0) * 1000.0, outcome);
+        };
+        // Borrow the slot clean: reset it and drop every reuse handle the serve loop keeps
+        // for it, so no later request can inherit state scored tokens left behind.
+        backend.reset_slot(slot);
+        reqs[slot].cached_prefix.clear();
+        reqs[slot].prompt_ckpt_prefix.clear();
+        reqs[slot].shared_prefix.clear();
+
+        // Candidate rows carry kInkCandidates entries per row; the full-row fallback can
+        // truncate host-side to the same declared keff, so k never changes mid-request.
+        const bool cand_mode = cand_ok && backend.supports_candidates();
+        const int k_avail = cand_mode ? InkBackend::kInkCandidates : V;
+        const int keff = std::max(1, std::min(std::min(sc.topk, k_avail), V));
+        proto("SCORE_BEGIN %s len=%d k=%d rows=%d cand=%d", sc.req_id.c_str(), L, keff, L, cand_mode ? 1 : 0);
+
+        // Full-row fallback rows per forward: V x 4B per row is 0.8 MB at 200058, so the
+        // logits scratch is capped around 25 MB. Candidate rows are 1 KB per row and use
+        // the normal prefill chunk.
+        int rows_per_step = cand_mode ? chunk_sz : std::max(1, std::min(chunk_sz, 32));
+        bool use_cand = cand_mode;
+        std::vector<float> logits_scratch;
+        std::vector<char> pack_ids(4 * (size_t)keff), pack_vals(4 * (size_t)keff);
+        std::vector<int> kidx((size_t)keff);
+        int emitted = 0;
+        int pos = 0;
+        while (pos < L) {
+            const int take = std::min(rows_per_step, L - pos);
+            StepBatch sb;
+            for (int k = 0; k < take; ++k)
+                sb.push(slot, pos + k, sc.ids[pos + k], /*logits=*/true);
+
+            std::string ferr;
+            CandRows cand;
+            bool fwd_ok = true;
+            if (use_cand) {
+                fwd_ok = backend.forward_batch_cand(sb, cand, ferr);
+                if (!fwd_ok && cand.rows == 0 && pos == 0) {
+                    // Nothing ran and nothing was consumed (the coalesced pass's first-use
+                    // contract): degrade this request to full rows instead of failing it,
+                    // and re-enter with the small full-row step BEFORE anything was fed.
+                    use_cand = false;
+                    rows_per_step = std::max(1, std::min(chunk_sz, 32));
+                    continue;
+                }
+            }
+            const float* full = nullptr;
+            if (!use_cand) {
+                logits_scratch.resize((size_t)take * V);
+                fwd_ok = fwd_ok && backend.forward_batch(sb, logits_scratch.data(), nullptr, ferr);
+                full = logits_scratch.data();
+            }
+            if (!fwd_ok) {
+                if (backend.last_failure_is_kv_growth()) {
+                    proto("SCORE_ERR %s kv_capacity", sc.req_id.c_str());
+                    witness("kv_capacity");
+                    return 0;
+                }
+                proto("ERR fatal GPU error: %s", ferr.c_str());
+                witness("fatal");
+                return 1;
+            }
+            const int n_rows = use_cand ? cand.rows : take;
+            const int k_row = use_cand ? cand.k : V;
+            for (int r = 0; r < n_rows; ++r) {
+                const int nk = std::min(keff, k_row);
+                if (use_cand) {
+                    if (cand.finite[(size_t)r] == 0) {
+                        proto("SCORE_ERR %s nonfinite", sc.req_id.c_str());
+                        witness("nonfinite");
+                        return 0;
+                    }
+                    std::memcpy(pack_ids.data(), cand.idx.data() + (size_t)r * InkBackend::kInkCandidates, 4 * (size_t)nk);
+                    std::memcpy(pack_vals.data(), cand.val.data() + (size_t)r * InkBackend::kInkCandidates, 4 * (size_t)nk);
+                } else {
+                    const float* row = full + (size_t)r * V;
+                    ink_top_k_ids(row, V, nk, kidx);
+                    int32_t* pi = reinterpret_cast<int32_t*>(pack_ids.data());
+                    float* pv = reinterpret_cast<float*>(pack_vals.data());
+                    for (int j = 0; j < nk; ++j) {
+                        pi[j] = kidx[(size_t)j];
+                        pv[j] = row[kidx[(size_t)j]];
+                    }
+                }
+                std::string line = "SK ";
+                line += sc.req_id;
+                line += ' ';
+                line += std::to_string(pos + r);
+                line += ' ';
+                line += std::to_string(nk);
+                line += ' ';
+                line += b64_encode(pack_ids.data(), 4 * (size_t)nk);
+                line += ' ';
+                line += b64_encode(pack_vals.data(), 4 * (size_t)nk);
+                proto_line(line);
+            }
+            pos += n_rows;
+            emitted += n_rows;
+            if (n_rows == 0) {
+                // A backend that consumes nothing and reports no failure would spin forever.
+                proto("SCORE_ERR %s no_progress", sc.req_id.c_str());
+                witness("no_progress");
+                return 0;
+            }
+        }
+        proto("SCORE_DONE %s %d %.1f", sc.req_id.c_str(), emitted, (now_s() - t0) * 1000.0);
+        witness("ok");
+        return 0;
+    };
+
     auto handle_line = [&](const std::string& line) -> bool {
         if (line.empty()) return true;
         if (line == "QUIT") { quit_requested = true; return false; }
@@ -1131,6 +1347,34 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 proto("DONE 0 %d 0.0 0.0 admit 0 0 %d", reqs[pg.slot].prompt_len, reqs[pg.slot].reused_tokens);
                 proto("BADM %d 1", pg.slot);
                 reqs[pg.slot].admitted = true;
+            }
+            return true;
+        }
+        if (line.rfind("SCORE ", 0) == 0 || line == "SCORE") {
+            // Teacher-forced per-position top-K logits (the KLD drift gate's channel; see
+            // ParsedScore for the wire contract). Never preempts for itself: queued like a
+            // generation request until a slot frees, then scored synchronously. Queued lines
+            // re-enter here through the admission drain unchanged.
+            ParsedScore sc;
+            std::string serr;
+            if (!parse_score_cmd(line, sc, serr)) {
+                proto("ERR %s", serr.c_str());
+                return true;
+            }
+            if (static_cast<int>(sc.ids.size()) >= eff_max_ctx) {
+                proto("ERR SCORE: ids length out of range (1..%d)", eff_max_ctx - 1);
+                return true;
+            }
+            int free_s = -1;
+            for (int s = 0; s < P; ++s) if (!reqs[s].active) { free_s = s; break; }
+            if (free_s < 0) {
+                pending_queue.push_back({line, now_s()});
+                proto("QUEUED %s %zu", sc.req_id.c_str(), pending_queue.size());
+                return true;
+            }
+            if (run_score(sc, free_s) != 0) {
+                quit_requested = true;
+                return false;
             }
             return true;
         }
