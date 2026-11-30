@@ -4296,3 +4296,19 @@ q14 双腿落定:ee0.95 = 80.0% @ 28.0 tok/s(1717s);ee0.98 = 80.0% @ 28.5 tok/s(
 **dispatch 数变化(核实后实际值,非理论值)**:M∈[2,8] verify/tree step 每 SWA visit 投影 dispatch 6→1(-5),40 SWA visits × -5 = **-200 dispatch/verify-step**;M==1 decode 无变化(早已融合)。任务输入里的 "-144/step" 理论值基于过时的"4 个独立 GEMV"前提:实际非融合是 6 个(q/wk/wv/r/sink/gate 全部独立 dispatch),且 SWA visits 是 40 不是 48(global 层 wk/wv 是 BF16 不参与)。MPP trunk M≥16 路径不变;M=9..15 q8row_mm 未融合(-5/visit 的后续机会,rows 64 对齐 + half 转换链的 bitwise 论证更复杂,列为 follow-up)。
 
 **遗留风险/边界**:(a) 性能收益未测——2026-11-27 已证明 M==1 融合 perf 中性,本次融合的价值主张是 ExactLoop 的 dispatch/barrier 数量本身(1412 dispatch/step 战线的减项),perf A/B 待 GPU 空档用 INK_PASSLOG 测;(b) global 层 BF16 投影若未来转 Q8,guard 自动生效无需改动;(c) D≠2304 的变体模型自动回退非融合(守卫已加);(d) 端到端 spec-check 与真机 tok/s 均待 GPU 队列空档。
+
+## Wave 31b — canonical bench 收割:MMLU + ARC-C(2026-11-30,q31 双腿,GPU 队列)
+
+**协议**: chat template effort 0.9 + think-then-answer + gen768 + tail parse(mc_eval.py canonical 路径),sq10.strata,parallel=4。
+
+| bench | acc | noparse | n | 关键读数 |
+|---|---|---|---|---|
+| MMLU | 58.2% (291/500) | **32.8%** | 500 | parsed 中正确率 86.6%——能力接近 stock(89.6%),瓶颈纯是终止纪律 |
+| ARC-C | **90.4%** (1060/1172) | 6.1% | 1172(full) | 对照 legacy gen8 92.5%/noparse=3;canonical 下 termination 远比 MMLU 健康 |
+
+**判读**:
+1. **termination collapse 是题型相关而非全局退化**——同模型同协议下 noparse 在 MMLU 是 32.8%、ARC-C 只有 6.1%。MMLU 的 noparse 题是长推理域(professional/college 类)ramble 到 gen cap 不发 "Answer: X";ARC-C 多为短答案科学常识,思考链自然短。这对训练侧的含义:cap-hit 惩罚(DAPO soft-overlong,tinker run4 已在测)+ 长推理域采样权重,比全局长度惩罚更对因。
+2. ARC-C canonical 90.4% 是 HF 发布可引用的第二个 canonical 数字(第一个是 GSM8K hybrid strict 83.3%)。noparse 6.1% 中值得一次 probe:是解析失败(答了但格式歪)还是真 ramble——mc_eval 已存 300 字符 tail(commit 99bc7944a)。
+3. 与 wave32 文献互证确认:termination-rate(cap_hit + noparse)从此是所有 bench 腿的必备指标,mc_eval 已落地(commit 6dd681a71)。
+
+原始数据: research/mmlu_canonical.json / research/arcc_canonical.json(已归档);聚合: research/canonical-evidence.md §1。
