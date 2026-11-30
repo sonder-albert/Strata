@@ -27,7 +27,7 @@ def git_rev(path):
         return 'unknown'
 
 
-def serve_batch(jobs, parallel, gen, gen_kwargs='', maxctx=4096, model=MODEL, extra_env=None, on_done=None):
+def serve_batch(jobs, parallel, gen, gen_kwargs='', maxctx=4096, model=MODEL, extra_env=None, on_done=None, timecap=7200):
     """Copied protocol from gsm8k_eval.serve_batch (proven). Returns {rid: tokens}, elapsed, err.
     on_done(rid, tokens) is invoked the moment each request completes, enabling
     incremental persistence by the caller (crash durability for multi-hour runs)."""
@@ -54,7 +54,7 @@ def serve_batch(jobs, parallel, gen, gen_kwargs='', maxctx=4096, model=MODEL, ex
         j = pending.pop(0)
         submit(j)
         active.add(j[0])
-    while done_ct < len(jobs) and time.time() - t0 < 7200:
+    while done_ct < len(jobs) and time.time() - t0 < timecap:
         line = p.stdout.readline()
         if not line:
             break
@@ -147,6 +147,8 @@ def main():
     ap.add_argument('--maxctx', type=int, default=4096)
     ap.add_argument('--model', default=MODEL)
     ap.add_argument('--out', required=True)
+    ap.add_argument('--timecap', type=int, default=7200,
+                    help='wall-clock collection budget in seconds; partial rows are kept (incremental flush)')
     ap.add_argument('--skip-done', action='store_true',
                     help='skip ids already present in the out file (resumable)')
     args = ap.parse_args()
@@ -222,7 +224,7 @@ def main():
 
     outs, elapsed, err, done_ct = serve_batch(jobs, args.parallel, args.gen, gk,
                                               args.maxctx, args.model, env_extra,
-                                              on_done=write_row)
+                                              on_done=write_row, timecap=args.timecap)
     # mop up any rows the streaming callback missed (defensive; normally zero)
     with outf as f:
         for rid, m in meta.items():
