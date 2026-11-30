@@ -10,16 +10,37 @@ Usage: canonical_aggregate.py [--out ~/dageno-modelbench/research/canonical-evid
 import argparse, glob, json, os, subprocess, time
 
 BENCHES = [
-    # (key, artifact glob, metric extractor, reference)
-    ("gsm8k-canonical", "/tmp/gsm8k*canonical*.json", None, "nokeep stock: strict 67.1% / number 96.3%"),
-    ("math500-canonical", "/tmp/math500*.json", None, "nokeep stock: 92.6% is_equiv"),
-    ("mmlu-canonical", "/tmp/mmlu*canonical*.json", None, "nokeep stock: 89.6% (n2000)"),
-    ("arc-c", "/tmp/arc*.json", None, "internal control"),
-    ("ifeval", "/tmp/ifeval_full.json", None, "strict prompt-level acc"),
-    ("niah-fp8", "/tmp/niah*fp8*.json", None, "length-conditioned gate"),
-    ("niah-fp16", "/tmp/niah*fp16*.json", None, "control"),
-    ("humaneval", "/tmp/humaneval*.json", None, "nokeep stock: 99.4%"),
+    # (key, artifact globs in preference order, reference)
+    # Canonical artifacts take precedence over legacy pre-protocol files;
+    # keys are matched to the REAL writer schemas (wave31 audit):
+    #   mc_eval lanes: acc/noparse/n ; gsm8k: strict_acc/number_acc ;
+    #   humaneval: pass1 ; niah: pass/total.
+    ("gsm8k-canonical", ["/tmp/gsm8k_canonical*.json"], "nokeep stock: strict 67.1% / number 96.3%"),
+    ("math500-canonical", ["/tmp/math500_canonical*.json", "/tmp/math500*.json"], "nokeep stock: 92.6% is_equiv (math_verify lenient)"),
+    ("mmlu-canonical", ["/tmp/mmlu_canonical*.json"], "nokeep stock: 89.6% (n2000)"),
+    ("arc-c", ["/tmp/arcc_canonical*.json", "/tmp/arc_c_canonical*.json"], "internal control"),
+    ("ifeval", ["/tmp/ifeval_canonical*.json", "/tmp/ifeval_full.json"], "strict prompt-level acc"),
+    ("niah-fp8", ["/tmp/niah_fp8.json"], "length-conditioned gate"),
+    ("niah-fp16", ["/tmp/niah_fp16.json"], "control"),
+    ("humaneval", ["/tmp/humaneval_canonical*.json", "/tmp/humaneval_sq10.json"], "nokeep stock: 99.4%"),
 ]
+
+# Per-bench key extractors — a generic recursive scan is WRONG here:
+# "passed" exists in humaneval (count of passing problems) and collided with
+# niah's passes, and niah uses "pass" singular. Keys must match writer schemas.
+def mc_metrics(d):
+    return [("acc", d.get("acc")), ("noparse", d.get("noparse")), ("n", d.get("n"))]
+
+EXTRACTORS = {
+    "gsm8k-canonical": lambda d: [("strict", d.get("strict_acc")), ("number", d.get("number_acc")), ("n", d.get("n"))],
+    "math500-canonical": lambda d: [("acc", d.get("acc")), ("is_equiv", d.get("is_equiv")), ("n", d.get("n"))],
+    "mmlu-canonical": mc_metrics,
+    "arc-c": mc_metrics,
+    "ifeval": lambda d: [("strict", d.get("prompt_level_acc", d.get("strict_prompt_acc"))), ("n", d.get("n"))],
+    "niah-fp8": lambda d: [("pass", d.get("pass", d.get("passes"))), ("total", d.get("total"))],
+    "niah-fp16": lambda d: [("pass", d.get("pass", d.get("passes"))), ("total", d.get("total"))],
+    "humaneval": lambda d: [("pass1", d.get("pass1")), ("n", d.get("n"))],
+}
 
 
 def scan_any_json(obj, keys):
@@ -40,31 +61,21 @@ def scan_any_json(obj, keys):
     return None
 
 
-def extract(path):
+def extract(path, bench):
     try:
         d = json.load(open(path))
     except Exception as e:
         return {"error": str(e)[:80]}
     out = {"file": os.path.basename(path)}
-    for keys, name in [
-        (["strict_acc", "strict"], "strict"),
-        (["number_acc", "number"], "number"),
-        (["acc", "accuracy"], "acc"),
-        (["is_equiv", "equiv"], "is_equiv"),
-        (["prompt_level_acc", "strict_prompt_acc"], "ifeval_strict"),
-        (["passes", "passed"], "niah_pass"),
-        (["n"], "n"),
-        (["tok_per_s"], "tok_s"),
-    ]:
-        v = scan_any_json(d, keys)
-        if v is not None:
+    for name, v in EXTRACTORS[bench](d):
+        if isinstance(v, (int, float)):
             out[name] = v
     return out
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--out', default=os.path.expanduser('~/dageno-modelbench/research/canonical-evidence.md'))
+    ap.add_argument('--out', default=os.path.expanduser('~/dageno-modelbench/research/canonical-table.md'))
     args = ap.parse_args()
 
     try:
@@ -81,18 +92,25 @@ def main():
              "| bench | artifact | key metrics | reference | status |",
              "|---|---|---|---|---|"]
     rows = []
-    for key, pattern, _, ref in BENCHES:
-        files = sorted(glob.glob(pattern), key=os.path.getmtime, reverse=True)
+    for key, patterns, ref in BENCHES:
+        files = []
+        for pattern in patterns:
+            files = sorted(glob.glob(pattern), key=os.path.getmtime, reverse=True)
+            if files:
+                break
+        # gsm8k/mmlu/arc run per-variant: report each canonical file as its own row
+        variant_files = files if key in ("gsm8k-canonical", "mmlu-canonical", "arc-c") and len(files) > 1 else files[:1]
         if not files:
             lines.append(f"| {key} | — | — | {ref} | **missing** |")
             rows.append({"bench": key, "status": "missing"})
             continue
-        d = extract(files[0])
-        metrics = " / ".join(f"{k}={v}" for k, v in d.items() if k not in ("file", "error") and isinstance(v, (int, float)))
-        metrics = metrics or "(no numeric metrics found)"
-        status = "error" if "error" in d else "present"
-        lines.append(f"| {key} | {d.get('file','?')} | {metrics} | {ref} | {status} |")
-        rows.append({"bench": key, "file": d.get("file"), "metrics": metrics, "status": status})
+        for f in variant_files:
+            d = extract(f, key)
+            metrics = " / ".join(f"{k}={v}" for k, v in d.items() if k not in ("file", "error") and isinstance(v, (int, float)))
+            metrics = metrics or "(no numeric metrics found)"
+            status = "error" if "error" in d else "present"
+            lines.append(f"| {key} | {d.get('file','?')} | {metrics} | {ref} | {status} |")
+            rows.append({"bench": key, "file": d.get("file"), "metrics": metrics, "status": status})
 
     lines += ["",
               "## Assembly notes",
