@@ -4367,3 +4367,39 @@ n500 gen1024 跑到 361/500 行服务器终止(harness casualty,与 math500 同�
 5. **Verre — REJECT**: 纯人格 LoRA,无量化 bench,自己还要 repetition_penalty=1.05 兜底,与 termination 治疗零相关。
 
 **跨线索最高优先**: (a) 评估基建统一 KLD/top1+keep_kl+flip-rate+byte-exact 四层门;(b) sq10 cycle-survival SFT 复刻(几百 step 量级)——直接决定 run4 之后的形态。
+
+## KLD/top-agreement 分布漂移 harness(2026-11-30,评估基建第一层,CPU-only 交付)
+
+**位置**: `tools/kld_eval.py`(主 harness)+ `tools/build_kld_prompts.py`(prompt 集构建)+ `tools/kld_prompts.json`(48 行固定评估集,309KB)。
+
+**协议**(照抄 EXL3/vcruz305-Top-and-KLD 契约,`score_shifted_f64.v1`): 固定 6 域 prompt 集(chat12/code12/wiki9/multilingual6/tools6/self3,镜像 EXL3 行数分配)上做 teacher-forced 前向,逐位置取全 vocab logits,float64 累加:
+- same-row: KL(P_teacher‖Q_student) nats(mean+p50/p95/p99)、TV 距离、top-1 agreement、top-5 agreement(teacher argmax ∈ student top5)
+- shifted: 对 ids[1:] 的 teacher/student NLL+PPL、exact two-sided binomial McNemar(b=teacher 对 student 错,c 反之)
+- 聚合 token-weighted,分域+overall;输出 JSON 含 witness 行(首行前 3 位置的 teacher/student top1 id 与 logp)
+
+**行内容**: token id 以 base64-uint32le 存储,评估不经过 tokenizer/模板——两个模型看到 bit-identical 输入流。chat/code/tools/multilingual = traj-data 真实流量 prompt_ids+completion_ids 拼接(on-policy 内容进 reference stream,正是漂移敏感的地方);wiki = fineweb 长英文文档;self = 纯 completion;**tools 是 JSON 内容 proxy**——EXL3 自己的 tools 语料未公开,我们的工具调用域是启发式近似,跨项目对比时注意。行截断 2048、最短 384;chat 类行均值 ~1.05K(采集时 completion 上限 1024),总 token 数 58,187(EXL3 是 98,304——KLD 是 token 加权均值与长度无关,但引用绝对数字时比 n_tokens)。
+
+**接口契约与 provider 状态(2026-11-30 调查结论,勿重复劳动)**:
+- `torch` provider **已实现**: HF checkpoint(bf16)经 AutoModelForImageTextToText(失败回退 CausalLM,transformers 5.x 的 inkling2_loop 映射陷阱),默认 CPU,`--device mps|cuda` 显式触 GPU。支持 chunked prefill(默认 512),逐 chunk 计分,不驻留整行 logits。
+- `strata` provider **不可执行(exit 3)**: serve 协议没有逐位置 logits 通道——`logprobs=1` 只给 emitted-token 标量(GRPO 设计)且与 drafting 互斥;`INK_TRAJ_LOG` 只有 token ids;`INK_VERROW_DUMP` 只有 verify pass 的 top1/top2;`--dump-logits` CLI 只写 prefill 最后一个位置。引擎侧待补: serve 上加 per-position top-K(K≥64)id+value 输出(`forward_batch_cand` 内部已有 kInkCandidates=128,只差协议导出)或 prefill logits 文件 dump。**在此之前 .strata-vs-.strata 门跑不了**,只有 hf checkpoint 之间可比(hf-bf16 vs hf-noloop 等)。
+- `--teacher-cache DIR`: teacher logits fp16 memmap 落盘(~0.8GB/2048-token 行),一次 teacher pass 复用给多个 student,32GB 机器避免双模型同驻(26+26GB 必然 swap)。fp16 量化引入的虚假 KLD 上限实测 ~4.3e-8/position——比 SQ10 级真实漂移低 5 个数量级,可忽略,但**不要拿 fp32-bit-exact 的语义去解释 cache 模式**。
+
+**vacuity 防护(harness 必须能失败)**:
+- `--self-check`: student:=teacher 走 interleaved 位等路径,KLD>1e-9 或 top1≠1 即 exit 2——同模型出非零漂移说明 pipeline 坏了,所有测量作废
+- 逐位置 guard: logits 非有限、chunk 对齐错位、vocab 不一致、流提前结束/多吐 chunk 全部 RuntimeError,**空通道报错退出而不是输出假 0**
+- `--self-test`: 合成分布数学单测(闭式 KL、恒等零漂移、mcnemar、guard 触发、codec 往返、cache 往返),不加载权重秒级跑完——静态验证已全过
+
+**用法**:
+```bash
+P=/opt/anaconda3/envs/pytorch_venv/bin/python
+# 数学+驱动单测(秒级,无权重)
+$P tools/kld_eval.py --self-test
+# 同模型自对照(必须零漂移;小规模试跑用 --rows)
+$P tools/kld_eval.py --self-check --teacher ~/dageno-modelbench/hf-bf16 --rows 2
+# 实际漂移测量(teacher 缓存复用)
+$P tools/kld_eval.py --teacher ~/dageno-modelbench/hf-bf16 \
+     --student <student-hf-dir> --teacher-cache /tmp/kld-tcache \
+     --out kld_result.json
+```
+
+**待 GPU/引擎侧验证**: (1) hf-bf16 单模型 CPU 前向的真实吞吐与 48 行全量时长——没跑过权重,32GB 上 interleaved 双模型会 swap,生产应走 cache 模式;(2) .strata 学生需要引擎 logits 通道补齐后才有意义;(3) teacher 用哪个 checkpoint(hf-bf16=官方 bf16 转换 vs hf-orig nvfp4 直读)需与 canonical bench 的 reference 定义对齐。
