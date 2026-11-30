@@ -152,6 +152,15 @@ metacommentary / instant structural collapse). Muon true advantage 1.03× not 1.
   is the first rigorous measurement on a low-bit checkpoint.
 
 
+## Wave32 contract changes (2026-11-30 16:45)
+- fp8-KV RECLASSIFIED LOSSY (Exact-on-Paper: 3.36% answer flips at unchanged
+  accuracy). Acceptance gate = paired per-request flip-rate, not accuracy.
+- termination-rate is now a MANDATORY acceptance metric for all compression
+  work (termination-collapse confirmed in prune/quant literature).
+- Draft-stage ranked candidates for the LAST phase: DMTP first-token
+  anchoring (+17-24% e2e), CoPyro copy-in-mask (+2-5% accept, composes with
+  INK_COPY_PROP).
+
 ## LoopCD sealed (2026-11-30 15:10, RCA complete)
 Formulation audit: our INK_LCD_W IS the paper's LoopCD-Hidden verbatim
 (nanoattention identical). Death is dose-response the paper itself predicts
