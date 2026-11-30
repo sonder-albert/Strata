@@ -4332,3 +4332,27 @@ q14 双腿落定:ee0.95 = 80.0% @ 28.0 tok/s(1717s);ee0.98 = 80.0% @ 28.5 tok/s(
 **设计文档**: `docs/inkling-optimization/qkvr-fusion-design.md`——逐行 op 序列清单、ops_tg_sum 树复制论证、R-head shuffle-xor butterfly、hist 写回单行所有权。**诚实标注的最弱一环**: 编译器 FMA contraction 相同性论证是经验性的(同 AST 同编译器 ⇒ 同决策),harness 存在正是因为 by-construction 不是公理。
 
 **未做**: tree flavor(verify 路径,in-progress)、runner.h 集成(leader 负责,等 tree 完成后一次接线)、真机 perf A/B(队列空档)。
+
+## Wave 32 — QKVR tree flavor + runner 集成完成(2026-11-30,Kepler+leader,commits b12280122/b16842b87/9a3da0146 已 push)
+
+**tree flavor**: `ink_qkvr_fused_tree` 3/3 tree cases BITWISE-EXACT(合计 11/11)。tree 模式不写 hist,行级并行 grid (M*40) TGs,raw_save 镜像与 commit_tree_path 消费者契约一致。
+
+**runner 集成(b16842b87)**: `INK_QKVR_FUSE=1` env-gated opt-in。visit 链三路分派——linear fused / tree fused / 原四件套(默认,逐字保留)。`n_slots=n_active_slots` 接线、static sconv 偏移复用 push_sconv 表达式、b_k/b_v 镜像照写保输出契约。witness: 启动时单行 `[ink QKVR_FUSE] ... active`。**编译通过+mock 回归 49/49 两种 gate 位均 OK**。端到端 byte-identity 真实权重验证 = q47 腿(GPU 队列)。
+
+**dspark_speedab 工具增强(9a3da0146)**: `--a-env/--b-env` per-leg env 注入——env-gated 优化的 A/B 不再需要改 harness。
+
+## Wave 32b — noloop 获取与字节级验证(2026-11-30,leader)
+
+raspy135/Inkling-2-Mini-Unbound-noloop 已下载(hf-mirror 分块 v2,单发 curl+精确大小校验——v1 被 `-C -`+`-r` 在重定向链上静默损坏,garbage-v1 20GB 已销毁)并 pack 为 `~/dageno-modelbench/noloop-sq10.strata`(17.5GB)。
+
+**字节级验证(整文件 1244 tensor 扫描)**: 恰好 120 个 attention 矩阵不同(gate_attn/wk_dv/wo_ud/wq_du/wv_dv per layer),**其余 1124 个 tensor(全部 experts、vision、其余 trunk)与 hf-unbound 字节完全一致**——raspy135 的声明属实,我们的 pack 完好。含义:unbound 的 expert 行为数字可作为先验,q44 判决只需关注 attention 编辑的效果。
+
+**判决标准已预注册**(canonical-evidence.md):ADOPT = MMLU noparse≤15% 且 GSM8K strict≥80%。
+
+## Wave 32c — q33 expert-traffic XShare 前提测量(2026-11-30)
+
+verifyheavy n40 parallel8: expert overlap/pass-pair p01=0.65/8 p02=0.53/8 p12=0.61/8(random baseline 0.5,n=800 steps)。**跨 pass expert 复用增益弱**——p02(隔一个 pass)与 p01(相邻 pass)差距小且都接近 random 上半区。XShare 类跨 pass expert 去重的预期收益上限低,降级为非优先方向。singlestream leg 同样完成。
+
+## Wave 32d — q32 sharegpt 轨迹采集(server casualty,部分收割)
+
+n500 gen1024 跑到 361/500 行服务器终止(harness casualty,与 math500 同源)。**增量 flush 修复奏效**:361 行已写盘而非全损,3.4MB。遗留 schema 注意:新版字段是 completion_ids/completion_text/effort 等(不再是 think/answer)。q39 续采腿在队列。
