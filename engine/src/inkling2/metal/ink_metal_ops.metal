@@ -24,6 +24,11 @@ using namespace metal;
 
 static inline float ops_bf16_to_f32(ushort b) { return as_type<float>(uint(b) << 16); }
 
+static inline float4 ops_bf16x4_to_f32(ushort4 b) {
+    return float4(as_type<float>(uint(b.x) << 16), as_type<float>(uint(b.y) << 16),
+                  as_type<float>(uint(b.z) << 16), as_type<float>(uint(b.w) << 16));
+}
+
 // ---- FP8 E4M3FN KV-cache codec (per-tensor CONSTANT scales, norm-bound derived) ----
 // K is L2-clipped to vector norm <= 22.627416997969522, so |K_i| <= 22.627417 always.
 // V is RMSNorm'ed to rms 1 over 128 dims, so |V_i| <= sqrt(128) = 11.313708499.
@@ -432,6 +437,43 @@ kernel void ink_ctrl_gf_64(
     const float4 gv = float4(g_sh[4 * k4], g_sh[4 * k4 + 1], g_sh[4 * k4 + 2], g_sh[4 * k4 + 3]);
     float sg = dot(((device const float4*)(w_gain + (size_t)d * 64))[k4], gv);
     float sf = dot(((device const float4*)(w_forget + (size_t)d * 64))[k4], gv);
+    // 16-lane butterfly reduction within half-simdgroup (zero barriers!)
+    sg += simd_shuffle_xor(sg, ushort(1)); sf += simd_shuffle_xor(sf, ushort(1));
+    sg += simd_shuffle_xor(sg, ushort(2)); sf += simd_shuffle_xor(sf, ushort(2));
+    sg += simd_shuffle_xor(sg, ushort(4)); sf += simd_shuffle_xor(sf, ushort(4));
+    sg += simd_shuffle_xor(sg, ushort(8)); sf += simd_shuffle_xor(sf, ushort(8));
+    if (k4 == 0) {
+        const size_t idx = (size_t)m * INK_D + d;
+        out_buf[idx] = (1.0f - tanh(clamp(sf, -15.0f, 15.0f))) * cur_buf[idx]
+                     + tanh(clamp(sg, -15.0f, 15.0f)) * msg_buf[idx];
+    }
+}
+
+// BF16W clone of ink_ctrl_gf_64 for FMT_BF16X gain/forget weights.
+// bf16 -> f32 widening is exact, so the dot()/shuffle-xor reduction chain sees the
+// identical f32 inputs in the identical order as ink_ctrl_gf_64 on the widened-f32
+// originals -> output is bit-identical to the F32 kernel by construction.
+kernel void ink_ctrl_gf_64_bf16(
+    device const float*  cur_buf  [[buffer(0)]],
+    device const float*  msg_buf  [[buffer(1)]],
+    device const float*  gate_buf [[buffer(2)]],  // [M, 64]
+    device const ushort* w_gain   [[buffer(3)]],  // [2304, 64] bf16
+    device const ushort* w_forget [[buffer(4)]],  // [2304, 64] bf16
+    device float* out_buf        [[buffer(5)]],  // [M, 2304]
+    uint2 tgp [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    threadgroup float g_sh[64];
+    const int m = int(tgp.y);
+    if (tid < 64) g_sh[tid] = gate_buf[(size_t)m * 64 + tid];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const int local_row = int(tid >> 4);   // 0..15
+    const int k4 = int(tid & 15u);         // 0..15 -> 4 floats each = 64 floats total!
+    const int d = int(tgp.x) * 16 + local_row;
+    if (d >= INK_D) return;
+    const float4 gv = float4(g_sh[4 * k4], g_sh[4 * k4 + 1], g_sh[4 * k4 + 2], g_sh[4 * k4 + 3]);
+    float sg = dot(ops_bf16x4_to_f32(((device const ushort4*)(w_gain + (size_t)d * 64))[k4]), gv);
+    float sf = dot(ops_bf16x4_to_f32(((device const ushort4*)(w_forget + (size_t)d * 64))[k4]), gv);
     // 16-lane butterfly reduction within half-simdgroup (zero barriers!)
     sg += simd_shuffle_xor(sg, ushort(1)); sf += simd_shuffle_xor(sf, ushort(1));
     sg += simd_shuffle_xor(sg, ushort(2)); sf += simd_shuffle_xor(sf, ushort(2));

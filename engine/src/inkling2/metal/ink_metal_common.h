@@ -46,6 +46,14 @@ enum InkFmt : int32_t {
     FMT_F32   = 101,
     FMT_BF16  = 102,
     FMT_F16   = 103,
+    FMT_BF16X = 104,  // BF16 payload (same layout as FMT_BF16) that MUST be read by
+                      // exact-order BF16W kernels: widening bf16->f32 is exact, so the
+                      // kernels replicate the F32 kernels' lane assignment and reduction
+                      // order bit-for-bit. Used for SQ10 tensors that were originally BF16
+                      // in the checkpoint but widened to F32 at transcode time
+                      // (controllers.*, mlp.gate.weight). Never dispatch this format to the
+                      // tuned ink_linear_bf16_mv1/mm8/mm family: their accumulation order
+                      // differs from the F32 reference and would break bit-identity.
 };
 
 inline bool gguf_type_has_metal_kernel(uint32_t t) noexcept {
@@ -62,6 +70,7 @@ inline bool gguf_type_has_metal_kernel(uint32_t t) noexcept {
 inline int fmt_from_name(const std::string& s) {
     if (s == "F32" || s == "float32") return FMT_F32;
     if (s == "BF16" || s == "bfloat16") return FMT_BF16;
+    if (s == "BF16X") return FMT_BF16X;
     if (s == "F16" || s == "float16") return FMT_F16;
     if (s == "Q8_ROW") return FMT_Q8ROW;
     if (s == "S1_25" || s == "S1.25") return FMT_S1_25;
@@ -94,6 +103,7 @@ inline const char* fmt_name(int fmt) {
         case FMT_Q8ROW: return "Q8_ROW";
         case FMT_F32:   return "F32";
         case FMT_BF16:  return "BF16";
+        case FMT_BF16X: return "BF16X";
         case FMT_F16:   return "F16";
         default:        return "?";
     }

@@ -1747,6 +1747,197 @@ kernel void ink_linear_f32_exact_mm(
     }
 }
 
+// ============================================================================
+// BF16W exact-order linear kernels (FMT_BF16X)
+//
+// These replicate ink_linear_f32 / ink_linear_f32_mm / ink_linear_f32_exact_mm
+// instruction-for-instruction; the ONLY difference is that weights are loaded as
+// packed BF16 ushort4 and widened to float with bf16x4_to_f32() before use.
+// bf16 -> f32 widening is EXACT (bit-shift, no rounding), so for weights whose F32
+// storage is itself the widening of BF16 values (SQ10 controllers + router), every
+// FMA sees the identical f32 inputs in the identical lane assignment and reduction
+// order -> the outputs are bit-identical to the F32 kernels by construction.
+// Do NOT use the tuned ink_linear_bf16_mv1/mm8/mm family for FMT_BF16X tensors:
+// those reorder the accumulation (2x-float4 interleave, fp16 staging tiles) and
+// would break bit-identity against the F32 reference.
+// ============================================================================
+
+// --- BF16W Linear (exact FP32 GEMV, clone of ink_linear_f32 with bf16 weight widening!)
+kernel void ink_linear_bf16w(
+    device const ushort* W [[buffer(0)]],
+    device const float* X  [[buffer(1)]],
+    device float* Y        [[buffer(2)]],
+    constant int& N        [[buffer(3)]],
+    constant int& K        [[buffer(4)]],
+    constant int& M        [[buffer(5)]],
+    uint2 tgp [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    const uint sg = tid >> 5, lane = tid & 31;
+    const int row = int(tgp.x) * 4 + int(sg);
+    if (row >= N) return;
+    const int m0 = int(tgp.y) * 4;
+    if (m0 >= M) return;
+    device const ushort* wp = W + (size_t)row * K;
+    const int K4 = K >> 2;
+    if (M == 1) {
+        float acc = 0.0f;
+        device const ushort4* w4 = (device const ushort4*)wp;
+        device const float4* x4 = (device const float4*)X;
+        for (int k = int(lane); k < K4; k += 32) acc += dot(bf16x4_to_f32(w4[k]), x4[k]);
+        const float v = simd_sum(acc);
+        if (lane == 0) Y[row] = v;
+        return;
+    }
+    const int mm = min(4, M - m0);
+    float a[4] = {0, 0, 0, 0};
+    for (int k = int(lane); k < K4; k += 32) {
+        const float4 wv = bf16x4_to_f32(((device const ushort4*)wp)[k]);
+        for (int i = 0; i < mm; ++i) a[i] += dot(wv, ((device const float4*)(X + (size_t)(m0 + i) * K))[k]);
+    }
+    for (int i = 0; i < mm; ++i) {
+        const float v = simd_sum(a[i]);
+        if (lane == 0) Y[(size_t)(m0 + i) * N + row] = v;
+    }
+}
+
+// --- BF16W Tiled GEMM for M > 8 (clone of ink_linear_f32_mm; fp16 staging of widened bf16
+// is the identical value stream as fp16 staging of the widened-f32 originals!)
+kernel void ink_linear_bf16w_mm(
+    device const ushort* W [[buffer(0)]],
+    device const float* X  [[buffer(1)]],
+    device float* Y        [[buffer(2)]],
+    constant int& N        [[buffer(3)]],
+    constant int& K        [[buffer(4)]],
+    constant int& M        [[buffer(5)]],
+    uint2 tgp [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]],
+    uint sg   [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup half sA[32 * 32];
+    threadgroup half sB[64 * 32];
+    const int m0 = int(tgp.y) * 32, n0 = int(tgp.x) * 64;
+    if (m0 >= M || n0 >= N) return;
+    const int sgm = int(sg >> 2), sgn = int(sg & 3u);
+    simdgroup_float8x8 acc[2][2];
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 2; ++j)
+            acc[i][j] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+    for (int k0 = 0; k0 < K; k0 += 32) {
+        for (uint idx = tid * 4; idx < 32 * 32; idx += 256 * 4) {
+            const int r = int(idx >> 5), c = int(idx & 31u), gm = m0 + r;
+            if (gm < M && k0 + c + 3 < K)
+                *((threadgroup half4*)(sA + r * 32 + c)) = half4(*((device const float4*)(X + (size_t)gm * K + k0 + c)));
+            else
+                for (int u = 0; u < 4; ++u) sA[r * 32 + c + u] = (gm < M && k0 + c + u < K) ? half(X[(size_t)gm * K + k0 + c + u]) : half(0.0h);
+        }
+        for (uint idx = tid * 4; idx < 64 * 32; idx += 256 * 4) {
+            const int r = int(idx >> 5), c = int(idx & 31u), gn = n0 + r;
+            if (gn < N && k0 + c + 3 < K)
+                *((threadgroup half4*)(sB + r * 32 + c)) = half4(bf16x4_to_f32(*((device const ushort4*)(W + (size_t)gn * K + k0 + c))));
+            else
+                for (int u = 0; u < 4; ++u) sB[r * 32 + c + u] = (gn < N && k0 + c + u < K) ? half(bf16_to_f32(W[(size_t)gn * K + k0 + c + u])) : half(0.0h);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (int kk = 0; kk < 4; ++kk) {
+            simdgroup_half8x8 a0, a1, b0, b1;
+            simdgroup_load(a0, sA + (sgm * 16 + 0) * 32 + kk * 8, 32);
+            simdgroup_load(a1, sA + (sgm * 16 + 8) * 32 + kk * 8, 32);
+            simdgroup_load(b0, sB + (sgn * 16 + 0) * 32 + kk * 8, 32, ulong2(0, 0), true);
+            simdgroup_load(b1, sB + (sgn * 16 + 8) * 32 + kk * 8, 32, ulong2(0, 0), true);
+            simdgroup_multiply_accumulate(acc[0][0], a0, b0, acc[0][0]);
+            simdgroup_multiply_accumulate(acc[0][1], a0, b1, acc[0][1]);
+            simdgroup_multiply_accumulate(acc[1][0], a1, b0, acc[1][0]);
+            simdgroup_multiply_accumulate(acc[1][1], a1, b1, acc[1][1]);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    const uint qid = lane >> 2;
+    const uint fm = (qid & 4u) + ((lane >> 1) & 3u);
+    const uint fn = (qid & 2u) * 2u + (lane & 1u) * 2u;
+    for (int i = 0; i < 2; ++i) {
+        const int gm = m0 + sgm * 16 + i * 8 + int(fm);
+        if (gm < M) {
+            for (int j = 0; j < 2; ++j) {
+                const int gn = n0 + sgn * 16 + j * 8 + int(fn);
+                if (gn < N) Y[(size_t)gm * N + gn] = acc[i][j].thread_elements()[0];
+                if (gn + 1 < N) Y[(size_t)gm * N + gn + 1] = acc[i][j].thread_elements()[1];
+            }
+        }
+    }
+}
+
+// --- Exact FP32 simdgroup_float8x8 Tiled GEMM with BF16W weights (clone of ink_linear_f32_exact_mm!)
+// Used for the MoE router at M >= 64: keeps the exact-FP32 routing contract while halving
+// the router weight stream.
+kernel void ink_linear_bf16w_exact_mm(
+    device const ushort* W [[buffer(0)]],
+    device const float* X  [[buffer(1)]],
+    device float* Y        [[buffer(2)]],
+    constant int& N        [[buffer(3)]],
+    constant int& K        [[buffer(4)]],
+    constant int& M        [[buffer(5)]],
+    uint2 tgp [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]],
+    uint sg   [[simdgroup_index_in_threadgroup]]) {
+    threadgroup float sA[32 * 16];
+    threadgroup float sB[32 * 16];
+    threadgroup float sO[32 * 32];
+    const int m0 = int(tgp.y) * 32;
+    const int n0 = int(tgp.x) * 32;
+    if (m0 >= M || n0 >= N) return;
+
+    const int sgm = int(sg >> 1);  // 0..1 -> 16 rows/SG
+    const int sgn = int(sg & 1u);  // 0..1 -> 16 cols/SG
+    simdgroup_float8x8 acc[2][2];
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 2; ++j)
+            acc[i][j] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+
+    const int r = int(tid >> 2);         // 0..31
+    const int c4 = int((tid & 3u) * 4u); // 0, 4, 8, 12
+    const int gm = m0 + r;
+    const int gn = n0 + r;
+    for (int k0 = 0; k0 < K; k0 += 16) {
+        if (gm < M && k0 + c4 + 3 < K) {
+            *((threadgroup float4*)(sA + r * 16 + c4)) = *((device const float4*)(X + (size_t)gm * K + k0 + c4));
+        } else {
+            for (int u = 0; u < 4; ++u)
+                sA[r * 16 + c4 + u] = (gm < M && k0 + c4 + u < K) ? X[(size_t)gm * K + k0 + c4 + u] : 0.0f;
+        }
+        if (gn < N && k0 + c4 + 3 < K) {
+            *((threadgroup float4*)(sB + r * 16 + c4)) = bf16x4_to_f32(*((device const ushort4*)(W + (size_t)gn * K + k0 + c4)));
+        } else {
+            for (int u = 0; u < 4; ++u)
+                sB[r * 16 + c4 + u] = (gn < N && k0 + c4 + u < K) ? bf16_to_f32(W[(size_t)gn * K + k0 + c4 + u]) : 0.0f;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (int kk = 0; kk < 2; ++kk) {
+            simdgroup_float8x8 a0, a1, b0, b1;
+            simdgroup_load(a0, sA + (sgm * 16 + 0) * 16 + kk * 8, 16);
+            simdgroup_load(a1, sA + (sgm * 16 + 8) * 16 + kk * 8, 16);
+            simdgroup_load(b0, sB + (sgn * 16 + 0) * 16 + kk * 8, 16, ulong2(0, 0), true);
+            simdgroup_load(b1, sB + (sgn * 16 + 8) * 16 + kk * 8, 16, ulong2(0, 0), true);
+            simdgroup_multiply_accumulate(acc[0][0], a0, b0, acc[0][0]);
+            simdgroup_multiply_accumulate(acc[0][1], a0, b1, acc[0][1]);
+            simdgroup_multiply_accumulate(acc[1][0], a1, b0, acc[1][0]);
+            simdgroup_multiply_accumulate(acc[1][1], a1, b1, acc[1][1]);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 2; ++j)
+            simdgroup_store(acc[i][j], sO + (sgm * 16 + i * 8) * 32 + (sgn * 16 + j * 8), 32);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    for (int idx = int(tid); idx < 32 * 32; idx += 128) {
+        const int om = idx >> 5, on = idx & 31;
+        if (m0 + om < M && n0 + on < N) {
+            Y[(size_t)(m0 + om) * N + (n0 + on)] = sO[idx];
+        }
+    }
+}
+
 // --- FAST 2-Row-per-SG Register-Only S_K Linear (16 rows/TG! Huge speedup on S6_K unembed & S5_K DSpark!)
 template <int F>
 kernel void ink_linear_sk_mv(

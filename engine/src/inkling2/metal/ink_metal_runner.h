@@ -137,6 +137,7 @@ struct InkMetalRunner {
     mtl::Pipeline p_attnproj_fused_mv;
     mtl::Pipeline p_lin_q8_mv1_wide;
     mtl::Pipeline p_lin_f32, p_lin_f32_mm, p_lin_f32_exact_mm;
+    mtl::Pipeline p_lin_bf16w, p_lin_bf16w_mm, p_lin_bf16w_exact_mm;
     mtl::Pipeline p_lin_sk[9], p_lin_sk5_mm8, p_lin_sk6_mm8, p_unemb_topk_sk6_mm8, p_unemb_topk_merge;
     mtl::Pipeline p_lin_sf4_mv1, p_lin_sf4_mv;
     mtl::Pipeline p_unemb_argmax_q8, p_unemb_argmax_bf16, p_unemb_argmax_sk6, p_argmax_part;
@@ -159,6 +160,7 @@ struct InkMetalRunner {
 
     mtl::Pipeline p_emb_bf16, p_emb_q8;
     mtl::Pipeline p_attn_res_mix, p_attn_res_mix_norm, p_ctrl_cat, p_ctrl_apply, p_ctrl_gf_64, p_ctrl_fuse_norm, p_rms_norm, p_add; mtl::Pipeline p_axpby_lcd;
+    mtl::Pipeline p_ctrl_gf_64_bf16;
     mtl::Pipeline p_sconv4_multi, p_sconv4_attn_res, p_moe_red8_sconv_add, p_sconv4_pf, p_sconv4_pf_commit;
     mtl::Pipeline p_sconv4_tree, p_sconv4_attn_res_tree, p_sconv4_mlp_add_tree, p_sconv4_tree_commit;
     mtl::Pipeline p_qr_clip_tau, p_kv_store_f16, p_kv_store_tree_f16, p_kv_tree_commit_f16;
@@ -305,6 +307,9 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         p_lin_f32      = cx->pipeline(lib_codecs, "ink_linear_f32");
         p_lin_f32_mm   = cx->pipeline(lib_codecs, "ink_linear_f32_mm");
         p_lin_f32_exact_mm = cx->pipeline(lib_codecs, "ink_linear_f32_exact_mm");
+        p_lin_bf16w    = cx->pipeline(lib_codecs, "ink_linear_bf16w");
+        p_lin_bf16w_mm = cx->pipeline(lib_codecs, "ink_linear_bf16w_mm");
+        p_lin_bf16w_exact_mm = cx->pipeline(lib_codecs, "ink_linear_bf16w_exact_mm");
         p_unemb_argmax_q8   = cx->pipeline(lib_codecs, "ink_unembed_argmax_q8row");
         p_unemb_argmax_bf16 = cx->pipeline(lib_codecs, "ink_unembed_argmax_bf16");
         p_unemb_argmax_sk6  = cx->pipeline(lib_codecs, "ink_unembed_argmax_sk6");
@@ -380,6 +385,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         p_ctrl_cat            = cx->pipeline(lib_ops, "ink_ctrl_cat_rms");
         p_ctrl_apply          = cx->pipeline(lib_ops, "ink_ctrl_apply_norm");
         p_ctrl_gf_64          = cx->pipeline(lib_ops, "ink_ctrl_gf_64");
+        p_ctrl_gf_64_bf16     = cx->pipeline(lib_ops, "ink_ctrl_gf_64_bf16");
         p_ctrl_fuse_norm      = cx->pipeline(lib_ops, "ink_ctrl_fuse_norm");
         p_rms_norm            = cx->pipeline(lib_ops, "ink_rms_norm");
         p_add                 = cx->pipeline(lib_ops, "ink_add");
@@ -811,6 +817,12 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         int tot = N * K;
                         d.p = &p_mpp_bf16_to_f16; d.grid[0] = (uint32_t)((tot + 1023) / 1024); d.tg[0] = 256;
                         d.args = {src_w, mtl::Arg::B(dst_b, byte_off), mtl::Arg::V(tot)};
+                    } else if (ti.fmt == FMT_BF16X) {
+                        // Same bf16 payload layout as FMT_BF16; widening through fp16 matches
+                        // the widened-f32 source exactly (identical values in, identical rounding).
+                        int tot = N * K;
+                        d.p = &p_mpp_bf16_to_f16; d.grid[0] = (uint32_t)((tot + 1023) / 1024); d.tg[0] = 256;
+                        d.args = {src_w, mtl::Arg::B(dst_b, byte_off), mtl::Arg::V(tot)};
                     } else if (ti.fmt == FMT_F32) {
                         int tot = N * K;
                         d.p = &p_mpp_f32_to_f16; d.grid[0] = (uint32_t)((tot + 1023) / 1024); d.tg[0] = 256;
@@ -1101,6 +1113,26 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 d.tg[0] = 128;
             } else {
                 d.p = &p_lin_f32;
+                d.grid[0] = (uint32_t)((N + 3) / 4);
+                d.grid[1] = (uint32_t)((M + 3) / 4);
+                d.tg[0] = 128;
+            }
+        } else if (ti.fmt == FMT_BF16X) {
+            // Exact-order BF16W kernels: bit-identical clones of the F32 kernels above
+            // (widening is lossless, lane assignment & reduction order unchanged).
+            // Kernel selection mirrors the FMT_F32 branch exactly.
+            if (M > 8 && !exact_f32) {
+                d.p = &p_lin_bf16w_mm;
+                d.grid[0] = (uint32_t)((N + 63) / 64);
+                d.grid[1] = (uint32_t)((M + 31) / 32);
+                d.tg[0] = 256;
+            } else if (M >= 64 && exact_f32) {
+                d.p = &p_lin_bf16w_exact_mm;
+                d.grid[0] = (uint32_t)((N + 31) / 32);
+                d.grid[1] = (uint32_t)((M + 31) / 32);
+                d.tg[0] = 128;
+            } else {
+                d.p = &p_lin_bf16w;
                 d.grid[0] = (uint32_t)((N + 3) / 4);
                 d.grid[1] = (uint32_t)((M + 3) / 4);
                 d.tg[0] = 128;
@@ -1670,7 +1702,15 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         const size_t goff = (size_t)j * (size_t)M * c.gate_rank * 4;
                         mtl::Dispatch d;
                         d.barrier = (j == 0);
-                        d.p = &p_ctrl_gf_64; d.grid[0] = 144; d.grid[1] = (uint32_t)M; d.tg[0] = 256;
+                        const int gf_fmt = mod->man.get(p + ".controllers." + cnames[j] + ".gain_weight").fmt;
+                        const int ff_fmt = mod->man.get(p + ".controllers." + cnames[j] + ".forget_weight").fmt;
+                        if ((gf_fmt == FMT_BF16X) != (ff_fmt == FMT_BF16X)) {
+                            fprintf(stderr, "[ink_metal] mixed gain/forget weight formats (%s vs %s) for %s controllers.%s\n",
+                                    fmt_name(gf_fmt), fmt_name(ff_fmt), p.c_str(), cnames[j]);
+                            exit(2);
+                        }
+                        d.p = (gf_fmt == FMT_BF16X) ? &p_ctrl_gf_64_bf16 : &p_ctrl_gf_64;
+                        d.grid[0] = 144; d.grid[1] = (uint32_t)M; d.tg[0] = 256;
                         d.args = {mtl::Arg::B(b_in3, src_off), mtl::Arg::B(b_msgs, moff), mtl::Arg::B(b_ctrl_gate, goff),
                                   mod->tw(p + ".controllers." + cnames[j] + ".gain_weight"),
                                   mod->tw(p + ".controllers." + cnames[j] + ".forget_weight"),
@@ -2185,7 +2225,15 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 } else {
                     push_trunk_linear(ds, p + ".controllers.mlp.down_weight", mtl::Arg::B(b_cat), mtl::Arg::B(b_ctrl_gate), M);
                     mtl::Dispatch d;
-                    d.p = &p_ctrl_gf_64; d.grid[0] = 144; d.grid[1] = (uint32_t)M; d.tg[0] = 256;
+                    const int gf_fmt = mod->man.get(p + ".controllers.mlp.gain_weight").fmt;
+                    const int ff_fmt = mod->man.get(p + ".controllers.mlp.forget_weight").fmt;
+                    if ((gf_fmt == FMT_BF16X) != (ff_fmt == FMT_BF16X)) {
+                        fprintf(stderr, "[ink_metal] mixed gain/forget weight formats (%s vs %s) for %s controllers.mlp\n",
+                                fmt_name(gf_fmt), fmt_name(ff_fmt), p.c_str());
+                        exit(2);
+                    }
+                    d.p = (gf_fmt == FMT_BF16X) ? &p_ctrl_gf_64_bf16 : &p_ctrl_gf_64;
+                    d.grid[0] = 144; d.grid[1] = (uint32_t)M; d.tg[0] = 256;
                     d.args = {mtl::Arg::B(b_mlp_in), mtl::Arg::B(b_msgs, (size_t)3 * M_stride * 4), mtl::Arg::B(b_ctrl_gate),
                               mod->tw(p + ".controllers.mlp.gain_weight"),
                               mod->tw(p + ".controllers.mlp.forget_weight"),
