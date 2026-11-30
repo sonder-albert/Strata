@@ -4240,3 +4240,17 @@ q14 双腿落定:ee0.95 = 80.0% @ 28.0 tok/s(1717s);ee0.98 = 80.0% @ 28.5 tok/s(
 3. LoopCD weak pass 不多读权重(hidden 快照 9KB/token,KV 零开销)——早前"weak pass 重读权重"前提错误;logits 模式不值得移植(他们自己数据里全面不如 hidden,且我们 unembed 是 q8/sk6 非 bf16)
 4. 明确否决 LoopCD 减半 pass(2-pass 实验 0/6 通过、needle 0/3)
 5. strata 已有 LoopCD-Hidden 固定强度版(INK_LCD_W);差距只是 per-slot 化 + adaptive 门控;LoopCD 在我们架构里是质量/接受率技术不是省 FLOPs 技术
+
+## Wave 30 — loop-serving 生态爆发 + Bergach 直通代码(2026-11-30,report: research/survey-wave30.md)
+
+**元观察**:loop-spec 家族两月内 11 篇(LoopSkim/LoopCache/DAS/LoopDuet/LoopKV/LoopVQ/ExactLoop/Floodgates 等),几乎全部以 all-depth-supervised 模型(Ouro/Huginn/Raven)为载体——**Inkling shallow readout 可行性是所有迁移的总闸门**,pass-convergence-probe(Q/K/V ripeness + 一致率,零训练 tap 实验)是第一道必做测量。
+
+**直通级发现 — Bergach《One Million Tokens in 20GB》(2611.29092)**:唯一以 Inkling-2-Mini 为实验对象的开源工程论文,MIT 全开放。可移植件:(1) GQA-packed 2-bit SRFT kernel(half4 256-entry LUT + Block-8 lazy exp2,r=3 全寄存器驻留——Inkling nq24/nkv8 同构);(2) oMLX PR #5512 rotating ring buffer + DSpark verify 回滚修复;(3) 实测:K=8 verify 读 35-45 distinct experts 仍 120ms vs 单 token 40ms——去重后仍 3×,**kernel/dispatch 开销是正交第二战线**;(4) 4-bit draft + acceptance-EMA 自适应 k∈{2,3,5,7} 消除固定 k=7 的 prose 回退——Apple 上自适应 verify 长度首个正收益实测。
+
+**ExactLoop(2611.05150)**:loop batch-1 真实成本 = 每 token ~5689 小 kernel;loop fusion 只 0.99×;bitwise-exact 融合(rounding fence)1.11-1.59×;**approximate 融合死刑**(不更快且掉点,作者拒发)。行动:strata kernel-count 审计 + elementwise 碎 kernel 的 bitwise 融合盘点。
+
+**死刑升级/精确化**:跨 pass KV 共享升为预注册负结果级(RIPE 三模型+LoopCache 点名),唯一合法出口=训练时对齐拓扑(KV-Replay);先解压再 attention 的 KV 压缩死刑——compressed-domain attention 是唯一活路(对 fp8 KV 实现的审计是第一检查项);persistent megakernel on Metal 死刑(grid barrier 15µs 收益 vs 78µs 惩罚);"减 pass 死刑"精确化为 decode 深度削减——prefill 相位减 loop(LoopDuet,免训练)+ fixed-point warm-start(FlyingStart)不在其列。
+
+**MacPaw 精确化**:spec decode 在 Apple 上对便宜 target 全面为负、贵的为正——Inkling 在正收益侧但 τ·tAR > tdraft+ttree+tverify+tcommit 每项都要算;MoE gather kernel 融合是唯一普遍正收益移植 kernel(+3-12%),审计 strata gather/scatter 融合度。
+
+**draft 训练现代管线**(对齐阶段备用):SpecOPD(Qwen,branch-parallel OPD,+41% accept len,16× 监督吞吐)= 默认协议;REAL/FreDraft loss(surrogate 协方差可反转梯度方向);TreeSpark(DSpark 直接升级,+23-32% accept len);NarrowSpec(draft 宽度可砍半);target-regeneration 是评估红线(花哨目标在 target 重写 baseline 上缩水归零)。
