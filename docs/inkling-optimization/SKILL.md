@@ -4278,3 +4278,21 @@ q14 双腿落定:ee0.95 = 80.0% @ 28.0 tok/s(1717s);ee0.98 = 80.0% @ 28.5 tok/s(
 - **harness `tools/pass_convergence_probe.py`** 三子命令:`collect`(20 条混合体裁短 prompt × gen64,parallel=1,draft off;mkdir /tmp/gpu_engine_lock 原子锁,占用即拒跑除非 --force;witness+文件非空双防空转)、`analyze`(q/k/v 相邻 pass 及 vs-final cosine 按层聚合 + p10;htap 一致率复核(agree@final + hit-actual-next 金标);per-layer expert Jaccard vs 解析随机基线 0.033;预注册判决:cos(q,k) p1-p2 ≥0.90 = RIPE-BY-PASS2/DAS 有基质,<0.70 = NO-CONVERGENCE/零训练迁移死刑、中间 = 只能走 Floodgates 训练适配线)、`selftest`(合成 planted 结构回归解析器+分析数学,无 GPU 无权重)。
 - **验证状态**:selftest PASS(planted cos(p1,p2)=0.988 恢复,jaccard 0.349 vs 期望 ~0.33);mock 回归 49/49 PASS;inkling-mac ninja 与 build_mac.sh 双双编译通过。真机 collect **未跑**(GPU 队列占用中),待队列空窗:`/opt/anaconda3/envs/pytorch_venv/bin/python tools/pass_convergence_probe.py collect && ... analyze`。
 - **遗留风险**:capture 与分析只覆盖 M==1 decode visit;pass-0 的 q/k/v 输入不含跨 pass message(has_msgs=false pass0 vs true pass1/2),pass 间输入分布本身有结构性差异,低 cos 不必然等于"未收敛到同一 attention 行为"——判决阈值按投影层面预注册,解释时注意这一语义边界;gen64 × 20 prompt ≈ 1280 step,每 step 记录 ~983KB(qkvtap,48×5120 fp32+hdr),单次 collect 约 1.2GB 磁盘,analyze 全量入内存(可接受,若扩规模需分块)。
+
+## Wave 30b — ExactLoop kernel-count 战线第一项:bitwise-exact 批量 attention 投影融合(2026-11-30,engine: ink_metal_codecs.metal + ink_metal_runner.h)
+
+**落地前的 dispatch 序列读数(纠正任务输入里的过时前提)**:M==1 decode 的 attn 投影融合 `ink_attnproj_fused_mv1` 早已存在且默认开启(INK_FUSE_ATTN 未设=fuse,2026-11-27 测量为 bit-exact 但 perf 中性/略负),一次 dispatch 覆盖全部 6-8 个投影——**不需要再做 M==1**。真正的空白是 M=2..8 的 tree/verify 批量路径:每个 SWA visit 6 个独立 q8 GEMV dispatch(wq/wk/wv/wr/sink/gate,后 5 个 barrier=false 并发,第一个 barrier=true),48 visits/verify step × 40 个 SWA visits = 240 次投影 dispatch/step。4 个 global 层 visits(5/11/17/23,wk/wv/wr 为 BF16)在任何 M 都走非融合路径,fusion guard 维持现状不动。M≥16 走 MPP f16 trunk(数值路径不同,选择逻辑不变);M=9..15 在 MPP-off 配置走 q8row_mm(simdgroup_matrix + half 中间转换),本次未融合。
+
+**实现**:`ink_attnproj_fused_mv`(新 kernel)+ runner 集成,M∈[2,8] 且全部投影 Q8_ROW/F32、rows%4==0、D==2304、共享 sec1 buffer 时,6 个 GEMV 合成 1 个 dispatch(barrier=true 一次,与 mv1 融合路径相同语义)。SF4 投影在批量路径显式回退非融合(batch kernel 无 SF4 分支,是刻意的守卫不是缺陷)。
+
+**bitwise 论证链(为什么敢默认开启)**:GEMV 输出行之间数学独立;`ink_linear_q8row_mv`/`ink_linear_f32` 的每行 fp32 op 序列 = lane-strided k-loop(K=2304 固定,trip count 每 lane 相同)+ `simd_sum` 32-lane 归约 + 行 scale 乘,全部只依赖 K 和 simdgroup 宽度,**不依赖 N/总行数/tg 位置**。行 concat 只改寻址不改任何一行的累加顺序。融合 kernel 逐指令复制非融合 kernel 的 M≤8 路径(2 行/SG 配对、`#pragma unroll 8`、`dot()` 内建、simd_sum 调用点)。rows%4==0 守卫保证行对永不跨投影边界。M 分块(tile y)只重排"哪些行由哪个 TG 算",不重排单个输出元素的 fp32 op 序列。
+
+**验证链(全部完成,GPU 队列占用期间)**:
+1. `ink_attnproj_bitwise_check`(新独立 harness,合成固定 seed 数据,绝不加载 .strata):真机 Apple M1 Max 上对比融合 vs 非融合 GPU 输出,M∈{1,2,3,4,5,7,8} × 6proj/8proj 两种布局(含 F32 sink 24 行 + 分离 x 输入块),共 516,584 个输出元素 **0 mismatch,memcmp 级 BITWISE-EXACT**。运行方式:`engine/build/inkling-mac/src/inkling2/metal/ink_attnproj_bitwise_check <metal_src_dir>`,~3s,与运行中的服务共存无干扰。
+2. mock 回归 test_shared_prefix.py **49/49 PASS**。
+3. inkling-mac ninja 编译通过。
+4. **未验证**:端到端 `--spec-check`(需要权重加载,GPU 队列空档后跑;但注意 kernel 级 bitwise 已证,端到端检查覆盖的是集成路径而非数值)。
+
+**dispatch 数变化(核实后实际值,非理论值)**:M∈[2,8] verify/tree step 每 SWA visit 投影 dispatch 6→1(-5),40 SWA visits × -5 = **-200 dispatch/verify-step**;M==1 decode 无变化(早已融合)。任务输入里的 "-144/step" 理论值基于过时的"4 个独立 GEMV"前提:实际非融合是 6 个(q/wk/wv/r/sink/gate 全部独立 dispatch),且 SWA visits 是 40 不是 48(global 层 wk/wv 是 BF16 不参与)。MPP trunk M≥16 路径不变;M=9..15 q8row_mm 未融合(-5/visit 的后续机会,rows 64 对齐 + half 转换链的 bitwise 论证更复杂,列为 follow-up)。
+
+**遗留风险/边界**:(a) 性能收益未测——2026-11-27 已证明 M==1 融合 perf 中性,本次融合的价值主张是 ExactLoop 的 dispatch/barrier 数量本身(1412 dispatch/step 战线的减项),perf A/B 待 GPU 空档用 INK_PASSLOG 测;(b) global 层 BF16 投影若未来转 Q8,guard 自动生效无需改动;(c) D≠2304 的变体模型自动回退非融合(守卫已加);(d) 端到端 spec-check 与真机 tok/s 均待 GPU 队列空档。

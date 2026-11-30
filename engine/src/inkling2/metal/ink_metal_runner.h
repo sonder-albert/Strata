@@ -134,6 +134,7 @@ struct InkMetalRunner {
     mtl::Pipeline p_lin_bf16_mv1, p_lin_bf16_mv, p_lin_bf16_mm8, p_lin_bf16_mm;
     mtl::Pipeline p_lin_q8_mv1, p_lin_q8_mv, p_lin_q8_mm8, p_lin_q8_mm;
     mtl::Pipeline p_attnproj_fused;
+    mtl::Pipeline p_attnproj_fused_mv;
     mtl::Pipeline p_lin_q8_mv1_wide;
     mtl::Pipeline p_lin_f32, p_lin_f32_mm, p_lin_f32_exact_mm;
     mtl::Pipeline p_lin_sk[9], p_lin_sk5_mm8, p_lin_sk6_mm8, p_unemb_topk_sk6_mm8, p_unemb_topk_merge;
@@ -296,6 +297,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         p_lin_bf16_mm  = cx->pipeline(lib_codecs, "ink_linear_bf16_mm");
         p_lin_q8_mv1   = cx->pipeline(lib_codecs, "ink_linear_q8row_mv1");
         p_attnproj_fused = cx->pipeline(lib_codecs, "ink_attnproj_fused_mv1");
+        p_attnproj_fused_mv = cx->pipeline(lib_codecs, "ink_attnproj_fused_mv");
         p_lin_q8_mv1_wide = cx->pipeline(lib_codecs, "ink_linear_q8row_mv1_wide");
         p_lin_q8_mv    = cx->pipeline(lib_codecs, "ink_linear_q8row_mv");
         p_lin_q8_mm8   = cx->pipeline(lib_codecs, "ink_linear_q8row_mm8");
@@ -1744,20 +1746,34 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     const char* e = std::getenv("INK_FUSE_ATTN");
                     return !(e && (std::string(e) == "0" || std::string(e) == "off"));
                 }();
-                // Fused single-dispatch path for M==1 decode: replaces 6-8 small back-to-back
-                // GEMV dispatches with one wide kernel so warps from different projections
-                // interleave (no drain/refill bubbles between them). Requires Q8_ROW / SF4 / F32
-                // trunk projections and all weights in the shared sec1 buffer.
+                // Fused single-dispatch path: replaces 6-8 small back-to-back GEMV dispatches
+                // with one wide kernel so warps from different projections interleave (no
+                // drain/refill bubbles between them). Requires Q8_ROW / SF4 / F32 trunk
+                // projections and all weights in the shared sec1 buffer.
+                // M==1 uses ink_attnproj_fused_mv1 (4 rows/simdgroup); M in [2,8] uses
+                // ink_attnproj_fused_mv (2 rows/simdgroup), whose per-row fp32 op sequence is
+                // bit-identical to the unfused ink_linear_q8row_mv / ink_linear_f32 kernels
+                // because the k-loop trip count and simd_sum tree depend only on K=2304 and the
+                // simdgroup width, never on the flattened row total. The SF4 (is_f32==2) branch
+                // only exists in the mv1 kernel, so the batch kernel is restricted to Q8/F32
+                // projections; any other format falls back to the unfused dispatch sequence.
                 const char* ap_names[8] = {".attn.wq_du.weight", ".attn.wk_dv.weight", ".attn.wv_dv.weight",
                                            ".attn.wr_du.weight", ".attn.attn_sink_proj.weight", ".attn.gate_attn.weight",
                                            ".attn.k_sconv.weight_proj", ".attn.v_sconv.weight_proj"};
                 const int nproj = is_swa ? 6 : 8;
-                bool can_fuse = fuse_attnproj && M == 1;
+                const bool fuse_m1 = fuse_attnproj && M == 1;
+                const bool fuse_mv = fuse_attnproj && M >= 2 && M <= 8;
+                bool can_fuse = fuse_m1 || fuse_mv;
                 const mtl::Arg xins[8] = {in_q, in_k, in_v, in_q, in_q, in_q, in_k, in_v};
                 for (int i = 0; can_fuse && i < nproj; ++i) {
                     const auto& ti = mod->man.get(p + ap_names[i]);
                     const bool okfmt = (ti.fmt == FMT_Q8ROW || ti.fmt == FMT_F32 || ti.fmt == FMT_SF4);
                     if (!okfmt || (int)ti.cols() != D || (ti.rows() % 4) != 0) can_fuse = false;
+                    // The fused kernels hardcode K = 2304 (the Inkling attention input width);
+                    // for any other hidden size the unfused path computes the correct math.
+                    if (D != 2304) can_fuse = false;
+                    // The batch kernel has no SF4 branch: fall back to unfused for SF4 trunk.
+                    if (fuse_mv && ti.fmt == FMT_SF4) can_fuse = false;
                 }
                 if (can_fuse) {
                     InkAttnProjFusedParams fp{};
@@ -1783,15 +1799,27 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     if (can_fuse) {
                         mtl::Dispatch d;
                         d.barrier = true;
-                        d.p = &p_attnproj_fused;
-                        d.grid[0] = (rb + 31) / 32;
-                        d.tg[0] = 256;
                         int xst = D;
-                        d.args = {mtl::Arg::B(*wbuf, 0), mtl::Arg::B(b_in3, 0),
-                                  mtl::Arg::B(*out_bufs[0]), mtl::Arg::B(*out_bufs[1]), mtl::Arg::B(*out_bufs[2]),
-                                  mtl::Arg::B(*out_bufs[3]), mtl::Arg::B(*out_bufs[4]), mtl::Arg::B(*out_bufs[5]),
-                                  mtl::Arg::B(*out_bufs[6]), mtl::Arg::B(*out_bufs[7]),
-                                  mtl::Arg::V(fp), mtl::Arg::V(xst)};
+                        if (fuse_m1) {
+                            d.p = &p_attnproj_fused;
+                            d.grid[0] = (rb + 31) / 32;
+                            d.tg[0] = 256;
+                            d.args = {mtl::Arg::B(*wbuf, 0), mtl::Arg::B(b_in3, 0),
+                                      mtl::Arg::B(*out_bufs[0]), mtl::Arg::B(*out_bufs[1]), mtl::Arg::B(*out_bufs[2]),
+                                      mtl::Arg::B(*out_bufs[3]), mtl::Arg::B(*out_bufs[4]), mtl::Arg::B(*out_bufs[5]),
+                                      mtl::Arg::B(*out_bufs[6]), mtl::Arg::B(*out_bufs[7]),
+                                      mtl::Arg::V(fp), mtl::Arg::V(xst)};
+                        } else {
+                            d.p = &p_attnproj_fused_mv;
+                            d.grid[0] = (rb + 15) / 16;
+                            d.tg[0] = 256;
+                            int mm = M;
+                            d.args = {mtl::Arg::B(*wbuf, 0), mtl::Arg::B(b_in3, 0),
+                                      mtl::Arg::B(*out_bufs[0]), mtl::Arg::B(*out_bufs[1]), mtl::Arg::B(*out_bufs[2]),
+                                      mtl::Arg::B(*out_bufs[3]), mtl::Arg::B(*out_bufs[4]), mtl::Arg::B(*out_bufs[5]),
+                                      mtl::Arg::B(*out_bufs[6]), mtl::Arg::B(*out_bufs[7]),
+                                      mtl::Arg::V(fp), mtl::Arg::V(xst), mtl::Arg::V(mm)};
+                        }
                         ds.push_back(std::move(d));
                     }
                 }
@@ -2961,6 +2989,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 "ink_sconv4_mlp_add_tree", "ink_ctrl_gf_64", "ink_router_topk8_plan_m1", "ink_router_topk8",
                 "ink_linear_q8row_mv1", "ink_linear_q8row_mv", "ink_linear_q8row_mm8", "ink_linear_bf16_mv",
                 "ink_unembed_argmax_sk6", "ink_unembed_argmax_m_sk6", "ink_attnproj_fused_mv1",
+                "ink_attnproj_fused_mv",
                 "ink_linear_f32", "ink_linear_sk_mv_6", "ink_kv_store_tree_f16"};
             prof_marks.clear();
             for (const char* k : keys) {

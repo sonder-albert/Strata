@@ -1280,6 +1280,126 @@ kernel void ink_attnproj_fused_mv1(
     }
 }
 
+// --- Fused attention projections for batched decode/verify rows, M in [2,8].
+// Same flattened-row-space design as ink_attnproj_fused_mv1 above, but replicating the
+// M>1 accumulation order of ink_linear_q8row_mv (Q8) and ink_linear_f32 (F32) EXACTLY:
+//   * rows are processed in PAIRS (2 rows/simdgroup), never 4, matching q8row_mv;
+//   * per-row accumulator chain: lane-strided loop k += 32 over float4 elements,
+//     a[i] += dot(w4, x4) per batch row i, then simd_sum(a[i]) * row_scale;
+//   * every output row r performs the identical fp32 operation sequence as the unfused
+//     per-projection kernels, because the row's k-loop trip count, lane assignment, and
+//     simd_sum reduction tree depend only on K (constant 2304) and the simdgroup width
+//     (32) - never on the total flattened row count N. Concatenating projections along
+//     the row axis therefore preserves bitwise results per row.
+// Guards enforced host-side: all projection row counts multiples of 4 (so a row pair
+// never straddles a projection boundary), cols == 2304, formats Q8_ROW/F32 only,
+// one shared weight buffer, M in [2,8] (M==1 stays on the mv1 kernel).
+kernel void ink_attnproj_fused_mv(
+    device const uchar* W   [[buffer(0)]],
+    device const float* X   [[buffer(1)]],
+    device float* Yq        [[buffer(2)]],
+    device float* Yk        [[buffer(3)]],
+    device float* Yv        [[buffer(4)]],
+    device float* Yr        [[buffer(5)]],
+    device float* Ysinks    [[buffer(6)]],
+    device float* Ygate     [[buffer(7)]],
+    device float* Yksc      [[buffer(8)]],
+    device float* Yvsc      [[buffer(9)]],
+    constant InkAttnProjFusedParams& P [[buffer(10)]],
+    constant int& x_stride  [[buffer(11)]],
+    constant int& M         [[buffer(12)]],
+    uint tg   [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    (void)x_stride;
+    const uint sg = tid >> 5, lane = tid & 31;
+    const int flat = int(tg) * 16 + int(sg) * 2;
+    if (flat >= int(P.total_rows)) return;
+    // rows within a pair never cross a projection boundary: every n_rows is a multiple
+    // of 4 (host guard), and pairs start at even flat offsets.
+    int pi = 0;
+    while (pi + 1 < int(P.nproj) && flat >= int(P.rowbase[pi + 1])) ++pi;
+    if (P.n_rows[pi] == 0) return;
+    const int row0 = flat - int(P.rowbase[pi]);
+    const uint Np = P.n_rows[pi];
+    if (row0 >= int(Np)) return;
+    const bool has1 = (row0 + 1) < int(Np);
+    constexpr int K = 2304;
+    device const uchar* wbase = W + P.w_off[pi];
+    const int K4 = K >> 2;
+
+    device float* yout = Yq;
+    switch (P.out_idx[pi]) {
+        case 0: yout = Yq; break;
+        case 1: yout = Yk; break;
+        case 2: yout = Yv; break;
+        case 3: yout = Yr; break;
+        case 4: yout = Ysinks; break;
+        case 5: yout = Ygate; break;
+        case 6: yout = Yksc; break;
+        default: yout = Yvsc; break;
+    }
+    yout = (device float*)((device uchar*)yout + P.out_off[pi]);
+
+    if (P.is_f32[pi]) {
+        // F32: bit-exact replication of ink_linear_f32's M<=8 accumulation order.
+        // Unfused kernel tiles M in chunks of 4, but for M<=8 the per-row chain
+        // (lane-strided float4 dot accumulation + simd_sum) is identical either way:
+        // chunking only reorders WHICH rows a threadgroup computes, never the fp32
+        // op sequence inside one output element.
+        device const float4* w0p = (device const float4*)(wbase + (size_t)row0 * K * 4);
+        device const float4* w1p = (device const float4*)(wbase + (size_t)(row0 + (has1 ? 1 : 0)) * K * 4);
+        device const float* xin = X + P.x_off4[pi];
+        float a0[8] = {0,0,0,0,0,0,0,0}, a1[8] = {0,0,0,0,0,0,0,0};
+        for (int k = int(lane); k < K4; k += 32) {
+            const float4 wv0 = w0p[k];
+            const float4 wv1 = has1 ? w1p[k] : float4(0.f);
+            #pragma unroll 8
+            for (int i = 0; i < M; ++i) {
+                const float4 xv = ((device const float4*)(xin + (size_t)i * K))[k];
+                a0[i] += dot(wv0, xv);
+                if (has1) a1[i] += dot(wv1, xv);
+            }
+        }
+        for (int i = 0; i < M; ++i) {
+            const float v0 = simd_sum(a0[i]);
+            if (lane == 0) yout[(size_t)i * Np + row0] = v0;
+            if (has1) {
+                const float v1 = simd_sum(a1[i]);
+                if (lane == 0) yout[(size_t)i * Np + row0 + 1] = v1;
+            }
+        }
+        return;
+    }
+
+    // Q8_ROW: bit-exact replication of ink_linear_q8row_mv's M<=8 path.
+    device const float* scales = (device const float*)wbase;
+    const float sc0 = scales[row0];
+    const float sc1 = has1 ? scales[row0 + 1] : 0.0f;
+    device const uchar* qbase = wbase + (size_t)Np * 4;
+    device const char4* q0p = (device const char4*)(qbase + (size_t)row0 * K);
+    device const char4* q1p = (device const char4*)(qbase + (size_t)(row0 + (has1 ? 1 : 0)) * K);
+    device const float* xin = X + P.x_off4[pi];
+    float a0[8] = {0,0,0,0,0,0,0,0}, a1[8] = {0,0,0,0,0,0,0,0};
+    for (int k = int(lane); k < K4; k += 32) {
+        const float4 w0 = float4(q0p[k]);
+        const float4 w1 = has1 ? float4(q1p[k]) : float4(0.f);
+        #pragma unroll 8
+        for (int i = 0; i < M; ++i) {
+            const float4 xv = ((device const float4*)(xin + (size_t)i * K))[k];
+            a0[i] += dot(w0, xv);
+            if (has1) a1[i] += dot(w1, xv);
+        }
+    }
+    for (int i = 0; i < M; ++i) {
+        const float v0 = simd_sum(a0[i]) * sc0;
+        if (lane == 0) yout[(size_t)i * Np + row0] = v0;
+        if (has1) {
+            const float v1 = simd_sum(a1[i]) * sc1;
+            if (lane == 0) yout[(size_t)i * Np + row0 + 1] = v1;
+        }
+    }
+}
+
 kernel void ink_linear_q8row_mv(
     device const uchar* W [[buffer(0)]],
     device const float* X [[buffer(1)]],
