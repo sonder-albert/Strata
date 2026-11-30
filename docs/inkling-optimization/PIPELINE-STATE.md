@@ -67,6 +67,22 @@ dspark-distill v1 complete; watchdog leg4 fetches+sanity-evals automatically.
 4-6.5h hard kill per session; supervisor self-heals via checkpoint, re-paste needed on restart.
 
 
+
+
+## Ops log 2026-11-30 11:15 (wave31 coordination)
+- Orphaned duplicate queue waiters culled (double-fire risk); live chain q20 recollect RUNNING
+  (n600 trajectories, ~100/600 at 11:00, ETA ~+2h) then q21..q36.
+- q33 re-armed (screen died unobserved) + q36 IFEval REPAIR added (q18fix crashed on missing
+  nltk punkt_tab but still wrote done marker; punkt_tab now installed+verified).
+- fineweb shard download restarted resumable (curl -C - retry loop in screen fineweb-dl;
+  previous hf download died silently at 188MB/1859MB, unauthenticated rate limits).
+- prime run3 (steps 60-90, 32 prompts/step) training on Tinker, healthy: cap_hit 0.35->0.18,
+  reward 0.36->0.58 by step 62.
+- Sub-agent lanes: Aristotle=A800 batch (replaces Confucius, 429-dead); Singer=EMAK adaptive-k
+  engine impl (ink_serve.h, INK_SPEC_EMAK=1, mock-tested only); Ptolemy=survey wave31;
+  Dewey=canonical evidence harvest; Averroes=prime verdict/run3 supervision.
+- Kaggle ctrlgate still sole running kernel; weekly quota gate for loopgate/engram/dsa-graft.
+
 ## Settled verdicts (do not reopen)
 LoopCD shelved. LoomKV dead. LatentMoE conversion DEAD×2 (wave13h experiment +
 wave23 weight-rank: flat spectra r90 47-65%, orthogonal expert subspaces —
