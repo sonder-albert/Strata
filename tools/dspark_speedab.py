@@ -30,9 +30,11 @@ def build_prompts(tok):
     out.append(('code', tok.encode(code), 350))
     return out
 
-def run_pack(model, prompts, parallel=4, max_ctx=4096):
+def run_pack(model, prompts, parallel=4, max_ctx=4096, extra_env=None):
     env = dict(os.environ)
     env['STRATA_METAL_KEEPALIVE_MS'] = '0'
+    if extra_env:
+        env.update(extra_env)
     p = gpu_lock.popen([EXE, '--serve', '--native', model, '--draft', 'on',
                         '--parallel', str(parallel), '--max-context', str(max_ctx)],
                        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -92,15 +94,23 @@ def main():
     ap.add_argument('--a', required=True)
     ap.add_argument('--b', required=True)
     ap.add_argument('--out', default='')
+    ap.add_argument('--a-env', default='', help='comma-separated KEY=VAL pairs for leg A')
+    ap.add_argument('--b-env', default='', help='comma-separated KEY=VAL pairs for leg B')
     args = ap.parse_args()
+    def parse_env(s):
+        out = {}
+        for kv in [x for x in s.split(',') if x.strip()]:
+            k, _, v = kv.partition('=')
+            out[k.strip()] = v
+        return out
     sys.path.insert(0, '/opt/anaconda3/envs/pytorch_venv/lib/python3.11/site-packages')
     from transformers import AutoTokenizer
     tok = AutoTokenizer.from_pretrained(TOKD)
     prompts = build_prompts(tok)
     print('running A:', args.a, flush=True)
-    ra = run_pack(args.a, prompts)
+    ra = run_pack(args.a, prompts, extra_env=parse_env(args.a_env))
     print('running B:', args.b, flush=True)
-    rb = run_pack(args.b, prompts)
+    rb = run_pack(args.b, prompts, extra_env=parse_env(args.b_env))
     if not ra or not rb:
         print('ABORT: engine no-ready')
         sys.exit(1)
