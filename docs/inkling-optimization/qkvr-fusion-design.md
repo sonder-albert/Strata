@@ -1,6 +1,6 @@
 # QKVR-prep mega-fusion design (Target A) — bit-exactness contract, kernel organization, dispatch accounting
 
-Date: 2026-11-30. Author: QKVR kernel agent. Status: **linear flavor implemented + harness BITWISE-EXACT on all 8 cases (2026-11-30); tree flavor pending**.
+Date: 2026-11-30. Author: QKVR kernel agent. Status: **both flavors implemented + harness BITWISE-EXACT on all 11 cases (2026-11-30)**.
 Scope: one fused kernel per attention visit replacing the sconv-K + sconv-V + qr-clip + KV-store chain.
 Source basis (exact lines, `engine/src/inkling2/metal/`): `ink_sconv4_multi` (ink_metal_ops.metal:569-619), `ink_sconv4_tree` (:1534-1571), `ink_qr_clip_tau` (:769-804), `ink_kv_norm_store_f16` (:806-858), `ink_kv_store_tree_f16` (:1663-1692), `ops_tg_sum` (:87-96); dispatch sites `ink_metal_runner.h:1932-1982`; tree commit `ink_metal_runner.h:3691-3735`. Reference: nanoattention `mk_inkling_qkvr_prep_impl` (`refs/loopcd-rca/nanoattention/src/mega/inkling_fast.metal:4190-4342`); analysis `~/dageno-modelbench/research/nanoattention-port-analysis.md` Target A.
 
@@ -271,9 +271,10 @@ The reference chain runs through `run_graph` with the same dispatch structure as
 
 **Done — linear flavor `ink_qkvr_fused`**: full generality, not just M=1: SWA/global (dyn taps), f16/fp8 store, ring save, multi-row linear batches M=1..8 via the §5.1 per-slot TG structure. Harness `ink_qkvr_bitwise_check` (8 cases: decode hot path, ring save, fp8 RNE ladder, dyn+tau, M=3 in-batch, M=3 dyn ring, M=8 fp8 ring, pos%stride wrap boundary) — **all BITWISE-EXACT, zero mismatched elements across every output class** (q/r in-place, k/v sconv outputs, cache bytes, hist write-back, ring rows). The W1 FMA-contraction risk did not materialize on Apple clang for these expression shapes.
 
+**Tree flavor `ink_qkvr_fused_tree` landed same day**: rows embarrassingly parallel (M*40 TGs), verbatim parent-chain tap conditionals + tree f16 scratch store. Tree harness cases (branching dag SWA, dyn-taps global tree, M=8 deep chain) all BITWISE-EXACT including raw_save and tree scratch byte comparisons.
+
 **Pending**:
 
-1. Tree flavor `ink_qkvr_fused_tree` (§5.2) — kernels + harness cases (parent-chain taps, raw_save, tree scratch store).
-2. b_k/b_v write elision in production integration (leader decision — the kernel already writes them only because the mirrors exist as separate buffers; the integration may pass scratch or drop the outputs entirely).
+1. b_k/b_v write elision in production integration (leader decision — the kernel already writes them only because the mirrors exist as separate buffers; the integration may pass scratch or drop the outputs entirely).
 3. Production integration at ink_metal_runner.h:1932-1982 — out of this agent's write scope.
 4. M>=16 prefill exclusion stands (uses ink_sconv4_prefill — separate shape, not dispatch-critical).

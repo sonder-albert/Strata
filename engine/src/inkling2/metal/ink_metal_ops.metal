@@ -1001,6 +1001,120 @@ kernel void ink_qkvr_fused(
 }
 
 // ============================================================================
+// 5c. Fused QKVR-prep TREE flavor: replaces ink_sconv4_tree(K) + ink_sconv4_tree(V)
+//     + ink_qr_clip_tau + ink_kv_store_tree_f16 with one dispatch per verify-visit.
+//     Tree mode is non-destructive (no hist write-back; commit is a separate step), so
+//     rows are embarrassingly parallel: grid = (M*40) TGs x 128 threads, one TG per
+//     (row, unit): [0, M*8) K units, [M*8, M*16) V units, [M*16, M*40) QR units.
+//     Tap resolution conditional chain copied verbatim from ink_sconv4_tree;
+//     store copied verbatim from ink_kv_store_tree_f16 (f16 scratch, no cache write).
+// ============================================================================
+kernel void ink_qkvr_fused_tree(
+    device float* q_buf           [[buffer(0)]],   // [M, 24, 128] in-place
+    device const float* q_scale   [[buffer(1)]],   // [24, 128]
+    device float* r_buf           [[buffer(2)]],   // [M, 24, 16] in-place
+    device const float* r_scale   [[buffer(3)]],   // [24, 16]
+    device const int* pos_buf     [[buffer(4)]],   // [M]
+    constant int& is_swa          [[buffer(5)]],
+    device const float* xk_in     [[buffer(6)]],   // [M, 1024] raw K projection
+    device const float* xv_in     [[buffer(7)]],   // [M, 1024] raw V projection
+    device const float* k_static_w [[buffer(8)]],  // [1024, 4]
+    device const float* v_static_w [[buffer(9)]],  // [1024, 4]
+    device const float* kd_taps   [[buffer(10)]],  // [M, 8, 4] when has_dyn
+    device const float* vd_taps   [[buffer(11)]],  // [M, 8, 4] when has_dyn
+    constant int& has_dyn         [[buffer(12)]],
+    device const float* hist_k    [[buffer(13)]],  // [slots, 3, 1024] read-only here
+    device const float* hist_v    [[buffer(14)]],
+    device const int* parent_buf  [[buffer(15)]],  // [M]
+    device float* raw_save_k      [[buffer(16)]],  // [32, 1024]
+    device float* raw_save_v      [[buffer(17)]],  // [32, 1024]
+    device float* k_yout          [[buffer(18)]],  // [M, 1024] sconv output mirror
+    device float* v_yout          [[buffer(19)]],  // [M, 1024]
+    device half* tree_k           [[buffer(20)]],  // [32, 8, 128] scratch
+    device half* tree_v           [[buffer(21)]],  // [32, 8, 128] scratch
+    constant int& slot            [[buffer(22)]],
+    uint tgp [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]]) {
+    threadgroup float sh[4];
+    const int u = int(tgp);
+    const int C = INK_NKV * INK_HD;  // 1024
+
+    // per-row unit stride is fixed at 40: row = u/40, unit-in-row = u%40.
+    const int m = u / 40;
+    const int uu = u - m * 40;
+
+    if (uu < 16) {
+        // ---- K or V tree unit: verbatim ink_sconv4_tree tap logic + verbatim tree store ----
+        const bool is_v = (uu >= 8);
+        const int kh = uu & 7;
+        device const float* x_in = is_v ? xv_in : xk_in;
+        device const float* static_w = is_v ? v_static_w : k_static_w;
+        device const float* dyn_taps = is_v ? vd_taps : kd_taps;
+        device const float* hist_pool = is_v ? hist_v : hist_k;
+        device float* raw_save = is_v ? raw_save_v : raw_save_k;
+        device float* y_out = is_v ? v_yout : k_yout;
+        device half* tree_out = is_v ? tree_v : tree_k;
+
+        const int c = kh * INK_HD + int(tid);
+        device const float* h = hist_pool + (size_t)slot * 3 * C;
+        const int p1 = parent_buf[m];
+        const int p2 = (p1 >= 0) ? parent_buf[p1] : -1;
+        const int p3 = (p2 >= 0) ? parent_buf[p2] : -1;
+        const float cur = x_in[(size_t)m * C + c];
+        const float h2  = (p1 >= 0) ? x_in[(size_t)p1 * C + c] : h[2 * C + c];
+        const float h1  = (p2 >= 0) ? x_in[(size_t)p2 * C + c] : ((p1 >= 0) ? h[2 * C + c] : h[1 * C + c]);
+        const float h0  = (p3 >= 0) ? x_in[(size_t)p3 * C + c] : ((p2 >= 0) ? h[2 * C + c] : ((p1 >= 0) ? h[1 * C + c] : h[0 * C + c]));
+        raw_save[(size_t)m * C + c] = cur;
+        const float4 sw = *((device const float4*)(static_w + (size_t)c * 4));
+        const float scale = has_dyn ? (1.0f / 3.0f) : 0.4472135954999579f;
+        float acc = h0 * sw.x + h1 * sw.y + h2 * sw.z + cur * sw.w;
+        if (has_dyn) {
+            const float4 dt = *((device const float4*)(dyn_taps + ((size_t)m * 8 + (c >> 7)) * 4));
+            acc += cur * dt.x + h2 * dt.y + h1 * dt.z + h0 * dt.w;
+        }
+        const float yv = (cur + acc) * scale;
+        y_out[(size_t)m * C + c] = yv;
+
+        // ---- verbatim ink_kv_store_tree_f16 norm+store, input kept in register ----
+        const size_t dst_off = ((size_t)m * INK_NKV + kh) * INK_HD + tid;
+        if (!is_v) {
+            const float kv = yv;
+            const float kss = ops_tg_sum(kv * kv, sh, tid, 128);
+            const float kfac = min(1.0f, 22.627416997969522f / (sqrt(kss) + 1e-6f));
+            tree_out[dst_off] = half(kv * kfac);
+        } else {
+            const float vv = yv;
+            const float vss = ops_tg_sum(vv * vv, sh, tid, 128);
+            const float vfac = rsqrt(vss / float(INK_HD) + INK_RMS_EPS);
+            tree_out[dst_off] = half(vv * vfac);
+        }
+        return;
+    }
+
+    // ---- QR unit: verbatim ink_qr_clip_tau body ----
+    const int hd = uu - 16;
+    const float tau = is_swa ? 1.0f : log_pos_tau(pos_buf[m]);
+
+    device float* qp = q_buf + ((size_t)m * INK_NH + hd) * INK_HD;
+    const float qv = qp[tid] * q_scale[hd * INK_HD + tid];
+    const float qss = ops_tg_sum(qv * qv, sh, tid, 128);
+    const float qfac = min(1.0f, 22.627416997969522f / (sqrt(qss) + 1e-6f)) * tau;
+    qp[tid] = qv * qfac;
+
+    if (tid < 16) {
+        device float* rp = r_buf + ((size_t)m * INK_NH + hd) * INK_DREL;
+        const float rv = rp[tid] * r_scale[hd * INK_DREL + tid];
+        float rss = rv * rv;
+        rss += simd_shuffle_xor(rss, ushort(1));
+        rss += simd_shuffle_xor(rss, ushort(2));
+        rss += simd_shuffle_xor(rss, ushort(4));
+        rss += simd_shuffle_xor(rss, ushort(8));
+        const float rfac = min(1.0f, 8.0f / (sqrt(rss) + 1e-6f)) * tau;
+        rp[tid] = rv * rfac;
+    }
+}
+
+// ============================================================================
 // 6. Fused RelPos + Sink 24:8 GQA Flash Attention + Sigmoid Gate
 //    Computes exact:
 //      score(k) = dot(Q[m, h], K_cache[slot, kpos, h/3]) / sqrt(128) + dot(R[m, h], rel_proj_pad[:, min(pos-k, 1024)])
