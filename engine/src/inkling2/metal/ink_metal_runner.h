@@ -164,6 +164,7 @@ struct InkMetalRunner {
     mtl::Pipeline p_sconv4_multi, p_sconv4_attn_res, p_moe_red8_sconv_add, p_sconv4_pf, p_sconv4_pf_commit;
     mtl::Pipeline p_sconv4_tree, p_sconv4_attn_res_tree, p_sconv4_mlp_add_tree, p_sconv4_tree_commit;
     mtl::Pipeline p_qr_clip_tau, p_kv_store_f16, p_kv_store_tree_f16, p_kv_tree_commit_f16;
+    mtl::Pipeline p_qkvr_fused, p_qkvr_fused_tree;   // INK_QKVR_FUSE=1: Target-A per-visit mega-fusion
     mtl::Pipeline p_relpos_gqa, p_relpos_gqa_splitk, p_relpos_gqa_splitk_red, p_relpos_tree_gqa_splitk;
     mtl::Pipeline p_attn_tap_ref;  // INK_ATTN_TAP: debug-only attention-probability tap
     mtl::Pipeline p_router_topk8, p_router_topk8_plan_m1, p_softcap, p_argmax_rows, p_argmax_prob;
@@ -404,6 +405,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         p_kv_store_f16        = cx->pipeline(lib_ops, "ink_kv_norm_store_f16");
         p_kv_store_tree_f16   = cx->pipeline(lib_ops, "ink_kv_store_tree_f16");
         p_kv_tree_commit_f16  = cx->pipeline(lib_ops, "ink_kv_tree_commit_f16");
+        p_qkvr_fused          = cx->pipeline(lib_ops, "ink_qkvr_fused");
+        p_qkvr_fused_tree     = cx->pipeline(lib_ops, "ink_qkvr_fused_tree");
         p_relpos_gqa          = cx->pipeline(lib_ops, "ink_relpos_sink_gqa");
         p_relpos_gqa_splitk   = cx->pipeline(lib_ops, "ink_relpos_gqa_splitk");
         p_relpos_gqa_splitk_red = cx->pipeline(lib_ops, "ink_relpos_gqa_splitk_reduce");
@@ -1946,6 +1949,81 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     push_nc(b_v_raw, voff + (size_t)(qkvtap_qd + qkvtap_kvd) * 4, qkvtap_kvd);
                 }
                 int C_kv = 1024, has_dyn = is_swa ? 0 : 1, swa_i = is_swa ? 1 : 0;
+
+                // INK_QKVR_FUSE=1 (Target A, docs/inkling-optimization/qkvr-fusion-design.md):
+                // one fused dispatch replaces the sconv-K + sconv-V + qr_clip + kv_store chain
+                // (4 dispatches / 3 committed barriers -> 1 dispatch / 1 barrier per visit).
+                // Bit-exactness verified kernel-level by ink_qkvr_bitwise_check (11/11 cases).
+                // Default (env unset/0): the unfused dispatch sequence below is byte-identical
+                // to pre-fusion behavior. The M>=16 single-slot prefill path
+                // (ink_sconv4_prefill) is excluded from fusion by design.
+                static const bool qkvr_fuse = [] {
+                    const char* e = std::getenv("INK_QKVR_FUSE");
+                    return e && e[0] && e[0] != '0' && std::string(e) != "off";
+                }();
+                if (qkvr_fuse) {
+                    static bool qkvr_witness = [] {
+                        std::fprintf(stderr, "[ink QKVR_FUSE] per-visit sconv+qr_clip+kv_store mega-fusion active "
+                                             "(linear + tree flavors; prefill M>=16 excluded)\n");
+                        return true;
+                    }();
+                    (void)qkvr_witness;
+                }
+                const bool prefill_path = (!is_tree && n_active_slots == 1 && M >= 16 && !save_ring);
+
+                if (qkvr_fuse && !prefill_path && !is_tree) {
+                    // Linear flavor: grid = (n_active_slots*16 + M*24) TGs x 128 threads.
+                    // K/V units are per-(slot, kv-head) with in-TG sequential token order;
+                    // QR units per (row, head). b_k/b_v mirrors are still written (the
+                    // attention reads only the caches, but the mirrors keep the output
+                    // contract identical to the unfused chain).
+                    int ns = n_active_slots;
+                    mtl::Dispatch df;
+                    df.barrier = true;
+                    df.p = &p_qkvr_fused;
+                    df.grid[0] = (uint32_t)(n_active_slots * 16 + M * c.n_head);
+                    df.tg[0] = 128;
+                    df.args = {mtl::Arg::B(b_q), mod->tw(p + ".attn.q_l2_clip.scale"),
+                               mtl::Arg::B(b_r), mod->tw(p + ".attn.rel_l2_clip.scale"),
+                               mtl::Arg::B(b_pos), mtl::Arg::V(swa_i),
+                               mtl::Arg::B(b_k_raw), mtl::Arg::B(b_v_raw),
+                               mtl::Arg::B(mod->static_sconv_buf, (sc_lbase + InkMetalModel::kSconvKOff) * 4),
+                               mtl::Arg::B(mod->static_sconv_buf, (sc_lbase + InkMetalModel::kSconvVOff) * 4),
+                               mtl::Arg::B(b_kd_taps), mtl::Arg::B(b_vd_taps), mtl::Arg::V(has_dyn),
+                               mtl::Arg::B(sc_hist_k[visit]), mtl::Arg::B(sc_hist_v[visit]),
+                               mtl::Arg::B(b_active_slots), mtl::Arg::B(b_slot_tok_off),
+                               mtl::Arg::B(b_slot_tok_cnt), mtl::Arg::B(b_slot_tok_idx),
+                               mtl::Arg::B(b_k), mtl::Arg::B(b_v),
+                               mtl::Arg::B(sc_ring_k[visit]), mtl::Arg::B(sc_ring_v[visit]), mtl::Arg::V(save_ring),
+                               mtl::Arg::B(kv_k[visit]), mtl::Arg::B(kv_v[visit]),
+                               mtl::Arg::B(b_slot_ids),
+                               mtl::Arg::V(visit_kv_stride[visit]), mtl::Arg::V(kv_fp8), mtl::Arg::V(ns)};
+                    ds.push_back(std::move(df));
+                } else if (qkvr_fuse && is_tree) {
+                    // Tree flavor: grid = (M*40) TGs x 128 threads; rows embarrassingly
+                    // parallel (tree mode never writes hist). raw_save mirrors = sc_ring_k/v,
+                    // the same buffers the unfused tree sconv fills and commit_tree_path reads.
+                    int slot0 = as_p[0];
+                    mtl::Dispatch dt;
+                    dt.barrier = true;
+                    dt.p = &p_qkvr_fused_tree;
+                    dt.grid[0] = (uint32_t)(M * 40);
+                    dt.tg[0] = 128;
+                    dt.args = {mtl::Arg::B(b_q), mod->tw(p + ".attn.q_l2_clip.scale"),
+                               mtl::Arg::B(b_r), mod->tw(p + ".attn.rel_l2_clip.scale"),
+                               mtl::Arg::B(b_pos), mtl::Arg::V(swa_i),
+                               mtl::Arg::B(b_k_raw), mtl::Arg::B(b_v_raw),
+                               mtl::Arg::B(mod->static_sconv_buf, (sc_lbase + InkMetalModel::kSconvKOff) * 4),
+                               mtl::Arg::B(mod->static_sconv_buf, (sc_lbase + InkMetalModel::kSconvVOff) * 4),
+                               mtl::Arg::B(b_kd_taps), mtl::Arg::B(b_vd_taps), mtl::Arg::V(has_dyn),
+                               mtl::Arg::B(sc_hist_k[visit]), mtl::Arg::B(sc_hist_v[visit]),
+                               mtl::Arg::B(b_tree_parent),
+                               mtl::Arg::B(sc_ring_k[visit]), mtl::Arg::B(sc_ring_v[visit]),
+                               mtl::Arg::B(b_k), mtl::Arg::B(b_v),
+                               mtl::Arg::B(tree_k[visit]), mtl::Arg::B(tree_v[visit]),
+                               mtl::Arg::V(slot0)};
+                    ds.push_back(std::move(dt));
+                } else {
                 push_sconv(b_k_raw, sc_lbase + InkMetalModel::kSconvKOff, b_kd_taps, sc_hist_k[visit], sc_ring_k[visit], b_k, C_kv, has_dyn, true);
                 push_sconv(b_v_raw, sc_lbase + InkMetalModel::kSconvVOff, b_vd_taps, sc_hist_v[visit], sc_ring_v[visit], b_v, C_kv, has_dyn, (!is_tree && n_active_slots == 1 && M >= 16 && !save_ring));
 
@@ -1976,6 +2054,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                                 mtl::Arg::B(b_slot_ids), mtl::Arg::B(b_pos),
                                 mtl::Arg::V(swa_i), mtl::Arg::V(visit_kv_stride[visit]), mtl::Arg::V(kv_fp8)};
                     ds.push_back(std::move(dkv));
+                }
                 }
             }
 
