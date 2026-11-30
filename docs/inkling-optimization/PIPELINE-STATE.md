@@ -1,8 +1,69 @@
 # Inkling-2-Mini adaptation pipeline — state + ops runbook
 
-Updated 2026-11-30 06:50. Standing order: arch mods+adaptation → prompt/trajectory
+Updated 2026-11-30 21:50. Standing order: arch mods+adaptation → prompt/trajectory
 capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 >20GB train → cloud (Kaggle now, rented platform pending); Muon everywhere.
+
+## wave31-32 delta (2026-11-30 evening)
+
+**QKVR mega-fusion (Target A) LANDED**: `INK_QKVR_FUSE=1` env-gated opt-in in the runner
+(b16842b87, pushed). One `ink_qkvr_fused`/`ink_qkvr_fused_tree` dispatch replaces the
+sconv-K + sconv-V + qr_clip + kv_store chain per visit: **-144 dispatches / -96 barriers
+per 48-visit decode step**. Kernel-level bitwise: 11/11 cases BITWISE-EXACT
+(linear+tree flavors, synthetic harness, leader independently re-verified). Mock
+regression 49/49 both gate positions. Prefill M>=16 path excluded by design (goes
+through ink_sconv4_prefill); default path verbatim. End-to-end byte-identity on real
+weights = q47 leg (GPU queue).
+
+**BF16X (Target B) landed** (0d627c978+9cae4f11a): FMT_BF16X format + 4 exact-order
+BF16W kernels + lossless-gated repack tool. sq10's gain/forget scales are per-tensor
+calibrated (0.992-1.003) — round-trip is LOSSY for those tensors; down_weight+router
+(72 tensors) widen exactly lossless. Lossless default saves ~40.5MB/token-step (~1.6%
+DRAM traffic); full 113MB needs the prime-step90 path or lossy A/B. q46 validation leg
+in queue.
+
+**canonical_aggregate.py fixed** (per-bench schema extractors — humaneval `pass1`,
+niah `pass` singular, canonical-file precedence, per-variant rows; output moved to
+canonical-table.md so it can never clobber the curated canonical-evidence.md).
+
+**math500_canonical_sq10 INVALID leg discovered** (q21): server died at 139/500 rows;
+the JSON's acc=0.254 counts 358 zero-output rows. Finished-only accuracy 89.4% is
+consistent with the earlier partial measurements — the artifact is a harness
+casualty, NOT a model regression. q41 is the clean full rerun. Lesson reinforced:
+an eval leg that can't fail isn't a gate — coverage/validity markers are now
+first-class in canonical-evidence.md.
+
+**prime-step90 gsm8k canonical INVALID** (coverage=0, n=0 rows despite 150 jobs —
+collect path failure). Same invalidation class.
+
+**run4 Tinker GRPO TRAINING COMPLETE** (130/130 steps, $0 of the $10 credit spent —
+state checkpoints only). Final-step quality: batch_acc 0.773, cap_hit oscillating
+down to 0.066-0.21 (target <0.30 met on shape-active steps). Harvest bug found+fixed:
+the armed harvest script extracted the sampler_weights path (not loadable) instead
+of the state path; manual re-download from `weights/run4-state-step130` in flight,
+merge (stochastic rounding, attn_experts) + pack to run4-step-final-sq10.strata
+chained automatically. Canonical verdict = q45 leg.
+
+**noloop (raspy135 anti-loop edit) acquisition nearly complete**: chunked downloader
+v2 (single-shot curls + exact size validation — v1 was silently corrupted by
+`-C -` + `-r` interaction over redirect chains, garbage-v1 destroyed) at 35/37
+chunks. Auto-pack watcher -> noloop-sq10.strata. Pre-registered verdict criteria
+in canonical-evidence.md (ADOPT: MMLU noparse <=15% AND GSM8K strict >=80%).
+
+**Aggregator caveat**: rows marked INVALID in canonical-evidence.md must not enter
+upstream evidence even though the files exist — canonical-table.md reflects raw
+artifacts only; the curated file is authoritative.
+
+**GPU queue chain (21:50)**: q32 sharegpt traj RUNNING (n500 gen1024, started 19:51 —
+pre-incremental-flush code, interruption = total loss, treat as fragile) ->
+q33 expert trace -> q34 wildchat -> q35 humaneval canonical -> q36 IFEval ->
+q37 EMAK -> q38 NIAH witness -> q39 traj resume -> q40 pass-convergence ->
+q41 MATH-500 clean rerun -> q42 race-clean rerun -> q43 MMLU hybrid/unbound ->
+q44 noloop verdict -> q45 run4 verdict -> q46 BF16X -> q47 QKVR end-to-end.
+
+**Disk cleanup done** (~140GB freed): maestro old tests, discarded-dup merge,
+noloop garbage-v1, distill-sq10 consumed artifacts, texlive runtime, app caches.
+Weights family untouched per user instruction.
 
 ## Current state (2026-11-30 06:30, wave28)
 
