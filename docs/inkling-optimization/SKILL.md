@@ -4266,3 +4266,15 @@ q14 双腿落定:ee0.95 = 80.0% @ 28.0 tok/s(1717s);ee0.98 = 80.0% @ 28.5 tok/s(
 - **witness**: 启动一次性 stderr `EMAK witness: enabled alpha=.. warmup=.. cuts=.. tiers=2,3,5,7`;未设 env 或 `=0` 时绝不打印(gate 不可能误触发)。merged 路径 `INK_ROWBUDGET_LOG=1` 时追加 per-slot `emak depths=s0:d(ema=..,obs=..)` 行,分配直接可观察。
 - **Mock 回归**(ink_prefix_mock,自预测 argmax drafter,acceptance≈1.0,全 49/49 PASS 含新增 5 项): (a) off/=0 时 depth 恒为冷启动值,token 流与 EMAK=1 逐 token 相同;(b) INK_SPEC_ND=2 冷启动 + EMAK=1:恰好 8 个 warmup pass 停在 depth 2,第 9 pass 跳 depth 7,末尾被 max_new-1 截断——solo 与 merged 两条路径都观察到该收敛序列;(c) witness 按 env 出现/缺席/跟随 knob;(d) warmup 内 token 不足时深度不上调。
 - **未验证边界**: 真机 A/B(prose/code 混合负载的 tok/s 与 acceptance 分布)留给 GPU 队列空档;Metal 上 solo 主路径是 fused tree step(定长 beam),EMAK 只作用于其 chain fallback 与 merged verify——若生产负载 tree step 命中率接近 100%,EMAK 的实际杠杆主要在多槽 merged 路径,单槽收益预期有限,这点必须在 A/B 设计里分开测量。
+
+## Wave 31 — pass-convergence probe 实验设施落地(2026-11-30,engine: ink_metal_runner.h + tools/pass_convergence_probe.py)
+
+**闸门实验基建就绪,真机测量待 GPU 队列**。loop-spec 家族迁移(DAS-MatureV/LoopSkim/Floodgates/ELGO)的总前提——Inkling 固定 3-pass 无浅层监督下 q/k/v 投影是否跨 pass 收敛——现在有零训练测量管线:
+
+- **引擎 tap(均已提交,env-gated,默认路径零新增 dispatch)**:
+  - `INK_QKV_TAP=<file>`:M==1 单槽 decode 下,每 visit 把**原始投影输出** b_q(3072)/b_k_raw(1024)/b_v_raw(1024) 拷进 [n_visits, 5120] fp32 缓冲,step 结束追加一条二进制记录。tap 语义边界(重要):拿到的是 shortconv 之前、q L2-clip/tau 之前、无任何 norm 的纯线性投影输出——q = in3[0] @ wq_du,k/v = attn-input hidden @ wk_dv/wv_dv。本模型无 RoPE(位置信号在 relbias r head,未 tap)。拿不到 sconv 之后/K-L2-clip 之后的 attention 最终输入;因 L2-clip 是每头标量缩放,**cosine 相似度不受 clip 影响**,sconv 的平滑作用未纳入测量(若原始投影已收敛,sconv 后只会更收敛——本 tap 是收敛性的下界测量)。3 个 copy dispatch barrier=false,与 sconv/clip 块并发;MPP trunk 大 M 路径同样落到这三个 buffer,tap 语义不变。
+  - `INK_TOPK_DUMP=<file>`:导出既有 INK_TRACE_EXPERTS 的 b_topk_trace 每 step 快照(48 visits × 8 expert ids int32)+ .meta.json sidecar,免解析 stderr 聚合行。DuoMI 跨-pass expert Jaccard 数据源。
+  - 两个文件均 append 模式 + `<file>.meta.json` sidecar(format 版本、dims、visit→(pass,phys_layer) 表),分析端无需猜配置常数。
+- **harness `tools/pass_convergence_probe.py`** 三子命令:`collect`(20 条混合体裁短 prompt × gen64,parallel=1,draft off;mkdir /tmp/gpu_engine_lock 原子锁,占用即拒跑除非 --force;witness+文件非空双防空转)、`analyze`(q/k/v 相邻 pass 及 vs-final cosine 按层聚合 + p10;htap 一致率复核(agree@final + hit-actual-next 金标);per-layer expert Jaccard vs 解析随机基线 0.033;预注册判决:cos(q,k) p1-p2 ≥0.90 = RIPE-BY-PASS2/DAS 有基质,<0.70 = NO-CONVERGENCE/零训练迁移死刑、中间 = 只能走 Floodgates 训练适配线)、`selftest`(合成 planted 结构回归解析器+分析数学,无 GPU 无权重)。
+- **验证状态**:selftest PASS(planted cos(p1,p2)=0.988 恢复,jaccard 0.349 vs 期望 ~0.33);mock 回归 49/49 PASS;inkling-mac ninja 与 build_mac.sh 双双编译通过。真机 collect **未跑**(GPU 队列占用中),待队列空窗:`/opt/anaconda3/envs/pytorch_venv/bin/python tools/pass_convergence_probe.py collect && ... analyze`。
+- **遗留风险**:capture 与分析只覆盖 M==1 decode visit;pass-0 的 q/k/v 输入不含跨 pass message(has_msgs=false pass0 vs true pass1/2),pass 间输入分布本身有结构性差异,低 cos 不必然等于"未收敛到同一 attention 行为"——判决阈值按投影层面预注册,解释时注意这一语义边界;gen64 × 20 prompt ≈ 1280 step,每 step 记录 ~983KB(qkvtap,48×5120 fp32+hdr),单次 collect 约 1.2GB 磁盘,analyze 全量入内存(可接受,若扩规模需分块)。

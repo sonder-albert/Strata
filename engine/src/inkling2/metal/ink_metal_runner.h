@@ -245,6 +245,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
     mtl::Buffer b_h_out, b_h_norm, b_h_gather, b_logits, b_argmax, b_argmax_p, b_ee_norm;
     mtl::Buffer b_taps4;                   // [4, max_batch, 2304] for DSpark taps [5, 23, 41, 48]
     mtl::Buffer b_htap;                    // [8, max_batch, 2304] INK_HTAP: hidden-state taps at configurable visits
+    mtl::Buffer b_qkvtap;                  // [n_visits, qd+2*kvd] INK_QKV_TAP: raw projection outputs (pre-sconv/pre-clip), M==1 decode only
 
     // DSpark Block-8 scratch buffers (M=8)
     mtl::Buffer bd_cur, bd_res, bd_h, bd_q, bd_k, bd_v, bd_ao, bd_proj;
@@ -643,6 +644,9 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         bd_part_idx = cx->alloc(16ul * 16384ul * 4);
         b_taps4     = cx->alloc(4 * MB * D * 4);
         b_htap      = cx->alloc(8 * MB * D * 4);
+        // INK_QKV_TAP probe buffer: per-visit concatenated raw q/k/v projection outputs (M==1 only).
+        // Row 0 suffices because the capture is gated to M==1 (no M_stride indexing).
+        b_qkvtap    = cx->alloc((size_t)c.n_visits * ((size_t)c.n_head * c.head_dim + 2 * (size_t)c.n_kv * c.head_dim) * 4);
 
         if (use_dspark) {
             const size_t dtkv = 32ul * c.n_kv * c.head_dim * sizeof(uint16_t);
@@ -1417,6 +1421,41 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         }
         const bool htap_on = htap_fp && !is_tree && M <= 8 && n_active_slots == 1;
 
+        // INK_QKV_TAP=<file>: per-visit raw q/k/v projection capture for the pass-convergence
+        // probe (DAS-MatureV ripeness gate). Tap point is the PROJECTION OUTPUT in b_q/b_k_raw/
+        // b_v_raw — before the k/v shortconv, q L2-clip/tau, and before any normalization.
+        // Semantics: q = in3[0] @ wq_du; k/v = attn-input hidden @ wk_dv/wv_dv (no rope exists
+        // in this model; positional signal lives in the relbias r head, which is not tapped).
+        // Per-step binary record appended to <file>; a <file>.meta.json sidecar describes the
+        // layout. Gated to M==1, single slot, non-tree decode; when unset, zero added dispatches
+        // and zero host work (bitwise-identical default path).
+        static FILE* qkvtap_fp = [] {
+            const char* p = std::getenv("INK_QKV_TAP");
+            return (p && p[0]) ? std::fopen(p, "ab") : nullptr;
+        }();
+        static const char* qkvtap_path_env = std::getenv("INK_QKV_TAP");
+        const bool qkvtap_on = qkvtap_fp && !is_tree && M == 1 && n_active_slots == 1;
+        const int qkvtap_qd = c.n_head * c.head_dim;
+        const int qkvtap_kvd = c.n_kv * c.head_dim;
+        const int qkvtap_stride = qkvtap_qd + 2 * qkvtap_kvd;
+        if (qkvtap_on) {
+            static bool qkv_witness = [] {
+                std::fprintf(stderr, "[ink QKV_TAP] per-visit raw projection capture -> %s (M==1 decode only)\n",
+                             std::getenv("INK_QKV_TAP"));
+                return true;
+            }();
+            (void)qkv_witness;
+        }
+
+        // INK_TOPK_DUMP=<file>: per-step export of the INK_TRACE_EXPERTS b_topk_trace buffer
+        // (already captured per visit on GPU) so harnesses can compute per-pass expert-set
+        // overlap without parsing the aggregated stderr lines. Binary steps + sidecar meta.
+        static FILE* topkdump_fp = [] {
+            const char* p = std::getenv("INK_TOPK_DUMP");
+            return (p && p[0]) ? std::fopen(p, "ab") : nullptr;
+        }();
+        const bool topkdump_on = topkdump_fp && trace_experts && !is_tree && M == 1 && n_active_slots == 1;
+
         std::vector<int> visit_start;   // ds index where each visit begins, INK_SEGPROF
 
         // INK_ATTN_TAP=<dir>: debug-only attention-probability capture for cross-pass
@@ -1819,6 +1858,25 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             // 4-tap causal ShortConv on K & V + Q/R L2 clip & tau (ALL 3 run CONCURRENTLY -> saves 48 barriers!)
             const size_t sc_lbase = (size_t)ip * InkMetalModel::kSconvLayerFloats;
             {
+                // INK_QKV_TAP: snapshot raw projection outputs before sconv/clip mutate downstream
+                // consumers. barrier=false on all three copies: they only depend on the projection
+                // dispatches already ordered above (barrier=true) and write a probe-only buffer no
+                // model dispatch ever reads, so they interleave freely with the sconv/clip block.
+                if (qkvtap_on && visit >= 0 && visit < c.n_visits) {
+                    const size_t voff = (size_t)visit * qkvtap_stride * 4;
+                    auto push_nc = [&](const mtl::Buffer& src, size_t dst_off, int n_floats) {
+                        mtl::Dispatch d;
+                        d.barrier = false;
+                        d.p = &p_copy_f32;
+                        d.grid[0] = (uint32_t)((n_floats + 255) / 256);
+                        d.tg[0] = 256;
+                        d.args = {mtl::Arg::B(src), mtl::Arg::B(b_qkvtap, dst_off), mtl::Arg::V(n_floats)};
+                        ds.push_back(std::move(d));
+                    };
+                    push_nc(b_q, voff, qkvtap_qd);
+                    push_nc(b_k_raw, voff + (size_t)qkvtap_qd * 4, qkvtap_kvd);
+                    push_nc(b_v_raw, voff + (size_t)(qkvtap_qd + qkvtap_kvd) * 4, qkvtap_kvd);
+                }
                 int C_kv = 1024, has_dyn = is_swa ? 0 : 1, swa_i = is_swa ? 1 : 0;
                 push_sconv(b_k_raw, sc_lbase + InkMetalModel::kSconvKOff, b_kd_taps, sc_hist_k[visit], sc_ring_k[visit], b_k, C_kv, has_dyn, true);
                 push_sconv(b_v_raw, sc_lbase + InkMetalModel::kSconvVOff, b_vd_taps, sc_hist_v[visit], sc_ring_v[visit], b_v, C_kv, has_dyn, (!is_tree && n_active_slots == 1 && M >= 16 && !save_ring));
@@ -3143,6 +3201,75 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 }
             }
             std::fflush(htap_fp);
+        }
+        if (qkvtap_on) {
+            // Meta sidecar (once): format version, dims, and the visit->(pass,phys_layer) table so
+            // analysis never has to guess config constants. Visits not executed this step are zero
+            // in the record; the step's executed pass count is implied by the harness (fixed-3-pass
+            // decode runs all 48 visits; early-exit runs are a non-default config).
+            static bool qkv_meta_done = false;
+            if (!qkv_meta_done) {
+                qkv_meta_done = true;
+                std::string mp = std::string(qkvtap_path_env ? qkvtap_path_env : "qkvtap.bin") + ".meta.json";
+                FILE* mf = std::fopen(mp.c_str(), "w");
+                if (mf) {
+                    const int ncore = c.core_end - c.core_start;
+                    std::fprintf(mf, "{\"format\":1,\"magic\":\"QKVT\",\"dtype\":\"float32\",\"tap\":\"raw projection outputs, pre-sconv pre-clip pre-norm\",\"dims\":{\"q\":%d,\"kv\":%d,\"visit_stride\":%d},\"n_visits\":%d,\"core_start\":%d,\"core_end\":%d,\"num_passes\":%d,\"visits\":[",
+                                 qkvtap_qd, qkvtap_kvd, qkvtap_stride, c.n_visits, c.core_start, c.core_end, c.num_passes);
+                    for (int v = 0; v < c.n_visits; ++v) {
+                        const int ip = c.phys_for_visit(v);
+                        int pass_idx = 0;
+                        if (v >= c.core_start && v < c.core_start + c.num_passes * ncore)
+                            pass_idx = (v - c.core_start) / ncore;
+                        std::fprintf(mf, "%s{\"visit\":%d,\"pass\":%d,\"phys_layer\":%d,\"is_swa\":%d}",
+                                     v ? "," : "", v, pass_idx, ip, c.is_swa[ip] ? 1 : 0);
+                    }
+                    std::fprintf(mf, "]}\n");
+                    std::fclose(mf);
+                }
+            }
+            const int pos = step.pos[0];
+            const int32_t tok = step.tok_ids[0];
+            int32_t hdr[8] = {};
+            hdr[0] = 0x514B5654;   // 'QKVT'
+            hdr[1] = 1;            // format version
+            hdr[2] = pos;
+            hdr[3] = tok;
+            hdr[4] = c.n_visits;
+            hdr[5] = qkvtap_stride;
+            std::fwrite(hdr, 4, 8, qkvtap_fp);
+            std::fwrite(b_qkvtap.as<float>(), sizeof(float), (size_t)c.n_visits * qkvtap_stride, qkvtap_fp);
+            std::fflush(qkvtap_fp);
+        }
+        if (topkdump_on) {
+            static bool tk_meta_done = false;
+            if (!tk_meta_done) {
+                tk_meta_done = true;
+                std::string mp = std::string(std::getenv("INK_TOPK_DUMP")) + ".meta.json";
+                FILE* mf = std::fopen(mp.c_str(), "w");
+                if (mf) {
+                    std::fprintf(mf, "{\"format\":1,\"magic\":\"TKD1\",\"dtype\":\"int32\",\"n_visits\":%d,\"top_k\":%d,\"row_stride\":%zu,\"core_start\":%d,\"core_end\":%d,\"num_passes\":%d}\n",
+                                 c.n_visits, c.top_k, (size_t)max_batch * c.top_k, c.core_start, c.core_end, c.num_passes);
+                    std::fclose(mf);
+                }
+            }
+            const int pos = step.pos[0];
+            const int32_t tok = step.tok_ids[0];
+            int32_t hdr[8] = {};
+            hdr[0] = 0x544B4431;   // 'TKD1'
+            hdr[1] = 1;
+            hdr[2] = pos;
+            hdr[3] = tok;
+            hdr[4] = c.n_visits;
+            hdr[5] = c.top_k;
+            hdr[6] = (int32_t)(max_batch * c.top_k);  // per-visit row stride in int32 units
+            std::fwrite(hdr, 4, 8, topkdump_fp);
+            // row 0 of each visit block only (M==1); row_stride layout kept for future multi-row use.
+            for (int v = 0; v < c.n_visits; ++v) {
+                std::fwrite(b_topk_trace.as<int32_t>() + (size_t)v * max_batch * c.top_k,
+                            sizeof(int32_t), c.top_k, topkdump_fp);
+            }
+            std::fflush(topkdump_fp);
         }
         if (getenv("INK_DFLASH_FD")) {
             for (int row=0; row<M; ++row) {
