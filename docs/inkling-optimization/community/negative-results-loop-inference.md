@@ -85,3 +85,19 @@ conversion.
 
 *Maintained at github.com/sonder-albert/Strata (branch inkling-metal-opt), docs/inkling-optimization/.
 Hardware: M1 Max 64GB. Model: Inkling-2-Mini SQ-10 (9.75GB) unless noted.*
+
+## Pass-ahead expert prefetch — DEAD (2026-12-01, measured)
+
+Cross-pass same-layer routing Jaccard on Inkling-2-Mini (sq10, greedy, 1267 decode
+steps × 48 visits × top-8 experts): pass0↔pass1 = 0.504 mean, pass1↔pass2 = 0.466,
+pass0↔pass2 = 0.373. Monotonic decay with depth (phys8: 0.54-0.57, phys17: 0.27/0.18).
+Chance level across different layers: 0.034. Conditional prefetch hit rate
+P(expert reused in pass1 | active in pass0, same layer) = 0.644.
+
+The 0.94-0.97 temporal routing locality reported for ordinary transformers
+(temporal-expert-caching 2611.36634) does NOT transfer to looped models: each pass
+rewrites the hidden state through the recurrent core, so routing drifts structurally.
+On a DRAM-bound serving stack, prefetching with 50% false-positive rate burns more
+bandwidth than it saves. Not funding. A logits-predictive variant has a low ceiling
+for the same reason (the distribution itself shifts, not just its realization).
+Source data: research/crosspass-routing-jaccard.json.

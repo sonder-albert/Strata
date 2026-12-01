@@ -312,3 +312,11 @@ Hub doc: this SKILL.md; personal skill: ~/.codex/skills/loop-model-inference-opt
 - **one-loop 上下文预测器探针在跑**(subagent Goodall):v1 数据集上训练因果注意力跨 token 预测器 vs pointwise MLP 对照,判据 cos>>0.9 立项 / <0.6 短序列判死。30 分钟墙钟上限。
 - 槽位清理:Feynman/Fermat(从未初始化)和 Laplace(已完成)已 close。Godel(魔搭)/Zeno(wave37)在轨。
 - q41 MATH-500 canonical n500 在跑(serve pid 98009),timecap 4h,预计 ~13:00 完成,之后 q42→q47 依次自动。
+
+## 2026-12-01 11:05 跨 pass 专家路由 Jaccard 实测(wave37 行动项闭环)
+
+- 数据源:research/pass-convergence/topkdump.bin(1267 decode steps,48 visits×top8 专家,sq10 greedy)
+- **同层跨 pass Jaccard:pass0↔pass1 均值 0.504,pass1↔pass2 0.466,pass0↔pass2 0.373**。逐层单调随深度衰减(phys8 最高 0.54-0.57,phys17 只有 0.27/0.18)。chance level(不同层对照)0.034 —— 跨 pass 局部性真实存在但**远弱于** temporal-expert-caching 论文在普通模型上量的 0.94-0.97。
+- prefetch 命中率 P(pass1 专家 | pass0 同层) = 0.644。
+- **判决:pass-ahead prefetch 不立项**(门槛 0.8)。原因:loop 结构下 hidden state 每 pass 被循环核心重写,路由分布漂移是结构性的;在 DRAM-bound 的 M1 上预取错一半专家 = 白烧一半带宽,负收益。如果要救这个方向只剩"用 pass0 路由 logits 预测 pass1 路由"的预测式 prefetch,但 0.5 的 Jaccard 意味着分布本身变了,预测上限也低 —— 倾向不再投入,记入 negative-results。
+- 数据/代码:research/crosspass-routing-jaccard.json
