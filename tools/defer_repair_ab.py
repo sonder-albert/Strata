@@ -79,17 +79,19 @@ def serve_run(model, ids_list, defer):
 
 
 def parse_done(done):
-    # DONE <id?> <ntok> <ms> ... drafts_acc drafts_off ... — tolerant scan: find two
-    # trailing integers that look like counters. Fallback: parse all ints.
+    # solo GEN DONE layout (ink_serve.h finish_req, is_solo):
+    #   DONE generated prompt_len prompt_ms dec_ms reason drafts_acc drafts_off reused
+    # indices:  0      1         2          3         4      5      6          7           8
+    # (2026-12-01 audit: the trailing-int scan read (generated, accepted) — the
+    # acceptance verdict key would have been meaningless.)
     if not done:
         return None, None
     parts = done.split()
-    ints = []
-    for x in parts:
-        try: ints.append(int(x))
-        except ValueError: pass
-    if len(ints) >= 4:
-        return ints[-3], ints[-2]   # drafts_accepted, drafts_offered per established layout
+    if len(parts) >= 9 and parts[0] == 'DONE':
+        try:
+            return int(parts[6]), int(parts[7])
+        except ValueError:
+            return None, None
     return None, None
 
 
