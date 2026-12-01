@@ -465,18 +465,49 @@ double Context::run_graph(const std::vector<Dispatch>& ds, size_t count) {
     // the start of every step and split_runs()-style early commits recover that bubble
     // (nanoattention early-flush, exec.zig:1283-1294). Pure measurement: zero behavior change.
     static const bool ef_prof = std::getenv("INK_EF_PROF") != nullptr;
+    // INK_EARLY_FLUSH=N (experimental, default off): split the encoding into segments of
+    // N dispatches, committing each segment as its own command buffer WITHOUT waiting.
+    // Order is preserved because a single MTLCommandQueue executes command buffers in
+    // enqueue order (Apple docs); concurrent dispatch WITHIN one encoder is unchanged,
+    // and memory barriers only order dispatches inside their own sequence, which is
+    // either inside one segment or ordered across segments by the queue itself.
+    // Recovers the GPU-idle bubble during host encoding (nanoattention early flush,
+    // exec.zig:1283-1294). Byte-identity holds iff the queue-ordering claim holds on
+    // this hardware - the A/B harness gates on exact-match before trusting any speedup.
+    static const int ef_n = [] { const char* e = std::getenv("INK_EARLY_FLUSH"); return e ? std::max(0, atoi(e)) : 0; }();
     @autoreleasepool {
         const auto enc_t0 = std::chrono::steady_clock::now();
-        id<MTLCommandBuffer> cb = [impl_->q commandBufferWithUnretainedReferences];
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
         const size_t nd = std::min(count, ds.size());
-        for (size_t i = 0; i < nd; ++i) {
-            if (i > 0 && ds[i].barrier) [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
-            encode(enc, ds[i]);
+        id<MTLCommandBuffer> cb = nil;
+        double encode_ms;
+        if (ef_n > 0 && nd > (size_t)ef_n) {
+            std::vector<id<MTLCommandBuffer>> cbs;
+            cbs.reserve((nd + (size_t)ef_n - 1) / (size_t)ef_n);
+            for (size_t seg = 0; seg < nd; seg += (size_t)ef_n) {
+                id<MTLCommandBuffer> scb = [impl_->q commandBufferWithUnretainedReferences];
+                id<MTLComputeCommandEncoder> senc = [scb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
+                const size_t e2 = std::min(nd, seg + (size_t)ef_n);
+                for (size_t i = seg; i < e2; ++i) {
+                    if (i > seg && ds[i].barrier) [senc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                    encode(senc, ds[i]);
+                }
+                [senc endEncoding];
+                [scb commit];
+                cbs.push_back(scb);
+            }
+            encode_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - enc_t0).count();
+            cb = cbs.back();
+        } else {
+            cb = [impl_->q commandBufferWithUnretainedReferences];
+            id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
+            for (size_t i = 0; i < nd; ++i) {
+                if (i > 0 && ds[i].barrier) [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                encode(enc, ds[i]);
+            }
+            [enc endEncoding];
+            encode_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - enc_t0).count();
+            [cb commit];
         }
-        [enc endEncoding];
-        const double encode_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - enc_t0).count();
-        [cb commit];
         impl_->touch();
         if (spin) {
             const auto t0 = std::chrono::steady_clock::now();
