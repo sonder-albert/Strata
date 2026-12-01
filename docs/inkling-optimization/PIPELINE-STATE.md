@@ -4,6 +4,29 @@ Updated 2026-11-30 21:50. Standing order: arch mods+adaptation → prompt/trajec
 capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 >20GB train → cloud (Kaggle now, rented platform pending); Muon everywhere.
 
+## 2026-12-02 delta 4 (07:30, bench chains armed)
+
+- **SEGV fixed + pushed** (3026214d9): INK_SEGPROF static cuts cross-batch-shape
+  OOB. Upstream run_graph_seg has the same missing clamp — upstreamable after nvfp4.
+  IMPORTANT caveat: pre-fix SEGPROF attribution numbers (incl. q55's rms_norm 17%)
+  may be garbage — the fix notes attribution was only meaningful per-shape.
+- **GPU chain armed, serial, gpurun-guarded**: v2bench (mmlu n500 + gsm8k n150
+  on run5-noloopv2-sq10) -> pr-evidence (--lin-sf4-check bit-exactness + sf4trunk
+  vs sq10 gen bench) -> gateb REAL probe (previous run was vacuous: binary
+  lacked --gateb, rR=1.0 was fake-perfect; new /tmp/gateb-build CLI verified
+  strings-present, anti-vacuity gate in the driver).
+- **dspark-distill v1 terminal verdict confirmed at production load**:
+  live acceptance 39.4% vs base 62.7%, coverage 20.5% vs 50.7% — DO NOT promote;
+  retrain goes on-policy (Draft-OPD). ctrlgate bias is the current production
+  quality/acceptance carrier (+4pp strict, 86.5% acceptance).
+- **transformers root cause found for the ModelScope lane**: inkling2_loop
+  first ships in transformers 5.25.0 (verified in wheel). ms_ctrlgate_run.sh +
+  bootstrap.sh now pin >=5.25.0 with an inkling2_loop presence assert.
+  The lane unblocks the moment the user clicks 启动 on the instance.
+- **optimizer contract check**: ctrlgate/loopgate use AdamW BY DESIGN
+  (all-vector params, Muon has nothing to orthogonalize); engram matrices
+  use Sparrow; Muon rule satisfied in spirit. No action.
+
 ## 2026-12-02 delta 3 (07:10, post-freeze recovery)
 
 - **watchdog-reset postmortem corrected**: two different incidents conflated.
