@@ -1857,8 +1857,16 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                     return e && e[0] == '1';
                 }();
                 if (copy_prop) {
+                    // wave38 (oMLX/MTPLX/Splash production evidence): match=5 admits 8-11-token
+                    // copies that accept FEWER tokens than the MTP chain they displace. Production
+                    // entry threshold is 10-12 with a deeper candidate cap (32) and a verbatim-only
+                    // relaxation. Env-tunable for the copy-heavy A/B cell; defaults unchanged.
+                    static const int copy_match = [] { const char* e = std::getenv("INK_COPY_MATCH"); return e ? atoi(e) : 5; }();
+                    // props buffer is 16 wide; cap above that would overflow the copy_spec_step_greedy
+                    // proposal array, so clamp here (deeper caps need the tree-verify width raised first).
+                    static const int copy_cap = [] { const char* e = std::getenv("INK_COPY_CAP"); int c = e ? atoi(e) : 8; return c > 16 ? 16 : c; }();
                     int32_t props[16]{};
-                    int n_prop = copy_proposals(rq.gen_ids, props, 8, 5,
+                    int n_prop = copy_proposals(rq.gen_ids, props, copy_cap, copy_match,
                                                 rq.copy_full_accept);
                     if (vsl.active) {
                         // Copied tokens are history ids; a verify argmax can never equal an off-list
