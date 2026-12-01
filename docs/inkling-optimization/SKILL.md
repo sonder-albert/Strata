@@ -4494,3 +4494,5 @@ checkpoint; trained adapters (Floodgates line) are the only spec-depth path.
 10. **paddle 3.0 PyLayer 混合输入有 null-tensor 缺陷**(`impl_ should not be null` @ Tensor::place):自定义 backward 在 3.3.1 本地正确、3.0 实例即崩。**不要依赖 PyLayer**——用纯可微算子让 autograd 自己建图,正确性和可移植性都更好。手写 backward 的收益(省激活)在这里为零,因为下游梯度反正要完整流过。
 11. **长训练必须带周期 checkpoint + --resume**:20h 的任务没有中间存档等于裸奔。每 100 步落 `.ckpt`,重启只损失 <100 步。
 12. **bias 梯度验证方法**:冻结全部模型参数后,bank.bias.grad 非零证明梯度穿越 MoE/attention/卷积全路径——这是 ctrlgate 训练有效的最小 witness,smoke 阶段必须过(test 已沉淀 paddle-ctrlgate)。
+13. **WARNING unloaded params 必须当 bug 处理**:norm.weight 漏装载没被 audit 发现(audit 校验了每个 put 但没反向校验"哪些模型参数从未被 put")。后果直接可见:loss 基准 8.46(随机 norm)→ 6.56(正确加载)。修复后 audit 需增加反向覆盖检查:len(params) - len(expert) - len(verified_puts) == 0 且 missing 列表为空。教训:**装载器的 missing 报告里任何非空项都是 P0 bug,不是 warning**。
+14. **远程进程生存纪律**:jupyter shell 通道的子进程在 shell 退出时会被收割——`setsid nohup ... < /dev/null > log 2>&1 &` 是最小可靠组合。日志名必须按发射版本唯一(train_v11.log),否则多个世代的进程回写同一文件造成"僵尸日志"误判。pgrep -af 验证的是进程不是日志。

@@ -138,7 +138,6 @@ def main():
                     texts.append(line.strip())
         log(f'{len(texts)} texts')
         from tokenizers import Tokenizer
-        import os
         tokdir = args.tokenizer or os.path.dirname(args.checkpoint)
         tk = Tokenizer.from_file(os.path.join(tokdir, 'tokenizer.json'))
         eos = 200006

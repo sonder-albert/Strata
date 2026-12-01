@@ -231,6 +231,7 @@ def load_real_checkpoint(model, safetensors_path, cfg, dtype='float32', verbose=
     put('message_input.query', merged)
     del q, kv, merged
     put('final_input.query', rdkey('model.llm.attn_res.output_query'))
+    put('norm.weight', rdkey('model.llm.norm.weight'))
     if verbose:
         print('[load] globals done', flush=True)
 
