@@ -4569,3 +4569,32 @@ EMAK 退役：q37 negative + D-cut 信号冲突，两者不叠加。
 unbound-v3 MMLU 75.3%/noparse 14%（≤15% 门）= sq10-specific 量化终止损伤确认,
 判决参照系换成 unbound。跨 pass expert 重合 ≈ 随机 → training-free dedup 死,
 DuoMI 正则进下轮训练 payload 候选。
+
+## Wave 47 — write-back 深度蒸馏 + KV-replay 训练(2026-12-02,leader)
+
+两篇 arXiv 增量直接改写训练线优先级:
+
+1. **Preference Write-Back / IterWrite(arXiv 2609.21647,贝勒医学院;NeurIPS25 mechinterp workshop)**
+   判决性发现:**用 depth-R 生成的数据训练 depth-1 共享块,单次迭代即可把深度增益写回权重
+   ——1-pass 微调模型超过 8-pass teacher(LoopUS 32.5%)且超越后续深度**;GSM8K 恢复
+   pass2-4 增益,1-pass 相对 teacher 无回退。机制:特征错位破坏 circuits/SAE 特征,
+   抑制 repeat-loop attractors——**与我们 noloop 权重编辑(also 消除 loop attractors)
+   同型但走训练路**。对我们的意义:
+   - pass-skip 家族三次死亡判决(affine/gateA 线性不可预测)的前提是"推理时消除 pass";
+     write-back 是**训练时内化深度**——完全不同的路,死亡判决不适用
+   - 落地路径=现有 ctrlgate 2-rollout 基建天然支持:teacher 3-pass 采样→1-pass 训练配方
+     换 loss 权重即可,Sparrow/Muon 不变
+   - 与 LoopCD 的关系:如果 write-back 把 weak-strong delta 内化进权重,LoopCD 的推理时
+     外推就没有东西可放大——**q68 的 NLL 单调性判决结果应该联合解读**:
+     单调性活 → write-back 内化(训练路)优于 LoopCD 外推(推理路,省 2/3 计算);
+     单调性死 → LoopCD/write-back 都无源,回退 draft/kernel 线
+   - 注意:论文验证在 varloop 模型上,我们 fixed-3-pass Mini 的迁移性是经验问题
+     (TML-d24-varloop 权重已就位正是为此)
+
+2. **KV-replay 训练(arXiv 2611.19446,DeepMind)**:recurrent-depth 长上下文 KV 膨胀的
+   训练侧修复,用早期 pass 的 compressed KV 替换后期 pass 的 full KV——**与我们 cb-server
+   SNAP conv snapshots(64/256)是同一思想家族的训练版本**。推理侧我们已经做了调度层
+   (SNAP),训练侧 KV-replay 可以把"压缩后精度损失"训掉。远期训练候选,排在 write-back 之后。
+
+行动排序不变:q68 判决先行(NLL 单调性是两条路的共同前提),engram probe 出数后
+决定 engram 集成,write-back 配方进下轮 kaggle/aistudio payload 候选队列。
