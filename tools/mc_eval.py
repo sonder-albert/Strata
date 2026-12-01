@@ -195,7 +195,13 @@ def main():
         st[0] += 1 if ok else 0
         st[1] += 1
         details.append({'i': i, 'subject': r['subject'], 'answer': r['answer'],
-                        'pred': pred, 'ok': ok, 'raw': text[:40], 'tail': text[-300:] if pred is None else ''})
+                        'pred': pred, 'ok': ok, 'raw': text[:40],
+                        # gen_tokens: full generation length for think-length
+                        # distribution analysis (q44 pre-registration requires
+                        # the median-token comparison across checkpoints; raw/tail
+                        # truncations make it impossible without this field).
+                        'gen_tokens': len(toks),
+                        'tail': text[-300:] if pred is None else ''})
 
     total = len(rows)
     acc = correct / max(1, total)
