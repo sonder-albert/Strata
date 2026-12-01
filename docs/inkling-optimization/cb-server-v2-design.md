@@ -368,3 +368,26 @@ ProofCache-style bit-exactness (per (format,dtype,width) specialization, stock-v
 bit compare on real call rows, permanent per-specialization fallback on mismatch) is the
 correct industrial form of our byte-identical rule — adopt for strata selfcheck when the
 fused-kernel program resumes.
+
+## 2026-12-01 update 7: wave39 — ExactLoop rounding-fence + PackLoop row-packing constraint
+
+ExactLoop (arXiv 2611.05150) measured on batch-1 decode: fusion value comes from ELIMINATING
+small kernels, not from merging loop submissions (merge alone measured 0.99× — net-negative
+once accounting overhead). Fused small-kernel paths reach 1.11–1.59× with 1014/1014 bitwise
+identical outputs when rounding order is fenced. Design consequence for the PassComposer work:
+the megakernel attack order should rank candidate fusions by (number of small kernels removed)
+× (per-token frequency), NOT by how much scheduling overlap they create. Any fusion whose
+motivation is "the two passes can share one command buffer" is a non-goal.
+
+Rounding-fence acceptance protocol (adopted verbatim into our byte-identical rule):
+a fused kernel candidate must reproduce the unfused reference bitwise across the full decode
+path, per (format,dtype,width) specialization, on real call rows — approximate fusion is both
+slower (measured) and lossy, so there is no "close enough" tier.
+
+PackLoop serving principle (wave39): speculative tokens must be packed into rows the engine
+ALREADY reads — drafting that requires additional weight or KV reads loses its advantage at
+batch scale. For CB-server v2 this pins the merged-verify invariant: the verify window must
+ride the exact rows the main trunk reads for its own tokens; any draft form that forces a
+second read pass over the same weights (e.g. a separate shallow pre-pass per request) is
+structurally disqualified at high concurrency. This is the batch-scale counterpart of the
+single-request marginal-cost analysis already in this document.
