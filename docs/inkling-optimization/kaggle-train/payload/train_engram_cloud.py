@@ -354,7 +354,9 @@ def main():
     adapter = EngramAdapter().to(first_dev).float()
     mat_params = [p for p in adapter.parameters() if p.ndim >= 2]
     vec_params = [p for p in adapter.parameters() if p.ndim < 2]
-    muon = Muon(mat_params, lr=args.lr)
+    # wave29/wave-dec: Sparrow drop-in replaces plain Muon (vendored above already;
+    # Halpern-iteration convergence framing, arXiv 2611.31513), AdamW unchanged for vectors
+    muon = Sparrow([{'params': mat_params, 'kind': 'spectral'}], lr=args.lr)
     adamw = torch.optim.AdamW(vec_params, lr=args.lr * 0.1)
 
     tables = load_engram_tables(args.tables)
