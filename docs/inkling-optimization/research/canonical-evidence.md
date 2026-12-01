@@ -320,3 +320,16 @@ canonical MMLU n500 full（chat0.9 + reasoning + gen768 cap，与 q43 同协议�
   行在 gen768 cap 处未收尾。这与 raspy 报告的 "mean thinking chars -45.6%" 方向一致
   （思考更短→更多行撞 cap 而不是 ramble），待 GSM8K 腿+尾样本抽查定性。
 - ADOPT 第二门待 GSM8K strict ≥ 80%（对照 hybrid 83.3%）——q44 leg2 16:14 起跑。
+
+### q44 附带测量：noparse tail 抽查 — DONE (16:20)
+
+noloop noparse 行（details 内 21/200 可检）的 300 字符 tail **全部是连贯推理**：
+案例法分析、伦理题排除法、IRC 条文回忆——均是在 gen768 cap 处被截断的**正常思考**，
+没有任何 sq10 风格的 ramble-loop（重复 span/退化解码）。判决细化：noloop 的 noparse
+主要是 cap-hit 截断（思考长度 > 协议 cap），不是终止失败。含义：
+1. noloop 真实终止纪律可能优于 11.0% 的账面数字——若 cap 放宽 noparse 会进一步下降，
+   但这超出 canonical 协议范围（协议固定 gen768 是有意的判别条件）。
+2. 对比 hybrid noparse tails 同法抽查 27 行——同为连贯推理（hybrid 的 noparse 也是
+   cap 型）；sq10 的 32.8% 中相当比例才是 ramble 型。q31a 原始 details 未留存，
+   ramble/cap 比例不可回溯，记录为 q43 判决的已知不确定性（不影响 sq10 vs unbound
+   的相对判决，两者同协议同 cap）。
