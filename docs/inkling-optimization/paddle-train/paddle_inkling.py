@@ -25,6 +25,7 @@ import math
 import paddle
 import paddle.nn as nn
 import paddle.nn.functional as F
+from paddle.distributed.fleet.utils import recompute as _recompute
 
 
 def rmsnorm_unweighted(x, eps=1e-6):
@@ -703,7 +704,8 @@ class InklingTextModel(nn.Layer):
         return L + (pass_idx - 1) * nloop + (layer_idx - ls)
 
     def run_layer(self, pass_idx, li, hidden, block_states, messages,
-                  position_ids, masks, kv_store, kv_subst, conv_subst, bias_bank):
+                  position_ids, masks, kv_store, kv_subst, conv_subst, bias_bank,
+                  use_recompute=False):
         cfg = self.cfg
         layer = self.layers[li]
         vid = self.virtual_id(pass_idx, li)
@@ -715,10 +717,17 @@ class InklingTextModel(nn.Layer):
             ll = li - cfg['loop_layer_index_start']
             slot = pass_idx - 1
             biases = tuple(bias_bank.bias[ki, ll, slot] for ki in range(4))
-        out, new_block, k, v = layer(
-            hidden, block_states, position_ids, mask, rel,
-            messages=messages, gate_biases=biases,
-            kv_subst=subst, conv_subst=conv_subst, vid=vid)
+        if use_recompute:
+            out, new_block, k, v = _recompute(
+                layer, hidden, block_states, position_ids, mask, rel,
+                messages=messages, gate_biases=biases,
+                kv_subst=subst, conv_subst=conv_subst, vid=vid,
+                use_reentrant=False)
+        else:
+            out, new_block, k, v = layer(
+                hidden, block_states, position_ids, mask, rel,
+                messages=messages, gate_biases=biases,
+                kv_subst=subst, conv_subst=conv_subst, vid=vid)
         if kv_store is not None:
             kv_store[vid] = (k.detach(), v.detach())
         if new_block is not None:
@@ -726,7 +735,9 @@ class InklingTextModel(nn.Layer):
         return out, block_states
 
     def forward(self, input_ids, kv_store=None, kv_subst=None, conv_subst=None,
-                bias_bank=None, capture=None, msg_subst=None):
+                bias_bank=None, capture=None, msg_subst=None,
+                engram_adapter=None, engram_embeds=None, engram_insert_after=3,
+                use_recompute=False):
         """kv_store: dict filled with {vid: (k, v)} detached fresh projections.
         kv_subst: {vid: (k, v)} attention substitution per virtual layer.
         conv_subst: {(vid, conv_idx): [B, C, k-1]} conv-window substitution.
@@ -751,7 +762,9 @@ class InklingTextModel(nn.Layer):
         for li in range(loop_start):
             hidden, block_states = self.run_layer(
                 0, li, hidden, block_states, None, position_ids, masks,
-                kv_store, kv_subst, conv_subst, bias_bank)
+                kv_store, kv_subst, conv_subst, bias_bank, use_recompute)
+            if engram_adapter is not None and li == engram_insert_after:
+                hidden = hidden + engram_adapter(hidden, engram_embeds)
 
         pre_loop_hidden, pre_loop_block = hidden, block_states
         num_pre_loop_blocks = pre_loop_block.shape[-2]
@@ -759,7 +772,7 @@ class InklingTextModel(nn.Layer):
         for li in range(loop_start, loop_end):
             hidden, block_states = self.run_layer(
                 0, li, hidden, block_states, None, position_ids, masks,
-                kv_store, kv_subst, conv_subst, bias_bank)
+                kv_store, kv_subst, conv_subst, bias_bank, use_recompute)
 
         for pass_idx in range(1, cfg['loop_num_passes']):
             prev_blocks = block_states[:, :, num_pre_loop_blocks + 1:, :]
@@ -777,12 +790,12 @@ class InklingTextModel(nn.Layer):
                     messages = msg_subst[(pass_idx, ll)]
                 hidden, block_states = self.run_layer(
                     pass_idx, li, hidden, block_states, messages, position_ids,
-                    masks, kv_store, kv_subst, conv_subst, bias_bank)
+                    masks, kv_store, kv_subst, conv_subst, bias_bank, use_recompute)
 
         for li in range(loop_end, cfg['num_hidden_layers']):
             hidden, block_states = self.run_layer(
                 0, li, hidden, block_states, None, position_ids, masks,
-                kv_store, kv_subst, conv_subst, bias_bank)
+                kv_store, kv_subst, conv_subst, bias_bank, use_recompute)
 
         hidden = self.final_input(block_states, hidden)[0]
         hidden = self.norm(hidden)
