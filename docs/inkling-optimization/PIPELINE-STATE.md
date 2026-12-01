@@ -337,3 +337,12 @@ Hub doc: this SKILL.md; personal skill: ~/.codex/skills/loop-model-inference-opt
 - 实例凌晨 01:18 启动过但 02:40 被闲置自动关停(AutoShutdown=true),累计只跑 81 分钟,剩余配额 29.2h/36h。**启动 API 有阿里云 captcha,headless 启动设计上不可能 —— 需要用户在控制台手动点一次启动**。
 - vigil(screen ms-vigil)已武装:Running 后 2 分钟内自动经 terminal websocket 接管,跑 torch 版 ctrlgate(NF4 唯一活路,bf16/fp16 全量物理死路;NAS 里有昨天留下的 52.8GB bf16 转换产物可零下载复用)。torch 版价值 = 架构原生 deliverable + 与 paddle v11 的跨框架交叉验证。
 - 第一个生死观察点:NF4 流式加载是否撞 30GB RAM cgroup(未实证)。
+
+## 优化器一致性说明(muon 统一要求的适用范围)
+
+ctrlgate v11(A800 在轨)用 AdamW,这是**有意为之而非违背"统一 muon"**:muon 的正交化更新
+只对 2D 权重矩阵有意义,而 ctrlgate 的训练参数是 per-gate/per-pass 的 bias 向量组
+(48 gates×2 passes×2 logits×2304 ≈ 442k,无矩阵结构),AdamW 是正确选择。**凡是训练
+LoRA/expert/dense 2D 矩阵的任务(latentmoe、dsa-graft、engram 冷启动适配、dflash2 重训、
+floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-Muon,2611.31513)
+作为候选升级在下次编辑 payload 时评估。bias/scalar/router-logit 类小参数组不受此约束。
