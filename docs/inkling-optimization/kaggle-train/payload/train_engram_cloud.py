@@ -457,9 +457,21 @@ def main():
         log(f'liger unavailable ({e}); using naive fp32-logits CE - expect slower, more memory')
 
     tlosses = []
+    # resume: adapter state + completed step count survive instance restarts
+    state_file = args.out + '.state.json'
+    start_step = 0
+    if os.path.exists(state_file) and os.path.exists(args.out):
+        try:
+            start_step = json.load(open(state_file)).get('step', 0)
+            sd = torch.load(args.out, map_location=first_dev)
+            adapter.load_state_dict(sd)
+            log(f'resuming from step {start_step}')
+        except Exception as e:
+            log(f'resume load failed ({e}); starting fresh')
+            start_step = 0
     log('training...')
     rng = np.random.default_rng(0)
-    for step in range(args.steps):
+    for step in range(start_step, args.steps):
         batch = [samples[rng.integers(len(samples))] for _ in range(args.batchsize)]
         maxlen = max(len(s[0]) for s in batch)
         ids = np.full((len(batch), maxlen), inkt.pad_token_id or 0, dtype=np.int64)
@@ -495,10 +507,12 @@ def main():
         tlosses.append(float(loss))
         if step % 20 == 0:
             log(f'step {step}: loss {float(loss):.4f} (mean20 {np.mean(tlosses[-20:]):.4f})')
-        if step % args.eval_every == 0 and step > 0:
-            torch.save({k: v.detach().cpu() for k, v in adapter.state_dict().items()},
-                       f'engram_adapter_step{step}.pt')
-            log(f'checkpoint step {step} saved')
+        if (step + 1) % 20 == 0:
+            torch.save({k: v.detach().cpu() for k, v in adapter.state_dict().items()}, args.out)
+            json.dump({'step': step + 1, 'loss': float(loss),
+                       'mean20': float(np.mean(tlosses[-20:])), 'time': time.time()},
+                      open(state_file, 'w'))
+            log(f'checkpoint step {step+1} saved (mean20 {np.mean(tlosses[-20:]):.4f})')
 
     handle.remove()
     torch.save({k: v.detach().cpu() for k, v in adapter.state_dict().items()}, args.out)
