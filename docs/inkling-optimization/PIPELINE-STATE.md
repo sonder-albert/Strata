@@ -320,3 +320,8 @@ Hub doc: this SKILL.md; personal skill: ~/.codex/skills/loop-model-inference-opt
 - prefetch 命中率 P(pass1 专家 | pass0 同层) = 0.644。
 - **判决:pass-ahead prefetch 不立项**(门槛 0.8)。原因:loop 结构下 hidden state 每 pass 被循环核心重写,路由分布漂移是结构性的;在 DRAM-bound 的 M1 上预取错一半专家 = 白烧一半带宽,负收益。如果要救这个方向只剩"用 pass0 路由 logits 预测 pass1 路由"的预测式 prefetch,但 0.5 的 Jaccard 意味着分布本身变了,预测上限也低 —— 倾向不再投入,记入 negative-results。
 - 数据/代码:research/crosspass-routing-jaccard.json
+
+## DMTP 便宜探针(wave37):首 token 拒绝占比初量
+
+- opd-a-smoke verrow 564 行(OPD-A 污染流量,接受率失真偏低,仅作下界参考):344 个 verify 窗口中 **62% 在首个草稿位就终结**(i=1 从未被接受),窗口长度分布 1:213/2:73/3:34/4:17/5:7。
+- 含义:首拒绝占比**大**,DMTP(用 target 原生 MTP 修正首 token 草稿)方向**不降档**,但 Inkling 无原生 MTP head,完整采用需训练 —— 排在 ctrlgate/engram 之后的训练队列。等 q53 生产流量校准数据出来再复核(污染流量系统性低估接受率,首拒绝占比会随整体接受率回升而下降,但 62% 的基数不太可能完全翻转结论)。
