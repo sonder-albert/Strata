@@ -405,6 +405,14 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **q59 入队**:IFEval 异常判别(hybrid + unbound n150 对照,同 q43 的 H1/H2 框架)。若对照模型正常 → sq10-specific 缺陷;若同样崩 → harness/协议问题。
 - **Sparrow 全面落地**(本日上午):latentmoe/dsa-graft/engram/loopgate payload 全部完成 Muon→Sparrow 换装,kernel.py 已重建;ctrlgate 全向量 bias 保持 AdamW(正确选择)。kaggle 周配额重置后自动携带。
 
+## 2026-12-01 14:20 wave40 落地 + q43 hybrid 首判 + spec-pipeline 审计初步
+
+- **wave40 已完结入库**(survey-wave40.md,188 行):nanoattention single-sync pipeline/D-cut 在线 verify 深度 ADOPT 方向;TensorFold EXL3 WATCH(32K KLD 0.19 长上下文代价真实,DSpark acceptance 25-29% 量化错位显形);NeMo GRPO 配方 ADOPT(lr1e-6/refKL0/clip0.2-0.28/FP32 refit 纪律);noloop v2 方法论记录(126 attn 矩阵 0.5% 编辑、句末 <|end_message|> 概率地板 0.08、反向 KL anchor β=18);RSI-Loopers FP-Solve 外部验证(优先级升)。精华已蒸馏进个人 skill(575→633 行)。
+- **q62 已入队**:FP-Solve 崩溃解剖探针(4-pass forced,预注册 dominance 判决键),fpsolve_dissect.py 已在 3-pass 干跑验证——正常流量 q_layer17 dominance 0.127(DIFFUSE 基线),v_layer17 sign coherence 0.692 与 RSI-Loopers 发现同位置旁证。
+- **q43 hybrid MMLU 出数**:acc 72.0%(vs sq10 58.2%),noparse 18.0%(vs 32.8% 近腰斩)。**尾部 forensic:27 个 noparse 里 25 个是 gen768 cap-pinned 截断**(推理没写完,不是解析失败也不是终止纪律崩溃的直接证据——是 overthinking 指标)。等 unbound 腿对照。cap_hit 总 42/150。
+- **spec-pipeline round-trip 审计初步**:我们的 dspark draft 本身已是单 command buffer(block-8 全部 7 步在一个 run_graph 内,GPU 内自喂)——单同步点设计和 nanoattention 同级;verify 也是单 forward_batch_argmax(fused,4 bytes/row 回读)。**初步结论:与 nanoattention 的差距不在 cycle 内 round-trip 数(我们也是每 cycle 2-3 次),而在别处**——需要对比的点变成:(a) accept/commit 后的 slot state 更新是否 host 串行(我们的 snapshot_slot/commit 路径),(b) 早 flush encode overlap(我们 encode 和 execute 是否串行),(c) D-cut 深度控制。重排优先级下调,先测清楚再动。
+- q54 gsm8k 协议已从 legacy gen320 修正为 canonical(gen4096/chat0.9/boxed)——否则 174min A800 训练的判决会被 harness 参数废掉。
+
 ## 2026-12-01 14:10 q40 探针审计与若干测量修正
 
 - **q40 pass-convergence 判决部分维持、部分作废**:NO-CONVERGENCE 的核心证据(q/k/v 跨 pass cosine 0.54-0.77,来自 INK_QKV_TAP 原始投影 tap)不受 htap 语义 bug 影响——判决成立。但 shallow-readout replay 一节(pass0_end_v18/pass1_end_v30 的 agree@final=0.0213)**作废**:q40 采集时引擎还没有 pass-exit capture(wave39 修复落在其后),tags {6,18,30} 捕获的都是同一个 prelude 输入——三条 0.0213 完全一致正是同一测量复读了三次。LoopSkim 的 pass1-end readout 真实数字仍未知,由 q61(INK_EE_PROBE 正确语义)回答。
