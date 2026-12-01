@@ -208,6 +208,17 @@ verified in SKILL.md), not a training failure.
 Production verdict pending: q54 fold+A/B (chains after q53 in the GPU queue). Acceptance per
 pre-registration: quality-neutral on canonical bench, then speed/neutrality tradeoff measured.
 
+
+## q56 one-loop v2 dataset — DONE (2026-12-02 03:50): linear floor 0.82, nonlinear TBD
+
+5120 aligned triples (positions to ~600 across 8 diverse prompts, gen640 each).
+Ridge pass1_exit→pass2_exit: cosine mean **0.8171** (p10 0.7154), relresid 0.61;
+persistence baseline 0.047 — passes are NOT copies, the 0.82 is genuine linear structure.
+Against the pre-registered 0.9 cosine viability line: a LINEAR predictor is insufficient;
+the nonlinear masked-attention probe (CPU/MPS offline, next) decides whether the gap
+closes. Dataset: research/oneloop/oneloop_tap_v2.npz (141.6MB compressed).
+Harness fix: align() ignored its own v2 tag detection (KeyError 1) — fixed and committed.
+
 ## q54 ctrlgate verdict — DONE (2026-12-02 02:40): QUALITY-POSITIVE, speed effect small
 
 **GSM8K canonical n150 paired**（同协议 temp0.6/seed42/chat0.9/boxed，baseline 复用 q23 同档）：

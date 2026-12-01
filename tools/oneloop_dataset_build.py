@@ -81,13 +81,13 @@ def align(pos, tok, tag, hid, seq):
         for sq, p, k, h in zip(seq[m].tolist(), pos[m].tolist(), tok[m].tolist(), hid[m]):
             d[(sq, p, k)] = h
         by_key[t] = d
-    keys = set(by_key[1]) & set(by_key[2]) & set(by_key[3])
+    keys = set(by_key[need[0]]) & set(by_key[need[1]]) & set(by_key[need[2]])
     keys = sorted(keys)
     if not keys:
         return None
-    h1 = np.stack([by_key[1][k] for k in keys])
-    h2 = np.stack([by_key[2][k] for k in keys])
-    h3 = np.stack([by_key[3][k] for k in keys])
+    h1 = np.stack([by_key[need[0]][k] for k in keys])
+    h2 = np.stack([by_key[need[1]][k] for k in keys])
+    h3 = np.stack([by_key[need[2]][k] for k in keys])
     sq = np.array([k[0] for k in keys], dtype=np.int32)
     pp = np.array([k[1] for k in keys], dtype=np.int32)
     tt = np.array([k[2] for k in keys], dtype=np.int32)
