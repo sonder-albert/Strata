@@ -4518,4 +4518,10 @@ checkpoint; trained adapters (Floodgates line) are the only spec-depth path.
 4. **T2 降级为已完成项**;优先序更新为:**T1 D-cut 第一**(唯一绕过字节下限的路,前置 q53 校准数据)→ **T4 single-sync/concurrent-encoder 上调第二**(nano 真正领先项,攻击 48-visit 串行 dispatch 链;前置用 INK_TIMELINE/SEGPROF 量化自己的气泡)→ T3 MMA 第三。
 5. **`INK_MOE_FUSE` 不是免费的**:q30 受控 A/B(spec-on solo GEN)实测 fuseoff 30.56 tok/s vs fuseon 13.58 tok/s(**0.44×,显著回退**),witness 确认非 vacuous。fused park/drain 协议正确但 kernel 内串行化代价远超 gu/dn barrier 节省——**禁止作为优化方向再试;消 barrier 的正解是 T4 的并发 encoder/静态依赖调度,不是 in-kernel 原子协议**。
 6. x-staging(`INK_MOE_XSTG`)方向正确但静态证据不支持它是主因(M=1 已付同样放大率且吻合纯 DRAM 账),只值一次小修后 A/B,量级预期个位数百分比。
+## one-loop 数据管线首轮测量修正(2026-12-01)
+
+- **tag 语义 bug 已修正并收回旧数字**:INK_HTAP 的 tag 是 visits 列表的目标下标不是 pass 编号;wave36 一度引用的 "pass1→final cos 0.8817" 实为 shallow(v6)→pass1-exit 的错误配对,正式收回。修正后:flyingstart 跨 token 线性暖启动对持久性基线的提升仅 +0.010(且谱半径 0.9928 无收敛红利),**flyingstart_viable=FALSE 结论不变且更稳**。
+- **one-loop 线性地板**:tools/oneloop_dataset_build.py(seq 感知分割)已落地并抽出 v1 数据集 2467 triples(research/oneloop/oneloop_tap_v1.npz)。shuffle 80/20 下 ridge pass1→pass2 同 token cos 0.52-0.64(对持久性 0.11),CPU pointwise MLP 探针 0.595——非线性增益存在但微弱,**决定性变量是序列上下文**(论文的 masked-attention 是跨 token 的;pointwise 信息理论上不够)。结论:one-loop 方向不死但门槛抬高——必须先用 gen512+ 的序列窗口数据验证带上下文的非线性预测器能 >>0.9 cosine,再谈引擎接入。
+- **D-cut 首轮离线校准**(opd-a-smoke verrow 1464 行):位置接受率 i0=0.33/i1=0.43/i2=0.39;25.8% verify 行花在首个拒绝之后(纯浪费);按 M1 Max 成本模型 r*=2 效率最高(0.0443 tok/ms vs r=8 的 0.0286)。**注意**:该数据来自 OPD-A 上下文污染实验流量,接受率失真偏低,不可直接用作生产曲线——q53 的正常流量采集仍是必需品。但 25% 级的尾部浪费规模确认了 D-cut 立项价值。
+
 15. **ctrlgate kv=on rollout 的 kind1/2 零梯度是协议自洽,不是 bug**(2026-12-01 witness 验证):2-rollout 协议把 pass0/1/2 的 k/v 全部替换为 pass-2 原生计算值,旁路了 k/v message gate——kind1/2 bias 梯度在 kv_prob=1.0 下恒零。**关键洞察**:部署时 kind1/2 保持零=无注入,k/v 路径数据流与 kv=on rollout 同分布(decode cache 本就是 pass-2 所写值,kv_subst 正是对这个 cache 语义的忠实模拟),train/deploy 分布一致。学习家族=kind0(q)+kind3(mlp)。若未来证据显示 k/v 门偏置有收益,需要 kv_prob=0.5 混合训练作 follow-up。half-nonzero 0.5 的精确比例是结构特征,不是训练失败。
