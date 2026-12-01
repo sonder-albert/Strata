@@ -591,3 +591,9 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 
 - **q67/68/70 死链修复**:q67 gate 原本等 q66(Zeno KLD 腿),但 q66 随 q50 冻结从未实现——noloop canonical 尾巴会永远死等。已 rewire q67 → q65 并重启 screen。q70(run5 canonical, gsm8k_env 变量名同步修正)链 q68 后,不动。
 - **run5 训练数据复盘**(train_run5w31r.log):step0-9 reward 0.32→0.42 趋势上行,cap_hit ~0,loop rows think_tok_mean 262→378,无 runaway。run5w31r = run5w31-step55 resume + 10 步,总计 65 步。run6 是否继续等 q70 canonical paired 判决。
+
+## 2026-12-02 01:20 q53 D-cut calibration 出数 + q52redo2 链修复
+
+- **q53 完成**(verrow 3906 行,899 chains):r\* = **2**(eff 0.0779 tok/ms @ t_draft=8ms)。pos acceptance:i0=0.707, i1=0.571, i2=0.5, i3=0——接受率随深度急剧衰减,dspark 深链无价值。waste-beyond-first-reject 仅 0.6%。校准首次跑挂因 argparse `--costs "-10.2,..."` 首值负号被当 flag,`=` 形式重跑成功;脚本 bug 未修(q53 已 done,留待下次)。注意 cost r=1 = -10.2ms 是 fit 截距伪影,解释需谨慎。
+- **Hooke vsl repack 修复已推送**(523f6e181):in-section pad_4k 膨胀 byte_length 的根因;sec3/4/5 byte-identical 验证。q52redo2 已武装(链 q53 后),q54 re-gate 到 q52redo2 避免 GPU 竞态。
+- **dspark-distill Kaggle 收割中**:mtp_ft.safetensors 606MB 已落地 dspark-distill-harvest/,distill_windows.npz(>2GB)下载中。q57 需要 mtp_ft 才能跑 live acceptance A/B。
