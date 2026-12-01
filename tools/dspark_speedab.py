@@ -30,7 +30,7 @@ def build_prompts(tok):
     out.append(('code', tok.encode(code), 350))
     return out
 
-def run_pack(model, prompts, parallel=4, max_ctx=4096, extra_env=None):
+def run_pack(model, prompts, parallel=4, max_ctx=4096, extra_env=None, draft='on'):
     env = dict(os.environ)
     env['STRATA_METAL_KEEPALIVE_MS'] = '0'
     if extra_env:
@@ -39,7 +39,7 @@ def run_pack(model, prompts, parallel=4, max_ctx=4096, extra_env=None):
     # emit one-shot witness lines there, and a gate that cannot observe its own
     # activation is not a gate (vacuity lesson: q13/q47 audit 2026-11-30).
     errlog = tempfile.NamedTemporaryFile(mode='w+', prefix='speedab_stderr_', suffix='.log', delete=False)
-    p = gpu_lock.popen([EXE, '--serve', '--native', model, '--draft', 'on',
+    p = gpu_lock.popen([EXE, '--serve', '--native', model, '--draft', draft,
                         '--parallel', str(parallel), '--max-context', str(max_ctx)],
                        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                        stderr=errlog, text=True, env=env)
@@ -115,6 +115,8 @@ def main():
     ap.add_argument('--out', default='')
     ap.add_argument('--a-env', default='', help='comma-separated KEY=VAL pairs for leg A')
     ap.add_argument('--b-env', default='', help='comma-separated KEY=VAL pairs for leg B')
+    ap.add_argument('--a-draft', default='on', help='draft mode for leg A (on/off)')
+    ap.add_argument('--b-draft', default='on', help='draft mode for leg B (on/off)')
     args = ap.parse_args()
     def parse_env(s):
         out = {}
@@ -126,20 +128,20 @@ def main():
     from transformers import AutoTokenizer
     tok = AutoTokenizer.from_pretrained(TOKD)
     prompts = build_prompts(tok)
-    def run_retry(model, env_kv, label):
+    def run_retry(model, env_kv, label, draft='on'):
         # transient startup contention (parallel queue legs racing the same GPU) can
         # cost the first READY window; one retry after a settle beats a vacuous INVALID.
         for attempt in range(2):
-            r = run_pack(model, prompts, extra_env=env_kv)
+            r = run_pack(model, prompts, extra_env=env_kv, draft=draft)
             if r:
                 return r
             print(f'{label} no-ready attempt {attempt + 1}; settling 45s before retry', flush=True)
             time.sleep(45)
         return None
     print('running A:', args.a, flush=True)
-    ra = run_retry(args.a, parse_env(args.a_env), 'A')
+    ra = run_retry(args.a, parse_env(args.a_env), 'A', draft=args.a_draft)
     print('running B:', args.b, flush=True)
-    rb = run_retry(args.b, parse_env(args.b_env), 'B')
+    rb = run_retry(args.b, parse_env(args.b_env), 'B', draft=args.b_draft)
     if not ra or not rb:
         print('ABORT: engine no-ready')
         sys.exit(1)
