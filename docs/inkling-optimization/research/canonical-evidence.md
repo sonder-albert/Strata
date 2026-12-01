@@ -209,6 +209,22 @@ Production verdict pending: q54 fold+A/B (chains after q53 in the GPU queue). Ac
 pre-registration: quality-neutral on canonical bench, then speed/neutrality tradeoff measured.
 
 
+## q57 dspark-ft live verdict — DONE (2026-12-02 04:10): REGRESSION, draft not for production
+
+Live-engine speedab (production traffic, byte-divergence expected):
+base sq10 acc_rate **0.638** tok/s 11.09 vs sq10-dsparkft **0.394** tok/s 9.34 — speedup 0.84,
+acceptance **−24.3pp**. Coverage-collapse repeats the queue11 pattern: offer rate rises
+(0.60→0.72) but hit rate craters. Positional acceptance (verrow): base i0-i3 0.62/0.59/0.66/0.68
+vs ft 0.36/0.42/0.46/0.26 — ft is worse AT EVERY depth. The teacher-forced offline improvement
+(pos0 0.42→0.498) again failed to transfer to live autoregressive chains — same reversal as
+dspark-distill. **Root-cause hypothesis remains distribution shift in the self-fed context**:
+offline anchors use teacher-forced context, live chains feed the drafter its own accepted past.
+**The drafter family is NOT production-ready in any variant we control.** Meanwhile nanoattention
+achieves mean_step 4.64 with the official incoai DFlash2 weights on the original NVFP4 checkpoint —
+the headroom is real, our access path (repack+distill chain) is what's broken.
+Draft-alignment decision input for the final phase: evaluate official-weight direct ingestion
+(engine-native MXFP8 read) vs continued distillation.
+
 ## affine/gateA re-adjudication on v2 pass-exit data — DONE (2026-12-02 04:05): BOTH DEAD
 
 seq-split honest generalization test (v2 dataset, tags 4/5/6 true pass outputs):
