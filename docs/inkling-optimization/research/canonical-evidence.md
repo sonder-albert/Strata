@@ -333,3 +333,24 @@ noloop noparse 行（details 内 21/200 可检）的 300 字符 tail **全部是
    cap 型）；sq10 的 32.8% 中相当比例才是 ramble 型。q31a 原始 details 未留存，
    ramble/cap 比例不可回溯，记录为 q43 判决的已知不确定性（不影响 sq10 vs unbound
    的相对判决，两者同协议同 cap）。
+
+## q44 noloop 判决 — DONE (2026-12-01 16:33): **ADOPT 成立，noloop-sq10 成为新生产候选**
+
+GSM8K canonical n150（chat0.9 + boxed + gen4096 + temp0.6，与 q42/既有 canonical 同协议）：
+
+| model | strict | number | coverage |
+|---|---|---|---|
+| hybrid (x-base-trunk-unbound-exp) | 83.3% | 97.3% | — |
+| unbound-v3-sq10 | 85.3% | 98.0% | — |
+| **noloop-sq10** | **86.7%** (130/150) | **98.0%** | 1.0 |
+
+预注册门复核：MMLU noparse 11.0% ≤ 15% ✅；GSM8K strict 86.7% ≥ 80% ✅
+（且高于 hybrid 83.3% 达 3.4pp，越过 ±3pp 噪声带上缘；number 98.0% 与 unbound 持平）。
+strict-number 12pp 差是格式纪律（boxed 收尾）问题不是知识问题——与 cap_hit 17.4%
+一致（思考在 cap 处截断、boxed 行未产出）。tok/s 37.5（dspark on）。
+
+**判决：ADOPT。** noloop-sq10（raspy135 anti-loop rank-8 LoRA merge 进 120 BF16 attn
+矩阵）替代 hybrid 成为生产候选与后续 A/B 的对照基线。后续质量改进应优先攻击
+格式纪律（cap 截断 boxed 缺失）而非知识或终止——run5 的 answer-anchor reward
+正好对这个缺口。think 长度分布对比待 ARC-C/后续 canonical 的 gen_tokens 字段
+（mc_eval 已于今日补齐该字段；本轮 MMLU 未含）。
