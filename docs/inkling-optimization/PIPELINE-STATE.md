@@ -4,6 +4,24 @@ Updated 2026-11-30 21:50. Standing order: arch mods+adaptation → prompt/trajec
 capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 >20GB train → cloud (Kaggle now, rented platform pending); Muon everywhere.
 
+## 2026-12-02 delta 2 (03:45)
+
+- **v2-upgrade CPU 管线 COMPLETE**：hf-noloop-v2 下载修复（aria2 bitfield 解析错位 1 字节导致
+  错补——改用文件内零洞真值扫描，982 个零 piece 全部用双源 range 补齐并重扫验证 0 残留）。
+  **v2 编辑集实测 = 127 张量**（L6-23 × 7 族 + 层 3 gate_attn 单点 rel=0.24 重编辑异常——
+  raspy135 声称的 126 矩阵误差 1，层 3 的额外编辑是模型卡未记录的新发现）。
+  apply verify：字节重算等值 1.00000000，负对照 untouched 张量 byte-identical。
+  merged_run5_noloopv2 就绪。q75 GPU 腿 armed（pack + MMLU/GSM8K + ctrlgate 变体四连）。
+- **ctrlgate q54 verdict 入库**：strict +4.0pp（71.3 vs 67.3）、acc_rate +23.8pp、
+  draft-on 效率 +30%（q53 cost model 重估）。i3 后 acceptance=0 硬墙确认 draft 深位置质量
+  是下一阶段头号目标。eval harness 增加 EXTRA_FLAGS 透传。
+- **memwatch 三次实战拦截全部有效**：bf16 整量加载（x2）+ engram fetcher 内存膨胀（x1）。
+  教训：numpy 大块转换必须用子块+显式释放，malloc 碎片化会让 RSS 涨到算术值 3 倍。
+- **q55 手动核销**：parse 阶段 artifact-copy bug 但数据完整（timeline_summary.txt 已救回）。
+  头条发现：**rms_norm 合计 ~9ms/52ms pass（17%）是第二大成本中心**，仅次于 unembed。
+  链路已恢复流动。
+- 磁盘：trash 45GB 死包（vsl24k 对、bf16ctrl-broken、run4）。剩余 109GB。
+
 ## 2026-12-02 delta (02:30)
 
 - **22:19 重启事故根因闭环**：bf16 teacher 整量加载（52GB > 32GB RAM）谋杀整机。
