@@ -76,10 +76,16 @@ def run_pack(model, prompts, parallel=4, max_ctx=4096, extra_env=None):
         elif parts and parts[0] == 'DONE' and len(parts) >= 9:
             rid = parts[1]
             # DONE rid generated prompt_len prompt_ms dec_ms reason drafts_accepted drafts_offered reused
+            # indices: 0=DONE 1=rid 2=generated 3=prompt_len 4=prompt_ms 5=dec_ms
+            # 6=reason 7=accepted 8=offered 9=reused.
+            # (2026-12-01 audit: this was off-by-one — accepted read parts[6]=reason,
+            # so int() raised, meta became parse_fail, and every speed/acceptance
+            # number in the report was silently 0 while byte-identity still passed.
+            # q47's first run was vacuous for exactly this reason.)
             try:
                 meta[rid] = {
-                    'generated': int(parts[2]), 'dec_ms': float(parts[4]),
-                    'accepted': int(parts[6]), 'offered': int(parts[7]),
+                    'generated': int(parts[2]), 'dec_ms': float(parts[5]),
+                    'accepted': int(parts[7]), 'offered': int(parts[8]),
                 }
             except Exception:
                 meta[rid] = {'parse_fail': line.strip()[:100]}
@@ -156,6 +162,19 @@ def main():
             'speedup': None, 'acceptance_gain': None,
         }
     }
+    # vacuity gate: if every DONE line failed to parse or no tokens were generated,
+    # the speed/acceptance numbers are meaningless zeros — report loudly instead of
+    # letting a downstream verdict consume them (iron rule: a gate that can't fail
+    # is not a gate).
+    parse_failures = sum(1 for v in list(ra['meta'].values()) + list(rb['meta'].values())
+                         if 'parse_fail' in v)
+    report['parse_failures'] = parse_failures
+    report['vacuous'] = (parse_failures > 0
+                         or report['a']['tokens'] == 0
+                         or report['b']['tokens'] == 0)
+    if report['vacuous']:
+        print('WARNING: vacuous measurement — parse_failures=%d tokens_a=%d tokens_b=%d'
+              % (parse_failures, report['a']['tokens'], report['b']['tokens']), flush=True)
     if report['a']['tok_per_s'] > 0:
         report['gate']['speedup'] = report['b']['tok_per_s'] / report['a']['tok_per_s']
     report['gate']['acceptance_gain'] = report['b']['acc_rate'] - report['a']['acc_rate']
