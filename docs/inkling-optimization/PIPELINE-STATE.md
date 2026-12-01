@@ -4,6 +4,36 @@ Updated 2026-11-30 21:50. Standing order: arch mods+adaptation → prompt/trajec
 capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 >20GB train → cloud (Kaggle now, rented platform pending); Muon everywhere.
 
+## 2026-12-02 delta 3 (07:10, post-freeze recovery)
+
+- **watchdog-reset postmortem corrected**: two different incidents conflated.
+  The 22:19 manual reboot followed the swap-stall (memwatch documented);
+  the 22:40 watchdog hard-reset (wdog+reset_in1) happened AFTER GPU jobs
+  auto-resumed post-boot — sustained Metal inference re-wedged the M1 Max GPU
+  within 20 minutes of boot. Iron rule now enforced in code: gpurun.py is the
+  ONLY local GPU entry (lock + pre/post MPS probe + 30min cap + cooldown).
+  All bare gpu_queueNN.sh legs killed; no resident --serve ever again.
+- **4x SIGSEGV evidence chain**: identical crashes 02:37-02:42 in
+  mtl::encode <- run_graph_seg <- forward_batch <- forward_batch_cand
+  <- merged-verify lambda, serve was running --draft off. Null deref in
+  dispatch construction on the cand path. Averroes owns static analysis.
+- **v2 lane complete**: hf-noloop-v2 mtp.safetensors byte-complete (635.8MB
+  verified vs header); merged_run5_noloopv2_direct packed ->
+  run5-noloopv2-sq10.strata (17.5GB). GPU canonical bench queued behind
+  gpurun once the SEGV analysis lands (crash fix first — same binary family).
+- **Baidu A800 harvest**: ctrlgate_adapter.pdparams (1.7MB, loss 7.30->5.60
+  over 1220 steps, monotone) + engram_adapter.pdparams (56MB) pulled to
+  aistudio/artifacts/. Free-CPU-instance channel verified live (token refresh
+  fixed the 403). Kaggle 30h weekly quota EXHAUSTED — loopgate/ctrlgate/
+  engram kernels cancelled-by-quota, not failed; lanes migrate to
+  ModelScope/Baidu/Tinker.
+- **Baidu engram probe verdict (local, negative)**: exact-vs-base mean
+  -0.0014 nats/token, 2/6 texts hurt — cold-start table injection is noise.
+  Engram gains must come from trained adapters, not cold tables.
+- **open**: ctrlgate adapter trained only 1220 steps (instance died) —
+  resume training on ModelScope/Baidu free lanes; instance-start for
+  ModelScope is user-gated (manual click).
+
 ## 2026-12-02 delta 2 (03:45)
 
 - **v2-upgrade CPU 管线 COMPLETE**：hf-noloop-v2 下载修复（aria2 bitfield 解析错位 1 字节导致
