@@ -414,3 +414,38 @@ ride the exact rows the main trunk reads for its own tokens; any draft form that
 second read pass over the same weights (e.g. a separate shallow pre-pass per request) is
 structurally disqualified at high concurrency. This is the batch-scale counterpart of the
 single-request marginal-cost analysis already in this document.
+
+## 2026-12-01 update 8: nanoattention single-sync 解剖 + repair-forward 处置判决
+
+来源：research/nanoattention-pipeline-anatomy.md（Zeno，f90a5e8 行号级引用）。
+
+**架构判决**：nanoattention 152 tok/s 的全部秘密 = 形状静态化（mask padding 替代
+accept-dependent 形状）+ device 侧 acceptance（pipe_state）+ 单 command buffer
+一次 host wait + 早 flush。我们 audit 过的 cycle 内 round-trip 数与他们同级，
+**真正的结构差异是 hidden-injection drafter 不交 token-replay 的 repair 税**：
+capture_buf 前 kept 行天然是正确的 correction 后 trunk hidden，partial accept
+后零重算，trunk rewind 是纯逻辑指针回退（exec.zig:1011-1027，覆写先于读）。
+
+**repair-forward 处置（两级）**：
+- 短期（token-replay drafter 存续期）：`INK_SPEC_DEFER_REPAIR` 实验（实现中，
+  Ampere）——partial accept 后跳过独立 M=1 repair forward，correction token
+  留作下一 cycle 的 row0 输入（position+输入相同的 capture_taps 覆写天然修复
+  poisoned tap），代价仅 draft 质量。emission 序列逐字节不变的 losslessness
+  论证见实现注释。mock 回归强制双模式 token 流 byte-identical。
+- 治本：DFlash2 hidden-injection 复训路线（draft-alignment-plan.md，DAgger 硬
+  要求）。解剖确认这是 repair forward 的**唯一**根治路径——不是工程优化问题，
+  是 drafter 架构选择问题。DFlash2 迁移成功后 repair forward 自然死亡。
+
+**采纳队列修订**（替代 update7 末尾的行动序）：
+1. 早 flush（dispatch 阈值分段 commit，exec.zig:1283-1294 模式）——零风险半天
+2. finishWaitSplit 分段计时——D-cut 成本模型输入，半天
+3. D-cut 在线 verify 深度（dflash2.zig:177-274 照抄：survival 幂次、EMA α=0.25
+   成本表、单调性 clamp、γ 在线校准 [0.25,4]）——q53 校准腿已在 GPU 队列
+4. verify 形状静态化 + mask padding（1-2 天，pipeline 化前提）
+5. GPU 侧 acceptance kernel + pipe_state（3-5 天，23 行 metal kernel + _dyn 变体）
+6. 性能投机失败计数器自动回退（exec.zig:4066-4069 模式，1 天）
+7. rewind 逻辑指针化（2-3 天，需先解决 conv/recurrent state 覆写语义验证）
+
+**d2_gate 旁证**：非 spec decode 的 token 间重叠（下一 token forward 编码在
+shared-event gate 后）值得作为 no-spec 保底收益项，独立排队。
+
