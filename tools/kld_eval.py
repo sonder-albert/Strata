@@ -18,6 +18,12 @@ PROVIDER STATUS (2026-11-30 investigation, do not re-derive):
              AutoModelForImageTextToText -> AutoModelForCausalLM fallback.
              CPU (default) or --device mps|cuda. NO GPU is touched unless the
              caller explicitly passes --device.
+  - torch-stream : implemented (2026-12-02). PACKED NVFP4 checkpoint (hf-orig)
+             with per-layer streamed expert dequant — the memory-safe replacement
+             for the bf16 torch teacher, which needs ~50GB+ and memory-murdered
+             this machine once (watchdog hard reboot 2026-12-01). CPU-only;
+             same iter_logits chunk+KV contract as torch. See tools/stream_teacher.py
+             and docs/inkling-optimization/nvfp4-torch/STREAM-TEACHER-VALIDATION.md.
   - strata : implemented (2026-11-30). Drives the serve binary's opt-in SCORE
              command (engine/src/inkling2/ink_serve.h, commit e14dde178):
                SCORE <req_id> [topk=N] <ids>
@@ -1116,9 +1122,11 @@ def main():
     ap.add_argument('--student', default='', help='HF checkpoint dir of the student model; empty + --self-check = teacher')
     ap.add_argument('--provider', default='torch', choices=['torch', 'strata'],
                     help='default logits backend for BOTH sides; strata drives the serve SCORE channel')
-    ap.add_argument('--teacher-provider', default='', choices=['', 'torch', 'strata'],
-                    help='override backend for the teacher side only (mixed mode, e.g. torch teacher + strata student)')
-    ap.add_argument('--student-provider', default='', choices=['', 'torch', 'strata'],
+    ap.add_argument('--teacher-provider', default='', choices=['', 'torch', 'torch-stream', 'strata'],
+                    help='override backend for the teacher side only (mixed mode, e.g. torch-stream teacher + strata student). '
+                         'torch-stream loads the PACKED NVFP4 checkpoint (hf-orig) and streams expert dequant '
+                         'per layer — the memory-safe replacement for the bf16 torch teacher (see stream_teacher.py)')
+    ap.add_argument('--student-provider', default='', choices=['', 'torch', 'torch-stream', 'strata'],
                     help='override backend for the student side only')
     ap.add_argument('--topk', type=int, default=64,
                     help='SCORE top-K per position (engine clamps to 128); also the dense-side extraction K in sparse mode')
@@ -1195,6 +1203,11 @@ def main():
 
     teacher_prov = args.teacher_provider or args.provider
     student_prov = args.student_provider or args.provider
+    if args.self_check and not args.student_provider and args.teacher_provider:
+        # self-check means student := teacher; it must use the same backend,
+        # otherwise we compare two different provider implementations (and the
+        # default torch provider cannot even load a packed NVFP4 checkpoint)
+        student_prov = teacher_prov
     for label, prov, ckpt in (('teacher', teacher_prov, args.teacher), ('student', student_prov, student_ckpt)):
         if prov == 'strata' and os.path.isdir(ckpt):
             sys.stderr.write('FATAL: --%s-provider strata but %s (%s) is a directory — strata takes a .strata model file\n'
@@ -1224,6 +1237,9 @@ def main():
             return StrataProvider(ckpt, exe=args.strata_exe, topk=args.topk,
                                   max_context=args.max_context, use_gpu_lock=not args.no_engine_lock,
                                   engine_chunk=args.engine_chunk)
+        if prov == 'torch-stream':
+            import stream_teacher
+            return stream_teacher.TorchStreamProvider(ckpt, chunk=args.chunk)
         return TorchProvider(ckpt, device=args.device, chunk=args.chunk)
 
     same_object = (os.path.abspath(student_ckpt) == os.path.abspath(args.teacher))
@@ -1248,8 +1264,8 @@ def main():
     def score_one_row(ids, dom, acc, row_id):
         if interleaved:
             if sparse_mode:
-                t_dense = teacher.iter_logits(ids) if teacher_prov == 'torch' else None
-                s_dense = student.iter_logits(ids) if student_prov == 'torch' else None
+                t_dense = teacher.iter_logits(ids) if teacher_prov in ('torch', 'torch-stream') else None
+                s_dense = student.iter_logits(ids) if student_prov in ('torch', 'torch-stream') else None
                 t_sparse = sparse_stream(teacher, teacher_prov, t_dense, ids)
                 if teacher is student and teacher_prov == 'strata':
                     # One serve instance is strictly serial: interleaving two live
@@ -1286,7 +1302,7 @@ def main():
             else:
                 print('  [cache hit] teacher row %s' % row_id, flush=True)
             if sparse_mode:
-                s_dense = student.iter_logits(ids) if student_prov == 'torch' else None
+                s_dense = student.iter_logits(ids) if student_prov in ('torch', 'torch-stream') else None
                 compare_row_sparse(adapt_dense_rows(iter_cached_chunks(cached, args.chunk), dense_extract_k),
                                    sparse_stream(student, student_prov, s_dense, ids),
                                    ids, acc, witness_rows=witness_rows, row_id=row_id,

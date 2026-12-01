@@ -63,9 +63,22 @@ def dequant_mxfp8(weight_f8, scale_u8, out_dtype=torch.float32, device=None):
 
 
 def interleave_gate_up(w13):
-    """w13 [E, 2*inter, hid] in checkpoint order -> gate_up_proj layout:
-    row 2i <- w13 row i (gate), row 2i+1 <- w13 row inter+i (up).
-    Inverse of the Interleave(dim=1) conversion op. Verified against transformers reference."""
+    """WRONG PERMUTATION — do not use for runtime gate_up_proj (2026-12-02 finding).
+
+    The checkpoint's w13 rows are interleaved (even = gate, odd = up), and
+    transformers' Interleave(dim=1) conversion DE-interleaves them into
+    gate-first layout: runtime row r <- ckpt row 2r (r < inter), row inter+r <-
+    ckpt row 2r+1. This function re-interleaves instead, scrambling gate/up
+    rows — feeding its output to SwiGLU pairs wrong rows and produces garbage
+    logits (no "Paris", ppl 325). Proven by zero-memory capture of the true
+    transformers post-Interleave param (refconvert_L0_gateup_postinterleave.pt);
+    the correct de-interleave is stream_teacher.dequant_layer_to. Kept here
+    only because GPU-side consumers may depend on its exact behavior; the
+    "verified" claim in the original docstring covered the raw dequant math,
+    never this permutation.
+
+    w13 [E, 2*inter, hid] in checkpoint order -> gate_up_proj layout:
+    row 2i <- w13 row i (gate), row 2i+1 <- w13 row inter+i (up)."""
     E, two_i, hid = w13.shape
     inter = two_i // 2
     gate, up = w13[:, :inter], w13[:, inter:]
