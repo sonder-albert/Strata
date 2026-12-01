@@ -149,6 +149,36 @@ public:
     // INK_TEST_DSPARK=1 (wired by Engine(dspark=True)): a deterministic drafter that predicts the
     // mock model's own argmax chain — every draft is accepted, which exercises the merged-verify
     // machinery (chain draft, batched verify rows, per-slot emit, draft counters) without a GPU.
+    // INK_TEST_DSPARK_ERRATICS=<comma ordinals>: on these per-slot draft-call ordinals the second
+    // draft token (out[1]) is offset by +1, so row 1 of the verify batch diverges from its input
+    // chain — a partial accept at i=1 (draft 0 accepted, correction at i=1), which is exactly the
+    // dsp_ctx repair / INK_SPEC_DEFER_REPAIR path. Corrupting out[1] rather than out[0] keeps the
+    // accept/reject mix realistic (one accepted draft before the first divergence). The corrupted
+    // token is never emitted (only the verify winner is), so the token stream stays the true
+    // argmax chain — only its distribution across verify cycles changes, which is precisely what
+    // the defer-repair A/B harness measures. Draft-call depth can fall below 2 near the max_new
+    // tail; the out[1] write is then dead (never read by the caller) and that cycle simply has no
+    // erratic effect.
+    static std::vector<int> erratic_ordinals() {
+        static const std::vector<int> v = [] {
+            std::vector<int> out;
+            const char* e = std::getenv("INK_TEST_DSPARK_ERRATICS");
+            if (!e) return out;
+            std::string s = e;
+            size_t p = 0;
+            while (p < s.size()) {
+                char* ee = nullptr;
+                long x = std::strtol(s.c_str() + p, &ee, 10);
+                if (ee == s.c_str() + p) break;
+                out.push_back((int)x);
+                p = static_cast<size_t>(ee - s.c_str());
+                if (p < s.size() && s[p] == ',') ++p;
+            }
+            return out;
+        }();
+        return v;
+    }
+    int draft_calls[2] = {};
     bool dspark_enabled() const { return std::getenv("INK_TEST_DSPARK") != nullptr; }
     bool dspark_ready() const override { return dspark_enabled(); }
     int dspark_draft(int slot, int32_t anchor_tok, int anchor_pos, int max_draft,
@@ -159,9 +189,30 @@ public:
             r = r * 131 + (i == 0 ? anchor_tok : out[i - 1]);
             out[i] = predict(r);
         }
+        const int ordinal = draft_calls[slot]++;
+        const std::vector<int>& erratics = erratic_ordinals();
+        if (max_draft >= 2 && std::find(erratics.begin(), erratics.end(), ordinal) != erratics.end())
+            out[1] += 1;
         return max_draft;
     }
-    void rollback_slot(int s, int keep_len) override { position[s] = keep_len; }
+    // Position reset alone is not a faithful model of the real backend's overwrite semantics:
+    // the real trunk keeps state per position, so rows fed-then-rolled-back become unobservable
+    // once the correct tokens are re-fed at the same positions (idempotent overwrite — the
+    // nanoattention pipeline analysis confirms no physical rewind exists or is needed there).
+    // A pure running hash would instead remember the junk rows forever, so every downstream
+    // winner would depend on draft accidents that the real model provably forgets. Replaying
+    // the committed prefix here gives the mock exactly that forget-and-overwrite semantics:
+    // recurrent state becomes a pure function of global[0..keep_len-1], and re-feeding correct
+    // tokens at rolled-back positions reproduces bit-identical states. Without this, repeated
+    // partial accepts (INK_TEST_DSPARK_ERRATICS) can never produce byte-identical streams under
+    // INK_SPEC_DEFER_REPAIR on/off, because the two modes' chains shift by one token per partial
+    // accept and the injected corruption lands at different absolute positions.
+    void rollback_slot(int s, int keep_len) override {
+        position[s] = keep_len;
+        uint64_t r = 0;
+        for (int i = 0; i < keep_len; ++i) r = r * 131 + global[s][i];
+        recurrent[s] = r;
+    }
 
     // Serve-side copy-proposal verify (INK_COPY_PROP=1): the host matcher in ink_serve.h proposes a
     // suffix repeat; the backend verifies it like dspark rows. Simulate with the same recurrent

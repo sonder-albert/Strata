@@ -1355,6 +1355,168 @@ class EmakAdaptiveK(unittest.TestCase):
             self.assertIn("pass=solo", err)
 
 
+class DeferRepair(unittest.TestCase):
+    """INK_SPEC_DEFER_REPAIR=1 deferred dsp_ctx repair (the experiment that removes the only
+    standalone M=1 weight pass from the spec decode loop).
+
+    INK_TEST_DSPARK_ERRATICS=<ordinals> makes the mock drafter corrupt its SECOND draft token
+    on the listed per-slot draft-call ordinals, forcing partial accepts (draft 0 accepted,
+    correction at i=1) — exactly the path where the baseline runs the repair forward and the
+    defer mode skips it. The losslessness gate: the emitted token stream is byte-identical
+    with defer on and off, because next cycle's anchor row re-feeds the same correction token
+    at the same position (idempotent overwrite, same state, same winner). The witness line is
+    the anti-vacuity observable: no witness, no valid A/B leg. The drafts counters in DONE
+    prove rejects actually happened (accepted < offered) — without them a vacuous run where
+    the erratic injection silently failed would pass the stream comparison.
+
+    Note on mock fidelity: the gate relies on the rollback_slot recurrent replay in the mock
+    backend (state as a pure function of the committed prefix). Before that fix the mock's
+    running hash remembered rolled-back junk forever, so any repeated partial accept diverged
+    the streams for reasons the real model does not have."""
+
+    SHORT = list(range(30, 50))
+
+    def _spawn(self, env_extra):
+        import os as _os
+        env = dict(_os.environ)
+        env["INK_TEST_DSPARK"] = "1"
+        env["INK_TEST_DSPARK_ERRATICS"] = "0,2,4"
+        env.update(env_extra)
+        p = subprocess.Popen([ENGINE], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, env=env)
+        while True:
+            line = p.stdout.readline()
+            if line.startswith("READY "):
+                break
+            if not line:
+                raise AssertionError("engine exited before READY")
+        return p
+
+    def _close(self, p):
+        p.stdin.write("QUIT\n")
+        p.stdin.flush()
+        p.stdin.close()
+        p.wait(timeout=10)
+        err = p.stderr.read()
+        p.stdout.close()
+        p.stderr.close()
+        self.assertEqual(p.returncode, 0, f"engine exit {p.returncode}")
+        return err
+
+    def _gen_solo(self, env_extra, ids, n):
+        p = self._spawn(env_extra)
+        toks, done = [], None
+        p.stdin.write(f"GEN {n} " + ",".join(map(str, ids)) + "\n")
+        p.stdin.flush()
+        while True:
+            line = p.stdout.readline()
+            if not line:
+                break
+            if line.startswith("T "):
+                toks.append(int(line.split()[1]))
+            if line.startswith("DONE "):
+                done = line.strip()
+                break
+        err = self._close(p)
+        return toks, done, err
+
+    def test_solo_stream_byte_identical_and_witness_gated(self):
+        """Core losslessness regression gate on the single-slot spec path: erratic partial
+        accepts, defer off vs on — the token stream must match byte for byte, the defer leg
+        must print the one-shot witness, the baseline leg must not."""
+        t_off, done_off, err_off = self._gen_solo({}, self.SHORT, 40)
+        t_on, done_on, err_on = self._gen_solo({"INK_SPEC_DEFER_REPAIR": "1"}, self.SHORT, 40)
+        self.assertEqual(len(t_off), 40)
+        self.assertEqual(t_off, t_on,
+                         "deferred repair changed the emission stream — losslessness violated")
+        self.assertIn("[defer-repair] first deferred partial-accept slot=0", err_on)
+        self.assertNotIn("[defer-repair]", err_off)
+        # anti-vacuity: rejects must actually have happened in both legs, otherwise the
+        # erratic injection silently failed and the comparison proves nothing.
+        import re as _re
+        for done, label in [(done_off, "baseline"), (done_on, "defer")]:
+            m = _re.search(r"length (\d+) (\d+)", done)   # DONE ... length accepted offered reused
+            self.assertIsNotNone(m, f"{label}: DONE line missing drafts counters: {done}")
+            self.assertLess(int(m.group(1)), int(m.group(2)),
+                            f"{label}: no draft rejected — erratic injection vacuous: {done}")
+
+    def test_defer_does_not_repair_without_erratics(self):
+        """With the perfect drafter every draft is accepted and the repair path never fires:
+        the witness must stay absent even with defer on, and the stream stays the plain
+        argmax chain — the deferred branch must not alter full-accept cycles."""
+        import os as _os
+        env = dict(_os.environ)
+        env["INK_TEST_DSPARK"] = "1"
+        env["INK_SPEC_DEFER_REPAIR"] = "1"
+        p = subprocess.Popen([ENGINE], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, env=env)
+        while True:
+            line = p.stdout.readline()
+            if line.startswith("READY "):
+                break
+            if not line:
+                raise AssertionError("engine exited before READY")
+        toks = []
+        p.stdin.write("GEN 20 " + ",".join(map(str, self.SHORT)) + "\n")
+        p.stdin.flush()
+        while True:
+            line = p.stdout.readline()
+            if not line or line.startswith("DONE "):
+                break
+            if line.startswith("T "):
+                toks.append(int(line.split()[1]))
+        err = self._close(p)
+        self.assertEqual(len(toks), 20)
+        self.assertNotIn("[defer-repair]", err)
+
+    def test_merged_stream_byte_identical_and_witness_gated(self):
+        """Same losslessness gate on the merged multi-slot verify path: two slots decoding
+        concurrently, erratic partial accepts on both. Compared per slot: the defer contract
+        is a byte-identical EMISSION SEQUENCE with a different distribution across cycles —
+        in the baseline the repair emission lands inside the rejecting cycle right after the
+        slot's rows, while deferred it becomes next cycle's row0 winner, so cross-slot BT
+        interleaving legitimately differs between the legs and the whole-protocol stream is
+        NOT an invariant. The per-slot token sequence is the exact contract."""
+        def drive(env_extra):
+            p = self._spawn(env_extra)
+            p.stdin.write("BGEN 0 40 " + ",".join(map(str, self.SHORT)) + "\n")
+            p.stdin.write("BGEN 1 40 " + ",".join(map(str, self.SHORT)) + "\n")
+            p.stdin.flush()
+            toks, done = {0: [], 1: []}, {}
+            end = __import__('time').monotonic() + 30
+            while len(done) < 2 and __import__('time').monotonic() < end:
+                line = p.stdout.readline()
+                if not line:
+                    break
+                if line.startswith("BT 0 ") or line.startswith("BT 1 "):
+                    parts = line.split()
+                    toks[int(parts[1])].append(int(parts[2]))
+                if line.startswith("BDONE "):
+                    done[int(line.split()[1])] = line.strip()
+            err = self._close(p)
+            return toks, done, err
+
+        t_off, d_off, e_off = drive({})
+        t_on, d_on, e_on = drive({"INK_SPEC_DEFER_REPAIR": "1"})
+        # both slots share the same prompt, so each slot's BT stream must also be identical
+        # to the other slot's within a leg — cross-slot equality is a second oracle.
+        self.assertEqual(t_off[0], t_on[0], "slot 0 stream diverged under deferred repair")
+        self.assertEqual(t_off[1], t_on[1], "slot 1 stream diverged under deferred repair")
+        self.assertEqual(t_off[0], t_off[1], "same-prompt slots diverged in the baseline leg")
+        self.assertGreater(len(t_off[0]), 10, "anti-vacuity: too few BT tokens captured")
+        self.assertIn("[defer-repair] first deferred partial-accept", e_on)
+        self.assertNotIn("[defer-repair]", e_off)
+        # anti-vacuity on the merged path: each slot's drafts counter must show rejects.
+        import re as _re
+        for leg, dd in [("baseline", d_off), ("defer", d_on)]:
+            self.assertEqual(len(dd), 2, f"{leg}: not both slots finished: {dd}")
+            for s, line in dd.items():
+                m = _re.search(r"drafts=(\d+):(\d+)", line)   # offered:accepted
+                self.assertIsNotNone(m, f"{leg} slot {s}: BDONE missing drafts counters: {line}")
+                self.assertLess(int(m.group(2)), int(m.group(1)),
+                                f"{leg} slot {s}: no draft rejected — erratic injection vacuous: {line}")
+
+
 class PassComposerSeam(unittest.TestCase):
     """INK_PASS_COMPOSER=1 compositor dispatch (CB-server v2 first increment).
 

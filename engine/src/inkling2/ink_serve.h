@@ -2081,7 +2081,29 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                         // correct token, then roll the trunk state back again. This is the only stale entry:
                         // all later positions of the chain belong to tokens after the rollback point and are
                         // overwritten before use.
-                        if (accepted >= 1 && accepted <= nd) {
+                        // INK_SPEC_DEFER_REPAIR=1 experiment (deferred dsp_ctx repair): the repair forward is
+                        // the ONLY standalone M=1 weight pass in the spec loop, and it is trunk-redundant.
+                        // The next cycle's anchor row (row0) re-feeds the same correction token at the same
+                        // position with capture_taps on: same input at the same position is an idempotent
+                        // overwrite, so the poisoned dsp_ctx entry is repaired there, and row0's logits yield
+                        // the same continuation token the repair's argmax produced. The emission stream is
+                        // byte-identical to the baseline - only its distribution across cycles differs (the
+                        // repair emission becomes next cycle's row0 emission). Bookkeeping is consistent
+                        // because NOTHING was pushed here for the repair: no best emission, no repair_in
+                        // cached_prefix entry - row0 of the next cycle pushes the correction input exactly
+                        // where the repair would have. rollback_slot above stays unchanged; only the repair
+                        // forward is skipped. rq.next_tok already IS the correction token (set at the reject
+                        // break), so the deferred branch has no work at all. The measured cost: the next
+                        // cycle's chain is drafted BEFORE the tap repair lands, so the drafter reads one
+                        // position of poisoned tap state - the A/B question.
+                        static const bool defer_repair = std::getenv("INK_SPEC_DEFER_REPAIR") != nullptr;
+                        if (defer_repair && accepted >= 1 && accepted <= nd) {
+                            static bool witness_once = false;
+                            if (!witness_once) {
+                                witness_once = true;
+                                fprintf(stderr, "[defer-repair] first deferred partial-accept slot=%d\n", rq.slot);
+                            }
+                        } else if (accepted >= 1 && accepted <= nd) {
                             // the repair forward IS the bonus token's real feed step: correct token at the
                             // correct position, capture_taps on. its logits row re-predicts the continuation;
                             // greedy argmax of it is the true next token. state after it is the correct
@@ -2516,7 +2538,22 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                                 // rq.next_tok) with tap capture to repair the poisoned dsp_ctx entry, take
                                 // the re-predicted continuation, and EMIT it - it is a real output token the
                                 // verify loop does not cover.
-                                if (accepted >= 1 && accepted <= nd) {
+                                // INK_SPEC_DEFER_REPAIR=1 (deferred dsp_ctx repair, same design as the
+                                // single-slot block): the trunk state the repair forward would write is
+                                // idempotently overwritten by next cycle's anchor row - same correction
+                                // token, same position, capture_taps on - so the forward is skipped and
+                                // the continuation arrives one cycle later as row0's winner. rollback and
+                                // cur_pos bookkeeping are unchanged; rq.next_tok already carries the
+                                // correction token, nothing else is needed here. The A/B cost under test:
+                                // one poisoned-tap read by the pre-repair drafter.
+                                static const bool defer_repair = std::getenv("INK_SPEC_DEFER_REPAIR") != nullptr;
+                                if (defer_repair && accepted >= 1 && accepted <= nd) {
+                                    static bool witness_once = false;
+                                    if (!witness_once) {
+                                        witness_once = true;
+                                        fprintf(stderr, "[defer-repair] first deferred partial-accept slot=%d\n", rq.slot);
+                                    }
+                                } else if (accepted >= 1 && accepted <= nd) {
                                     const int32_t repair_in = rq.next_tok;
                                     StepBatch rb;
                                     rb.capture_taps = true;
