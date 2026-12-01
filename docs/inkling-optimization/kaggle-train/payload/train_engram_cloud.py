@@ -341,6 +341,27 @@ def main():
     for p in model.parameters():
         p.requires_grad_(False)
     log(f'backbone loaded in {time.time()-t0:.0f}s')
+    # fp8 expert quantization: bf16 experts alone are 48.9GB and NF4 never touches
+    # bare 3D parameters - this halves the footprint and is the only way training
+    # activations fit in 80GB. See engram_fp8_experts.py docstring.
+    try:
+        import sys as _sys
+        _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from engram_fp8_experts import quantize_experts_fp8
+        quantize_experts_fp8(model)
+        torch.cuda.empty_cache()
+        log(f'fp8 experts active; gpu mem {torch.cuda.memory_allocated()/1e9:.1f}GB')
+    except Exception as e:
+        log(f'fp8 expert quantization failed ({e}) - memory risk!')
+    # activation memory is the binding constraint on 80GB cards: the MoE expert
+    # activations of layers 4..23 must be stored for the backward pass down to the
+    # injection point. gradient checkpointing recomputes them instead (~30% slower,
+    # ~10x less activation memory). Backbone params are frozen so no param-grad cost.
+    try:
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={'use_reentrant': False})
+        log('gradient checkpointing enabled')
+    except Exception as e:
+        log(f'gradient checkpointing unavailable ({e}) - memory risk!')
 
     # transformers maps model.llm.* -> model.language_model.* on load
     inner = model.model if hasattr(model, 'model') else model
@@ -462,10 +483,17 @@ def main():
     start_step = 0
     if os.path.exists(state_file) and os.path.exists(args.out):
         try:
+            blob = torch.load(args.out, map_location=first_dev)
+            if isinstance(blob, dict) and 'adapter' in blob:
+                adapter.load_state_dict(blob['adapter'])
+                if 'muon' in blob:
+                    muon.load_state_dict(blob['muon'])
+                if 'adamw' in blob:
+                    adamw.load_state_dict(blob['adamw'])
+            else:
+                adapter.load_state_dict(blob)
             start_step = json.load(open(state_file)).get('step', 0)
-            sd = torch.load(args.out, map_location=first_dev)
-            adapter.load_state_dict(sd)
-            log(f'resuming from step {start_step}')
+            log(f'resuming from step {start_step} (optimizer state restored)')
         except Exception as e:
             log(f'resume load failed ({e}); starting fresh')
             start_step = 0
@@ -490,7 +518,8 @@ def main():
             shift_h = hidden[:, :-1].contiguous()
             shift_t = tgt.clone()
             shift_t[shift_t == pad] = -100
-            loss = flce(lm_w, shift_h, shift_t)
+            out = flce(lm_w, shift_h, shift_t)
+            loss = out[0] if isinstance(out, tuple) else out
         else:
             out = model(input_ids=x)
             logits = out.logits.float()
@@ -508,14 +537,19 @@ def main():
         if step % 20 == 0:
             log(f'step {step}: loss {float(loss):.4f} (mean20 {np.mean(tlosses[-20:]):.4f})')
         if (step + 1) % 20 == 0:
-            torch.save({k: v.detach().cpu() for k, v in adapter.state_dict().items()}, args.out)
+            blob = {'adapter': {k: v.detach().cpu() for k, v in adapter.state_dict().items()},
+                    'muon': muon.state_dict(), 'adamw': adamw.state_dict()}
+            torch.save(blob, args.out + '.tmp')
+            os.replace(args.out + '.tmp', args.out)
             json.dump({'step': step + 1, 'loss': float(loss),
                        'mean20': float(np.mean(tlosses[-20:])), 'time': time.time()},
                       open(state_file, 'w'))
             log(f'checkpoint step {step+1} saved (mean20 {np.mean(tlosses[-20:]):.4f})')
 
     handle.remove()
-    torch.save({k: v.detach().cpu() for k, v in adapter.state_dict().items()}, args.out)
+    blob = {'adapter': {k: v.detach().cpu() for k, v in adapter.state_dict().items()},
+            'muon': muon.state_dict(), 'adamw': adamw.state_dict()}
+    torch.save(blob, args.out)
     log(f'final loss curve: {tlosses[0]:.3f} -> {np.mean(tlosses[-20:]):.3f}; adapter saved to {args.out}')
 
 
