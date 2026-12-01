@@ -4722,3 +4722,15 @@ TF（不训练）3/2 全崩（GPQA 3.0）——fold 训练不可省略，与我�
 
 435GB 的 dageno-modelbench 中清理 140GB 冗余产物（全有替代/可再生证据，MANIFEST 在 commit 记录）：
 Prime/gguf 双副本 34GB、noloop v1 全套 36GB（v2 已取代）、prime-step90 17.5GB、stream-expert-cache 46.7GB（可再生）、dsparkdistill 10.5GB（不转正判决）。磁盘可用 61GB→201GB。
+
+### Wave 49 补充：LoopBridge vs loopgate/ctrlgate 关系裁决（非冗余，目标不同）
+
+初看 loopgate（跨 pass 末轮 KV 共享）与 LoopBridge（m/n 解耦 + KV fold）解决同一问题，
+细查目标正交：
+- **LoopBridge**：减少 decode pass 数（3→2），decode 计算量降 1/3，KV 内存不变（仍 per-pass slots）
+- **loopgate**：保持 3 pass 不变，但让 early pass 注意 final-KV → KV 内存 3x→1x 压缩 + prefill pass-skip
+- **ctrlgate**：pass-gate bias 行为修正，已转正判决（draft 接受率 +23.8pp），与两者叠加兼容
+
+组合图景：LoopBridge（省计算）+ loopgate（省内存）+ ctrlgate（提质量/接受率）三层正交。
+训练线裁决：loopgate 训练不被 LoopBridge 吸收，但优先级降一级——先把零训练的 LoopBridge
+复现验证吃完，再决定 loopgate 的训练投入。
