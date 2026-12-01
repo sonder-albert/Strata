@@ -232,6 +232,17 @@ D-cut 校准（q53 已出 r*=2）的下游输入。**生产决策建议：ctrlga
 发布候选（noloopv2-run5-sq10），作为零成本 free win**——无副作用证据、质量正向、
 文件只有 1.7MB sidecar。
 
+**边界澄清（重要）**：gsm8k eval 是 `--draft off` 跑的——strict +4pp 是 pass-bias 对循环轨迹的
+**纯质量效应**，与投机无关。speedab 的 +24pp 接受率是 draft-on 场景的**速度效应**。两个效应独立成立。
+
+**q53 D-cut 重估（ctrlgate 接受率代入）**：接受率按 0.627→0.865 等比缩放后，r*=2 的效用效率
+0.152 → 0.197（+30%），更深链仍然无用——**i3 之后 pos acceptance = 0 是硬墙**（draft 在深度
+位置几乎全错）。结论：(a) ctrlgate 在 draft-on 生产的真实速度收益 ~+30% 效率（待端到端 T0 验证）；
+(b) 深度链收益的下一步不在调度而在 **drafter 深位置质量**——dspark-distill 的 pos0 0.498 只是
+第一格，pos1-3 的训练信号是 draft 对齐阶段的头号目标；(c) ctrlgate 与 dspark-distill 的交互
+（bias 改了 trunk 轨迹 → 蒸馏数据分布漂移）需要在同一生产配置上重新联合校准。
+
+
 ## q43 termination-collapse 三级判别 — DONE (2026-12-01 14:55)
 
 canonical MMLU n150 同协议三模型对比（chat0.9 + reasoning + gen768 cap）：
