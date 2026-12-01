@@ -557,3 +557,27 @@ c. 或：向 raspy135 求证这些编辑是有意抗 loop 手术还是制作事�
 3. 推论：v1（stock unbound）的 expert 权重同样含 don't-care 死区位——所有基于
    nvfp4 byte-diff 的"编辑检测"都必须先扣除零 scale 块区域，否则会产生假阳性。
    我们的 v2 扫描结果（7 层）已验证落在非零 scale 区，结论不受影响。
+
+## q59 IFEval 判决（2026-12-02 06:35）——量化损伤排除，协议错配是真凶候选
+
+| 模型 | strict | inst-level | 判读 |
+|---|---|---|---|
+| sq10 (q18fix 参考) | 20.5% | — | 原异常值 |
+| hybrid (x-base-trunk-unbound-exp, sq10 量化 trunk) | 22.0% | 39.9% | 与 sq10 同区间 |
+| **unbound-v3-sq10（独立 post-train）** | **18.0%** | **37.8%** | **同样低** |
+
+**H1（量化终止损伤）否决**：unbound-v3 是完全不同的 post-train 谱系，strict 同样是
+18-22% 谷底——量化不是变量。termination-collapse 的 sq10-specific 解释死亡。
+
+**新嫌疑：harness 协议错配**。审计 ifeval_eval.py 发现 prompt 构造是裸文本
+`prompt + '\n\n'`——**没有 chat template**。Inkling/unbound 都是 chat-tuned 模型，
+裸 prompt 下模型不知道自己在指令跟随场景。18-22% 可能主要是"没用聊天模板"的
+测量伪影而非真实指令跟随能力。判决键：chat-template 腿（同模型同 seed）strict
+若跳到 50%+，全部历史 IFEval 数字按 harness-artifact 归档重测。
+
+输出形态旁证：失败行文本本身连贯切题（Raymond III 条目、邮件格式正确）——不是
+termination-collapse 的崩坏签名，是"没按指令约束条件写"（如字数/格式/关键词约束），
+与裸 prompt 缺指令框架一致。
+
+**行动**：chat-template ifeval 腿待排入 GPU 链（q60 后）；meta 规则——harness 审计
+必须覆盖 prompt 构造路径，不仅采样参数。
