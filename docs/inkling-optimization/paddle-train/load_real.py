@@ -348,23 +348,41 @@ def gpu_dequant_expert_tensor(path, key_prefix, meta_map, base, paddle_dtype):
         amax = np.frombuffer(bytes(_memmap_raw(path, meta_map[key_prefix + '_weight_amax'], base)), dtype=np.float32)
         den = np.frombuffer(bytes(_memmap_raw(path, meta_map[key_prefix + '_weight_outer_scale_denominator'], base)), dtype=np.float32)
         gsc = (amax.reshape(-1) / float(den.reshape(-1)[0])).astype(np.float32)
-        ti = paddle.to_tensor(w.reshape(E, R, halfK).astype(np.int32))
-        lo = ti & F_
-        hi = ti >> SH
-        nib = paddle.zeros([E, R, K], dtype='int32')
-        nib[:, :, 0::2] = lo
-        nib[:, :, 1::2] = hi
-        del ti, lo, hi
-        mag = paddle.to_tensor(E2M1_MAG.copy())
-        sign = paddle.where((nib & EIGHT) != 0, paddle.to_tensor(-1.0, 'float32'), paddle.to_tensor(1.0, 'float32'))
-        vals = sign * mag[(nib & SEVEN)]
-        del nib, sign
+        # signed e2m1 LUT: fold the sign into the magnitude lookup so no separate
+        # sign tensor is materialized. index = full nibble 0..15.
+        # nibble layout: b3=sign, b2..0 = e2m1 magnitude+exp index.
+        smap = np.empty(16, dtype=np.float32)
+        for v in range(16):
+            mag_idx = v & 7
+            sgn = -1.0 if (v & 8) else 1.0
+            smap[v] = sgn * float(E2M1_MAG[mag_idx])
+        smap_t = paddle.to_tensor(smap)
         lut_t = paddle.to_tensor(_f8e4m3_lut_np())
-        sv = paddle.to_tensor(sc.astype(np.int32)).reshape(E, R, K // 16)
-        scales = lut_t[sv].unsqueeze(-1).expand([E, R, K // 16, 16]).reshape([E, R, K])
-        del sv
-        gsc_t = paddle.to_tensor(gsc).reshape([E, 1, 1])
-        out = vals * scales * gsc_t
+        # chunk over experts: the monolithic int32 nibble expand peaked at 60.75GB
+        # (int32 nib [E,R,K] 7.2GB + slice-assign temporaries + fp32 mults,
+        # all x4 vs the fp16 output). 16 experts/chunk -> peak < 4GB, bit-exact
+        # because every op is elementwise or per-16-row-block scaled.
+        CE = 16
+        out = paddle.zeros([E, R, K], dtype=paddle_dtype)
+        for e0 in range(0, E, CE):
+            e1 = min(e0 + CE, E)
+            ce = e1 - e0
+            ti = paddle.to_tensor(
+                w.reshape(E, R, halfK)[e0:e1].astype(np.int32))
+            lo = ti & F_
+            hi = ti >> SH
+            nib = paddle.zeros([ce, R, K], dtype='int32')
+            nib[:, :, 0::2] = lo
+            nib[:, :, 1::2] = hi
+            del ti, lo, hi
+            vals = smap_t[nib]
+            del nib
+            sv = paddle.to_tensor(sc.astype(np.int32).reshape(E, R, K // 16)[e0:e1])
+            scales = lut_t[sv].unsqueeze(-1).expand([ce, R, K // 16, 16]).reshape([ce, R, K])
+            del sv
+            gsc_t = paddle.to_tensor(gsc[e0:e1]).reshape([ce, 1, 1])
+            out[e0:e1] = (vals * scales * gsc_t).astype(paddle_dtype)
+            del vals, scales, gsc_t
     else:
         K = wmeta['shape'][2]
         lut_t = paddle.to_tensor(_f8e4m3_lut_np())

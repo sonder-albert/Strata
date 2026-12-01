@@ -22,6 +22,7 @@ import argparse
 import functools
 import json
 import time
+import os
 
 import numpy as np
 print = functools.partial(print, flush=True)  # stream logs through nohup
@@ -73,6 +74,7 @@ def main():
     ap.add_argument('--dtype', default='float16', choices=['float32', 'float16', 'bfloat16'])
     ap.add_argument('--kv-prob', type=float, default=1.0)
     ap.add_argument('--gate-only', action='store_true')
+    ap.add_argument('--resume', action='store_true')
     ap.add_argument('--smoke', action='store_true', help='tiny random-config dry run, no checkpoint')
     args = ap.parse_args()
 
@@ -115,6 +117,12 @@ def main():
     nloop = cfg['loop_layer_index_end'] - cfg['loop_layer_index_start']
     bank = pi.PassBiasBank(nloop, cfg['loop_num_passes'], cfg['hidden_size'])
     opt = paddle.optimizer.AdamW(learning_rate=args.lr, parameters=[bank.bias])
+    start_step = 0
+    if args.resume and os.path.exists(args.out + '.ckpt'):
+        ck = paddle.load(args.out + '.ckpt')
+        bank.bias.set_value(ck['pass_bias'])
+        start_step = ck['step']
+        log(f'resumed from step {start_step}')
 
     if args.smoke:
         samples = [list(np.random.randint(0, cfg['unpadded_vocab_size'], size=40))
@@ -151,7 +159,7 @@ def main():
     rng = np.random.default_rng(0)
     tlosses = []
     log('training...')
-    for step in range(args.steps):
+    for step in range(start_step, args.steps):
         bi = rng.integers(0, len(samples), args.batchsize)
         maxlen = max(len(samples[i]) for i in bi)
         ids = np.full((args.batchsize, maxlen), eos, dtype='int64')
@@ -186,6 +194,12 @@ def main():
             bmax = float(bank.bias.abs().max())
             log(f'step {step}: loss {np.mean(recent):.4f} |bias|max {bmax:.4f} '
                 f'kv={"on" if use_kv else "off"}')
+        if (step + 1) % 100 == 0:
+            paddle.save({'pass_bias': bank.bias.numpy(), 'step': step + 1,
+                         'config': {k: cfg[k] for k in ('loop_layer_index_start', 'loop_layer_index_end',
+                                                        'loop_num_passes', 'hidden_size')}},
+                        args.out + '.ckpt')
+            log(f'checkpoint saved at step {step + 1}')
 
     paddle.save({'pass_bias': bank.bias.numpy(),
                  'config': {k: cfg[k] for k in ('loop_layer_index_start', 'loop_layer_index_end',

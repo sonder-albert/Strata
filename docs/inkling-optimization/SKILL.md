@@ -4489,3 +4489,8 @@ checkpoint; trained adapters (Floodgates line) are the only spec-depth path.
 5. **静态 key/shape 审计(audit_loader_keys.py)是发射前的必要门**:669 params = 48 expert(gpu loader)+ 621 非 expert,全部命中 0 problem 才许发射。教训:审计必须复刻 loader 的真实分支逻辑,而不是独立的"看起来对"的映射——第一次审计恰好复刻了同一个 bug。
 6. **HF 参考实现 prev_blocks 的 `+1` 切片疑点**:`block_states[..., num_pre_loop_blocks+1:, :]` 注释自称 "skip the states appended by the first loop pass",实际砍掉的是每段第一个 block(layer 6 的输入),message attention 只能在 [input@layer12, final_hidden] 上组合。tiny config 下甚至退化为空集(parity 两侧同样退化所以测不出来)。**one-loop 适配的真实起点必须面对这个残缺信息通路;dsa-graft/engram 若复用 message 语义需先判定这是特性还是 bug。**
 7. **A800 训练任务监控心法**:jupyter exec 通道和训练 stdout 都有缓冲黑洞(大输出即丢失),唯一可靠进度计是 `nvidia-smi` 内存曲线 + `nohup > file` 落盘日志 + `grep -v Warning` 过滤。py-spy 需要 root,容器内不可用。
+8. **MoE pair-flattened gather 根本不可用(训练场景)**:wg[flat_idx] 把 [N*K, 2I, H] 的权重副本物化出来——N*K=6144 时 60.75GB,比整个模型还大。正确结构是**按专家分组 gather 小输入、共享权重 matmul**:数学完全等价(已数值验证 forward max diff 0.0),零权重复制。教训:任何 `weight[indices]` 形式的大权重 gather 都要先算尺寸再写。
+9. **autograd 的隐式内存账**:`.astype('float32')` 如果作用在共享参数上,autograd 会为 backward 保存 fp32 副本——128 expert × 24 层 × ~10MB ≈ 30GB 隐性占用。matmul 保持参数 dtype(fp16 tensor core 累加本就 fp32),非线性再升 fp32。
+10. **paddle 3.0 PyLayer 混合输入有 null-tensor 缺陷**(`impl_ should not be null` @ Tensor::place):自定义 backward 在 3.3.1 本地正确、3.0 实例即崩。**不要依赖 PyLayer**——用纯可微算子让 autograd 自己建图,正确性和可移植性都更好。手写 backward 的收益(省激活)在这里为零,因为下游梯度反正要完整流过。
+11. **长训练必须带周期 checkpoint + --resume**:20h 的任务没有中间存档等于裸奔。每 100 步落 `.ckpt`,重启只损失 <100 步。
+12. **bias 梯度验证方法**:冻结全部模型参数后,bank.bias.grad 非零证明梯度穿越 MoE/attention/卷积全路径——这是 ctrlgate 训练有效的最小 witness,smoke 阶段必须过(test 已沉淀 paddle-ctrlgate)。

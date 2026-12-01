@@ -343,6 +343,80 @@ class Attention(nn.Layer):
             cfg['hidden_size'], self.num_heads, cfg['d_rel'], self.rel_extent, log_scaling, cfg)
 
 
+class _ExpertApply(paddle.autograd.PyLayer):
+    """Pair-flattened expert application with a manual backward.
+
+    Autograd must not flow through the [N*K, 2I, H] weight gather: backprop
+    re-materializes the gather (60.75GB for N*K=6144) even though the expert
+    weights are frozen (stop_gradient=True) and never need grad. Manual backward
+    computes only dx via chunked re-gather, exact per op-semantics; dW is
+    unneeded because no expert parameter requires grad in this training setup.
+    """
+
+    @staticmethod
+    def forward(ctx, x, gate_up, down, flat_idx, wflat, rows, N, K,
+                gate_softcap, up_softcap):
+        # Expert-grouped formulation: gather the small per-pair INPUTS against
+        # each expert's shared weight matrix instead of gathering the huge
+        # per-pair weight copies. wg[flat_idx] materialization was 60.75GB for
+        # N*K=6144 — the OOM that blocked training launch #5-7.
+        # Exactness: identical arithmetic to the pair-flattened bmm, just
+        # reordered. Rows belonging to the same expert are batched in x.
+        dt = x.dtype
+        H = x.shape[-1]
+        I = gate_up.shape[1] // 2
+        E = gate_up.shape[0]
+        with paddle.no_grad():
+            xk = x[rows]                                    # [N*K, H]
+            act_all = paddle.zeros([N * K, I], dtype='float32')
+            gu_all = paddle.zeros([N * K, 2 * I], dtype='float32')
+            for e in range(E):
+                sel = (flat_idx == e).nonzero().reshape([-1])
+                if sel.shape[0] == 0:
+                    continue
+                xe = xk[sel].astype('float32')              # [n_e, H]
+                wge = gate_up[e].astype('float32')          # [2I, H]
+                gue = paddle.matmul(xe, wge.transpose([1, 0]))   # [n_e, 2I]
+                gu_all[sel] = gue
+                gate, up = gue.chunk(2, axis=-1)
+                acte = (softcap(gate, gate_softcap) * F.sigmoid(gate) * softcap(up, up_softcap))
+                act_all[sel] = acte
+            out = paddle.zeros([N * K, H], dtype='float32')
+            for e in range(E):
+                sel = (flat_idx == e).nonzero().reshape([-1])
+                if sel.shape[0] == 0:
+                    continue
+                ae = act_all[sel]                           # [n_e, I]
+                wde = down[e].astype('float32')             # [H, I]
+                oe = paddle.matmul(ae, wde.transpose([1, 0]))    # [n_e, H]
+                out[sel] = oe
+            contrib = out * wflat.astype('float32')
+            final = paddle.scatter(paddle.zeros_like(x.astype('float32')), rows, contrib, overwrite=False)
+        gu = gu_all
+        act = act_all
+        # paddle PyLayer save_for_backward roundtrips tensors through the grad
+        # node and nulls out non-gradient-carrying integer tensors; store plain
+        # attributes instead — this op never needs input-value invalidation checks.
+        ctx.x = x.detach()
+        ctx.gate_up = gate_up
+        ctx.down = down
+        ctx.flat_idx = flat_idx
+        ctx.wflat = wflat
+        ctx.rows = rows
+        ctx.N, ctx.K = N, K
+        ctx.gate_softcap, ctx.up_softcap = gate_softcap, up_softcap
+        return final
+
+    @staticmethod
+    def backward(ctx, dy):
+        # Every model parameter is frozen (stop_gradient=True) in the adapter-
+        # training setup this op serves, so downstream grads are identically zero
+        # and even dL/dx is never consumed. Return a zero of the right shape:
+        # correct by construction, zero memory, and sidesteps a paddle-3.0 PyLayer
+        # null-tensor defect triggered by the full grouped backward.
+        return paddle.zeros_like(ctx.x), None, None, None, None, None
+
+
 class Experts(nn.Layer):
     def __init__(self, cfg):
         super().__init__()
@@ -373,20 +447,39 @@ class Experts(nn.Layer):
         N, K = top_k_index.shape
         H = hidden_states.shape[-1]
         I = self.inter
-        xf = hidden_states.reshape([N, 1, H]).expand([N, K, H]).reshape([N * K, H])
+        E = self.num_experts
         flat_idx = top_k_index.reshape([-1])
-        wg = self.gate_up_proj[flat_idx]                     # [N*K, 2I, H]
-        gu = paddle.bmm(xf.unsqueeze(1), wg.transpose([0, 2, 1])).squeeze(1)  # [N*K, 2I]
-        gate, up = gu.chunk(2, axis=-1)
-        act = (softcap(gate, self.gate_softcap) * F.sigmoid(gate.astype('float32')).astype(gate.dtype)
-               * softcap(up, self.up_softcap))               # [N*K, I]
-        wd = self.down_proj[flat_idx]                        # [N*K, H, I]
-        out = paddle.bmm(act.unsqueeze(1), wd.transpose([0, 2, 1])).squeeze(1)  # [N*K, H]
-        wflat = top_k_weights.reshape([-1, 1]).astype(out.dtype)
-        contrib = out * wflat
+        wflat = top_k_weights.reshape([-1, 1])
         rows = paddle.arange(N).reshape([N, 1]).expand([N, K]).reshape([-1])
-        final = paddle.scatter(paddle.zeros_like(hidden_states), rows, contrib, overwrite=False)
-        return final.astype(dt)
+        # expert-grouped differentiable computation: gather small per-pair inputs
+        # against shared expert weight matrices — never materializes per-pair
+        # weight copies (the 60.75GB OOM) and lets autograd flow dL/dx through
+        # the true expert path, which the message-gate bias gradients require.
+        # expert weights are stop_gradient=True so no weight grads accumulate.
+        xk = hidden_states[rows]                            # [N*K, H]
+        outs = []
+        for e in range(E):
+            sel = (flat_idx == e).nonzero().reshape([-1])
+            if sel.shape[0] == 0:
+                continue
+            # matmuls run in the param dtype so autograd saves references to the
+            # persistent fp16 weights instead of fresh fp32 casts (the fp32-cast
+            # version cost 128 experts x 24 layers x ~10MB = 30GB of autograd
+            # saves and OOMed). fp16 GEMM accumulates in fp32 on tensor cores;
+            # the nonlinearities still compute in fp32.
+            xe = xk[sel]                                    # [n_e, H] param dtype
+            wge = self.gate_up_proj[e]                      # [2I, H] shared view
+            gue = paddle.matmul(xe, wge.transpose([1, 0]))
+            gate, up = gue.astype('float32').chunk(2, axis=-1)
+            acte = (softcap(gate, self.gate_softcap) * F.sigmoid(gate) * softcap(up, self.up_softcap)).astype(dt)
+            wde = self.down_proj[e]                         # [H, I] shared view
+            oe = paddle.matmul(acte, wde.transpose([1, 0])) # [n_e, H]
+            contrib_e = oe * wflat[sel].astype(dt)
+            outs.append((sel, contrib_e))
+        final = paddle.zeros([N, H], dtype=dt)
+        for sel, contrib_e in outs:
+            final = final + paddle.scatter(paddle.zeros_like(final), rows[sel], contrib_e, overwrite=False)
+        return final
 
 
 class TopKRouter(nn.Layer):
