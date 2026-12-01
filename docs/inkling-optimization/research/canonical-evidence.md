@@ -504,3 +504,34 @@ tok/s 无效需重测——q47redo 已 armed（串在 q46redo 后，驱动器已
 dspark-live-rerun 的判决基于 acceptance 计数器（独立采集路径），不受影响。
 教训进 iron rules：A/B 驱动器的 DONE 解析必须用精确位置索引+失败即 invalid，
 silent-zero 是最危险的 vacuity 形态。
+
+## v2 隐藏 expert 编辑发现（2026-12-02 04:50）——noloopv2 命名失真 + merge 工具 blocked
+
+**发现链**：run6 harvest merge 在 layer9 w13 experts 8:16 撞 "zero-delta re-encode does
+not reproduce stored bytes"。逐字节扫描 hf-noloop vs hf-noloop-v2 全量 48 个 expert
+weight 张量（/tmp/v2_expert_edits.json，8 进程全字节对比，非抽样）：
+
+**v2 实际编辑了 7 个 expert 层**（raspy135 声称 expert byte-identical，实际不是）：
+- layers 4/9/13/18/20/21/22 的 w13_weight，每层 1 个 expert 的一段连续行带
+  （如 layer9 expert~100 rows 588-1285，0.236% 字节；layer18 expert~32 rows 980-1854 0.296%）
+- w2 全 48 层无改动；attention 侧 126 张量符合公开声称（127 计数含 layer3 gate 重编辑）
+
+**两个直接后果**：
+1. **extract_delta.py 只抽 attn 族 → merged_run5_noloopv2 丢失了这 7 个 expert 编辑**。
+   q75 的 "noloopv2-run5" pack 实际是 [v1-expert + v2-attn + run5]，不是完整 v2。
+   canonical verdict 解读必须标注此失真。
+2. **merge_adapter.py 的 zero-delta 证明在这些编辑块上失败**：v2 expert 编辑字节
+   非 canonical-rounding（dequant→requant keep-mode 不能 round-trip）——制作管线
+   手工位翻转或非标准编码。run6 merge 完全 blocked；任何 v2-base 的 expert delta
+   merge 都会在同一位置失败。
+
+**修复方向（未施工，待判决）**：
+a. merge_adapter 增加 exact-copy 模式：零 delta 块直接字节拷贝不重编码（数学等价
+   且免疫非 canonical 字节）——保持 stochastic 路径不变;
+b. extract_delta.py 扩展到 expert 张量（128 层扫描，diff band 稀疏——fp32 delta npz
+   体积可控）；
+c. 或：向 raspy135 求证这些编辑是有意抗 loop 手术还是制作事故——影响是否该复制
+   到我们自己的 unbound 训练底座。
+
+**证据资产**：/tmp/v2_expert_edits.json（7 层 band 坐标）；扫描器 /tmp/v2_expert_scan.py；
+对比基线 hf-noloop（v1）vs hf-noloop-v2。
