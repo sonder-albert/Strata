@@ -4,6 +4,31 @@ Updated 2026-11-30 21:50. Standing order: arch mods+adaptation → prompt/trajec
 capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 >20GB train → cloud (Kaggle now, rented platform pending); Muon everywhere.
 
+## 2026-12-02 delta (02:30)
+
+- **22:19 重启事故根因闭环**：bf16 teacher 整量加载（52GB > 32GB RAM）谋杀整机。
+  规则固化：任何超物理内存 50% 的 CPU 侧权重加载必须先过内存账审查，bf16 全量 teacher 永久禁止。
+  memwatch 哨兵常驻（screen memwatch，单进程 RSS>18GB 即杀，~/dageno-modelbench/memwatch.log）
+  已实战拦截两次（00:52/01:21 两个 20-22GB python 进程——banach stream-teacher 14.6GB cache+推理
+  路径顺带压线，属于受控牺牲：self-check 已 PASS、q50 语义 probe 已落盘 ppl 2.41）。
+- **v2-upgrade 管线上线**（v2-upgrade/driver.sh + extract_delta.py + verify_patch.py，
+  screen v2-upgrade）：Dalton diff-extract 发现我们一直在跑 noloop v1（v2 晚 6h 发布，
+  GPQA+5.6%、跨轮工具循环抑制、FP8-KV-aware 全缺）。v2 下载 ~40min 后完成（hf-mirror 1.2MB/s
+  慢但可靠）；下载完自动：提取 v2-vs-v1 attention delta（含 v2 新增的 wr_du/attn_sink_proj
+  候选族）→ 原地 patch merged_run5_noloop 副本（bf16 round-to-nearest-even 算术，
+  diff-extract 验证过无损 0.99999996+）→ verify_patch 字节重算等值 + 负对照。GPU 链尾
+  q75 armed：pack noloopv2-run5-sq10 + MMLU n500 + GSM8K n150 canonical。
+- **engram 方案切换：整 shard 下载废弃，并行 range 流式直写 fp16 tables**
+  （engram_parallel_fetch.py，screen engram-fetch，12 workers 绕过 modelscope 1MB/s 单流上限）。
+  30GB 半成品 shard 移废纸篓释放磁盘。fp16 tables 31.7GB 直落 engram-hy4-fp16/，
+  省去下载→转换二段式。donor 确认为 shard4 单张量（layer1 embedding 165M×96 bf16 连续布局）。
+- **nvfp4 PR #7458 rebase 审计（Sagan）**：无需 rebase——PR 已建立在 upstream main 头顶，
+  GitHub mergeable。apply-clean、21/21 cmake 编译通过、MSL 离线编译干净。
+  缺的只有 GPU runtime 证据（--lin-sf4-check bit-exactness + M1 Max 实测 ~+1%），
+  等 GPU 链空档补。
+- **磁盘现状**：/System/Volumes/Data 163GB 可用。v2 复制 +19GB、engram tables +31.7GB
+  后约 110GB 余量。gguf/ 50GB 待审计瘦身。
+
 ## 2026-12-01 night delta (21:45)
 
 - **SCORE cand-path 静默数据污染修复（引擎级）**：cand+chunk512 的 SCORE 请求在 row 64 之后读的是未初始化 unified memory（runner b_logits 只物化 64 行，dense 路径有 >64 拒绝而 cand 路径没有）——任何历史 cand+大 chunk SCORE 数据的 pos≥64 段不可信。修复双层落地：ink_serve rows_per_step cap 64 + backend fail-closed 拒绝（降级 full-row）。mock 70/70。已推送。q50 KLD 重跑中（teacher cache 复用，torch CPU forward 是小时级路径）。教训沉淀：**行级 vacuity 比行级错误更危险——NaN 保护性拒绝是唯一能看见的哨兵，沉默的垃圾行才是主伤害**。
