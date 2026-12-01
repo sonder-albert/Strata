@@ -47,6 +47,13 @@ capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 - **磁盘现状**：/System/Volumes/Data 163GB 可用。v2 复制 +19GB、engram tables +31.7GB
   后约 110GB 余量。gguf/ 50GB 待审计瘦身。
 
+## 2026-12-02 morning delta 2 (05:50)
+
+- **engram probe 谜案三连破解**（全部 push）：(1) fp16 表重抓完成且与源 checkpoint 字节级一致；(2) probe 的 TablesFp16 用裸 np.memmap 读 npy 文件——从字节 0 起读、128B header 错位全部行，"exact 比 base 差"是错位垃圾所致；(3) fetch 脚本 del-before-len NameError。修复后 hitrate=1.000、量级健康（meanabs 0.71），probe4 真消融在跑。text0 初值 base/exact 无差但文本仅 51 tok，死刑/放行判决键 = shuffled-vs-exact 全部 6 文本。
+- **v2 隐藏 expert 编辑坐实为活性手术**：7 层 w13（4/9/13/18/20/21/22）编辑带 zero-scale 死区占比 0.000——真实数值改动，几乎肯定是抗 loop 效果组分。raspy135 公开声称 attention-only 不实。extract-apply 路线因此失真废弃，正确路线 = adapter 直接 merge 进 hf-noloop-v2。
+- **merge_adapter nibble-exact 修复**：非 canonical 字节真机制 = 零 scale 死区 dont-care 位 + -0 编码（值级 rel diff = 0.00e+00 实测）。零 delta 元素 nibble 拷贝严格正确；zero-delta 检查降级为值级（rel>0.75 才 fail）。stock Hy4 权重本身含 dont-care 死区——一切 nvfp4 byte-diff 检测必须先扣零 scale 区。**run5→v2 直接 merge MERGE_OK**（untouched 1004 全等 = v2 expert 编辑完整保留），run6 merge 在跑。
+- **IFEval 第一腿**：hybrid（sq10 trunk）strict 22.0%/inst 39.9%，与 sq10 的 20.5% 一致区间；unbound 腿在跑，是量化损伤 vs 家族问题判决键。
+
 ## 2026-12-02 early-morning delta (04:25)
 
 - **engram fp16 表全量落地**：320/320 段、16 表 finalize 完成（ALL_TABLES.done）。夜里事故链：fetch5/fetch6 双进程并发抓同一目录（segdone 只在完成后写，并发下载同段），叠加 malloc 碎片 memwatch 一晚杀 4 次（00:52/01:21/02:54/03:11）；fetch6 在 finalize 前被杀，重启后秒收尾。教训已沉淀：**并发抓取脚本必须有 in-flight 段锁或者干脆单实例跑；watcher 重启逻辑必须检查同类进程存活**。用户报告"电脑又重启"——实为卡顿假死：swap 11.5/13GB，非真重启（uptime 5h47m、无 panic/shutdown 记录），memwatch 正是挡住真崩溃的哨兵。
