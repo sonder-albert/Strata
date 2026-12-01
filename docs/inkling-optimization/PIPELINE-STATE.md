@@ -405,6 +405,12 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **q59 入队**:IFEval 异常判别(hybrid + unbound n150 对照,同 q43 的 H1/H2 框架)。若对照模型正常 → sq10-specific 缺陷;若同样崩 → harness/协议问题。
 - **Sparrow 全面落地**(本日上午):latentmoe/dsa-graft/engram/loopgate payload 全部完成 Muon→Sparrow 换装,kernel.py 已重建;ctrlgate 全向量 bias 保持 AdamW(正确选择)。kaggle 周配额重置后自动携带。
 
+## 2026-12-01 14:10 q40 探针审计与若干测量修正
+
+- **q40 pass-convergence 判决部分维持、部分作废**:NO-CONVERGENCE 的核心证据(q/k/v 跨 pass cosine 0.54-0.77,来自 INK_QKV_TAP 原始投影 tap)不受 htap 语义 bug 影响——判决成立。但 shallow-readout replay 一节(pass0_end_v18/pass1_end_v30 的 agree@final=0.0213)**作废**:q40 采集时引擎还没有 pass-exit capture(wave39 修复落在其后),tags {6,18,30} 捕获的都是同一个 prelude 输入——三条 0.0213 完全一致正是同一测量复读了三次。LoopSkim 的 pass1-end readout 真实数字仍未知,由 q61(INK_EE_PROBE 正确语义)回答。
+- **IFEval 20.5% 异常的快速 forensic**(q59 正式判别前的预分析):失败样本 85/86 直接以答案开头而非 meta-commentary,失败模式是**指令约束违反**(格式/关键词/频次要求没满足),不是终止崩溃——与 MMLU noparse 的 failure family 不同。含义:MMLU 的 termination collapse 和 IFEval 的 instruction-following 弱是两个独立缺陷轴,hybrid/unbound 对照需要分开读。
+- **MMLU noparse 尾部分析受阻**:canonical json 的 raw 字段只有 40 字符 head(老 harness),tail 字段当时未启用。noparse 行 100% 以 meta-commentary("We need answer multiple choice. Need thi...")开头,与 cap-pinned 截断一致。根因判别现在完全押在 q43 的 hybrid/unbound 对照上。
+
 ## 2026-12-01 13:35 百度通道与算力状态快照(leader 实测)
 
 - **AI Studio CLI(aistudio-sdk 0.3.9)服务端回调仍 500**:13:23-13:26 实测 `submit job` 五步流程,参数校验/aksk/BOS 上传全通,最终 `create/callback` 恒 500(acoin 与 coupon 两路、手工重放 4 种 payload 变体均失败),产线残留 configuring。与 11-29 摸底结论一致:服务端 bug,非 token/参数问题。`jobs` list 今日已恢复(返回空表),说明服务端部分恢复中。恢复探针在跑:`screen as-cli-watch`(compute-deals/aistudio/cli_recovery_watch.sh,每 2h probe validate,恢复写 CLI_RECOVERED marker)。**即使修好,该 CLI 只有 v100+paddle≤3.0,够不到 A800/bi-v150/会员免费卡**——notebook GPU 环境唯一通道仍是 cookie+Jupyter exec。
