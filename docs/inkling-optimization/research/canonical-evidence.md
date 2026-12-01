@@ -233,3 +233,31 @@ canonical MMLU n150 同协议三模型对比（chat0.9 + reasoning + gen768 cap�
 strict≥80%）现在有一个**已经过门的对照**（unbound-v3 自身 14.0%）；noloop 必须
 在 unbound 基础上进一步下降或至少持平且 GSM8K 更强才有生产意义。q45 run4 判决
 同理：run4 的 cap_hit 改善必须转化为 canonical noparse 才算数。
+
+## q33 expert-traffic 跨 pass 路由相关性 — DONE 蒸馏 (2026-12-01 15:10, DuoMI 门)
+
+数据（2026-11-30 采集，INK_TRACE_EXPERTS，/tmp/experttrace_*.stderr）：
+
+| 测量 | verifyheavy (n40 p8) | singlestream (n10 p1) | 随机基线 |
+|---|---|---|---|
+| pass0-1 专家重合 | 0.65/8 | 0.59/8 | 0.5 |
+| pass0-2 重合 | 0.53/8 | 0.45-0.46/8 | 0.5 |
+| pass1-2 重合 | 0.61/8 | 0.58/8 | 0.5 |
+| verify-batch distinct/(8M) | 0.530 | — | 1.0=全独立 |
+| 相邻 token 重合 | 0.38/8 | 0.38/8 | 0.5 |
+
+判决（wave40 DuoMI ADOPT-candidate 的预注册门）：
+- **training-free 跨 pass 专家复用死证**：相邻 pass 重合仅比随机高 9-15%（0.59-0.65
+  vs 0.5），pass0-2 基本无关（0.45-0.53≈随机甚至更低）。不做训练的现状下，
+  cross-pass expert dedup 的字节节省上限 ~10-15%——远低于 wave28 理论上限 3x，
+  不值得工程。
+- **训练线确认拨款**：DuoMI（2611.33952）互信息正则正是为此而生——零参数、
+  推理不变、looped OLMoE 已验证 +1.74pp。GLM-5.4 跨 pass 注意力复用的旗舰
+  先例说明"训练出的跨 pass 复用"是 loop 架构的正确方向。适配训练（ctrlgate/
+  latentmoe 同一管线）应加入 DuoMI 式路由正则作为候选损失项。
+- 相邻 token 重合 0.38/8 **低于随机**——anti-correlation，说明同句内专家分化
+  （专家特化程度高），verify-batch distinct 0.53 意味着 merged-verify 的
+  expert merging 收益已在 wave28 实测（impl/ideal=1.0）尽调，无额外空间。
+
+含义排队：DuoMI 损失项进入 latentmoe/ctrlgate 下一轮训练 payload 候选清单
+（Kaggle/A800 通道恢复后）；training-free expert dedup 从行动队列移除。
