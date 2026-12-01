@@ -85,6 +85,13 @@ def extract_chat_code(text):
     # strip think/reasoning wrapper segments wholesale
     t = re.sub(r'<\|content_thinking\|>.*?<\|end_message\|>', '', text, flags=re.S)
     t = re.sub(r'</?answer[^>]*>', '', t)
+    # strip residual special tokens (<|end_message|>, <|content_model_end_sampling|> etc).
+    # q49 forensic (2026-12-01): the answer segment's terminator rides on the same line as
+    # the final code statement (`return False<|end_message|>...`), producing invalid syntax
+    # in every compile-executed candidate — pass@1 0/164 was a HARNESS artifact, the raw
+    # generations were correct implementations. Any inline special token contaminates the
+    # compile step, so all of them must go before extraction.
+    t = re.sub(r'<\|[^>]+\|>', '', t)
     m = re.search(r'```(?:python)?\s*\n(.*?)```', t, re.S)
     if m:
         return m.group(1)
@@ -124,7 +131,17 @@ def check_candidate(task, completion_text, chat_mode=False):
         # if the extracted implementation restates the signature, use it standalone;
         # otherwise prepend the humaneval prompt (signature+docstring) so body-only
         # continuations still form a complete module.
-        body = completion_text if re.search(r'^def ' + re.escape(task['entry_point']), completion_text, re.M) else task['prompt'] + completion_text
+        if re.search(r'^def ' + re.escape(task['entry_point']), completion_text, re.M):
+            # restated-signature answers are used standalone, but the harness prompt carries
+            # module-level imports (e.g. `from typing import List`) that annotations reference.
+            # Dedupe import lines already present in the completion to avoid harmless repeats.
+            head_lines = []
+            for ln in task['prompt'].splitlines():
+                if re.match(r'^(import |from )', ln) and ln.strip() not in completion_text:
+                    head_lines.append(ln)
+            body = ('\n'.join(head_lines) + '\n' if head_lines else '') + completion_text
+        else:
+            body = task['prompt'] + completion_text
     else:
         body = task['prompt'] + completion_text
     full = body + '\n' + task['test'] + f"\ncheck({task['entry_point']})\n"
