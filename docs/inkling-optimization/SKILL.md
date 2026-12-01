@@ -4496,3 +4496,14 @@ checkpoint; trained adapters (Floodgates line) are the only spec-depth path.
 12. **bias 梯度验证方法**:冻结全部模型参数后,bank.bias.grad 非零证明梯度穿越 MoE/attention/卷积全路径——这是 ctrlgate 训练有效的最小 witness,smoke 阶段必须过(test 已沉淀 paddle-ctrlgate)。
 13. **WARNING unloaded params 必须当 bug 处理**:norm.weight 漏装载没被 audit 发现(audit 校验了每个 put 但没反向校验"哪些模型参数从未被 put")。后果直接可见:loss 基准 8.46(随机 norm)→ 6.56(正确加载)。修复后 audit 需增加反向覆盖检查:len(params) - len(expert) - len(verified_puts) == 0 且 missing 列表为空。教训:**装载器的 missing 报告里任何非空项都是 P0 bug,不是 warning**。
 14. **远程进程生存纪律**:jupyter shell 通道的子进程在 shell 退出时会被收割——`setsid nohup ... < /dev/null > log 2>&1 &` 是最小可靠组合。日志名必须按发射版本唯一(train_v11.log),否则多个世代的进程回写同一文件造成"僵尸日志"误判。pgrep -af 验证的是进程不是日志。
+
+## nanoattention v0.3.4 收割与移植决策(2026-12-01;完整报告 docs/inkling-optimization/community/nanoattention-v034-harvest.md)
+
+**校准**:107→152 tok/s 提升全部在投机路径内部,base decode 55-60 没动——nano 对 M=1 没有魔法,价值集中在 verify 窗口工程+投机协议,恰好命中我们 verify 边际 ~15ms/row 的 expert scatter 痛点。
+
+**移植优先级(收割报告§4 裁决)**:
+1. **T2 grouped MoE tiles(pair/quad 双表)+ LUT dequant** — 单 TG 融合路由+counting-sort 产出 compact tile 表,每个 distinct expert 权重只读/解一次喂 1-4 行;**零跨 TG 原子同步**(规避我们 AGX wedge 教训),有 megakernel-zoo slots-of-N 独立交叉验证(16 行 -5.6%;LUT 32.6→30.4ms)。NVFP4 byte-LUT 是 nvfp4 原生 PR 的直接参照。
+2. **T1 AngelSpec D-cut 自适应 verify 深度** — 但注意:我们的接入成本比 nano 高——他们的 draft 链是 host 侧逐 token 提出,置信度顺手可得;我们的 `dspark_spec_step_greedy` 是 GPU 融合 tree-verify,深度在 kernel 内决定。**前置工作**:先采集我方 acceptance-by-position 统计(verrow/verdump 已有部分基础)校准 U(r) 曲线,确认尾部浪费规模再动手;不要照搬 80 行的表面难度。
+3. **T3 rows-unified MMA verify(Q8 模板 df_q8_mma_m8n32)** — 与 T2 配套;额外收益是用统一 accumulation 顺序根除 M=1/M>1 数值路径分叉(block-verify 教训同类)。
+
+**拒绝/降级**:T4 single-sync 和 T9 d2_gate 先量化自己的 sync 气泡再决定;T5 LoopCD dual-unembed 机制巧妙(one weight read two accumulators)但质量方向未重启;LSA 不改写注意力语义不碰;ICB replay/busy-wait/Q4-Q8 宽 attention/expert 过度并行全部已被 nano 付费证伪。
