@@ -616,3 +616,11 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **q72 武装**:SQ-10 EXL3-protocol KLD 漂移测量(torch-stream teacher × strata student,rows-per-domain 3,过夜跑)。发布级量化质量数字。
 - **磁盘治理**:hf-bf16(49GB,无效 oracle+重启凶手)入废纸篓;stream-expert-cache 46GB 入 gitignore。engram cloud payload 未提交工作(fp8 experts+grad ckpt)已补提交推送。
 - **链序**:q54 gsm8k(跑)→q55-68→q70 run5 canonical→q46redo2 wave31c 速度→q71 spec-invariance→q72 KLD。
+
+## 2026-12-02 02:10 wave46 入库 — raspy135 方法破解 + diff-extract 实验启动
+
+- **raspy135 noloop 制作方法完整破解**(Dalton, research/survey-wave46.md):两阶段 attention-only LoRA(r8/α16),v1 编辑 120 矩阵(24层×5: wq/wk/wv/wo/gate_attn),v2 叠加 126 矩阵(L6-23 加 wr_du/attn_sink),FP64 merge scale=0.75,308 条真实 trace + contrastive KL 锚定(β=18) + <|end_message|> floor 0.08。训练代码未公开但**不需要**:nokeepai repo 有 apply_edit.py+train_config 全套超参+merge_adapter.py(byte-exact requant),Chris0105 AntiLoop-LoRA 是独立第二实现且公开 merge_and_splice.py。
+- **keep_kl=0.009 语义重建**:编辑后健康分布 KL 残差 ≤0.009,对照 4-bit 量化噪声地板 0.0073——可直接采纳为我们的编辑验收门。
+- **关键洞察:120/126 attention 矩阵是通用编辑画布**——raspy135/nokeepai/Verre/Tess/我们的 GRPO 五家编辑可共存叠加。Verre 配方(QLoRA r32+BF16-attn merge)证明这一点。
+- **LoopAhead(2611.40037)ADOPT-candidate**:training-free 3.75-7.97× 加速,block wavefront pipeline 与 merged-verify 调度正交,门槛远低于 Floodgates。
+- **diff-extract 实验已启动**(Dalton 继续):hf-unbound vs hf-noloop 同尺寸采样全 IDENTICAL(专家 byte-identical 实锤),提取 attention delta 为可移植 artifact;测量 run5 GRPO merge 是否稀释了 attention 编辑区(parts=attn_experts 有覆盖风险)——决定是否需要重放 delta 修复。
