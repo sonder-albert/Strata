@@ -609,3 +609,10 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **q54 ctrlgate fold+gsm8k 在跑**;q55-q68 链排队;q70 run5 canonical 在链尾。
   - **after-eval 复测确认**(12-02 01:28,npz 重下载后):FINAL n=600 acc_per_pos=[0.498,0.362,0.313,0.303,0.29,0.265,0.255] prefix_run=1.088/7——与 12-01 已记录数字逐位一致,蒸馏判决稳固。剩余生产判决在 q57 live rerun(链 q56 后)。
   - **q54 假死修复**:我加的 q52redo2 gate 要求 valid done,但 vsl 腿已 REJECT-invalid 永远不会有——又一处死链。已移除 gate(q52redo2 在 q54 前就完成,串行化本已天然成立)+重启。q54 gsm8k n150 baseline 重跑中。ctrlgate speedab 已出数:speedup 1.062,**acceptance_gain +0.238**(divergence 如预期非零——能力适配的正确信号)。
+
+## 2026-12-02 02:00 队列尾扩展 + 磁盘治理
+
+- **q71 武装**:spec-invariance 探针(draft-off vs draft-on byte-identity,Singer 标记的引擎议题)。driver 已加 per-leg --a-draft/--b-draft(已推送 e4622e7a4)。
+- **q72 武装**:SQ-10 EXL3-protocol KLD 漂移测量(torch-stream teacher × strata student,rows-per-domain 3,过夜跑)。发布级量化质量数字。
+- **磁盘治理**:hf-bf16(49GB,无效 oracle+重启凶手)入废纸篓;stream-expert-cache 46GB 入 gitignore。engram cloud payload 未提交工作(fp8 experts+grad ckpt)已补提交推送。
+- **链序**:q54 gsm8k(跑)→q55-68→q70 run5 canonical→q46redo2 wave31c 速度→q71 spec-invariance→q72 KLD。
