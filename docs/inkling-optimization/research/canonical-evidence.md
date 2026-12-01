@@ -207,3 +207,29 @@ verified in SKILL.md), not a training failure.
 
 Production verdict pending: q54 fold+A/B (chains after q53 in the GPU queue). Acceptance per
 pre-registration: quality-neutral on canonical bench, then speed/neutrality tradeoff measured.
+
+## q43 termination-collapse 三级判别 — DONE (2026-12-01 14:55)
+
+canonical MMLU n150 同协议三模型对比（chat0.9 + reasoning + gen768 cap）：
+
+| model | acc | noparse | cap_hit | termination_rate |
+|---|---|---|---|---|
+| sq10 (q31a, n500) | 58.2% | 32.8% | — | — |
+| hybrid (x-base-trunk-unbound-exp) | 72.0% | 18.0% (27/150) | 42 | 0.72 |
+| unbound-v3-sq10 | **75.3%** | **14.0%** (21/150) | 33 | 0.78 |
+
+判决（对照预注册判别式）：
+- unbound-v3 noparse 14.0% ≤ 15% 阈值 → 判 **sq10-specific 量化缺陷主导**，
+  unbound 训练（缩短思考的 RL）在 SQ10 量化下**存活**——termination 纪律修复
+  对量化噪声鲁棒。H1（模型侧问题）确认；协议固有成本（hybrid base 18%）说明
+  gen768 cap + chat0.9 协议本身贡献 baseline noparse，但 sq10 的 32.8% 中约
+  一半是量化特有的终止损伤。
+- hybrid 18.0% vs unbound 14.0% 的 4pp 差 = unbound RL 训练在 hybrid 基座上的
+  净终止收益（anti-overthinking 生效，与 nokeep 报告的 token 中位数 344→184 一致）。
+- 能力面：unbound acc 75.3% > hybrid 72.0% > sq10 58.2%——noparse 下降直接转化
+  为 acc（parsed 内正确率此前已测 ~87%，能力瓶颈确实在终止不在知识）。
+
+含义：q44 noloop 判决的参照系更新——noloop 的 ADOPT 门（noparse≤15% 且 GSM8K
+strict≥80%）现在有一个**已经过门的对照**（unbound-v3 自身 14.0%）；noloop 必须
+在 unbound 基础上进一步下降或至少持平且 GSM8K 更强才有生产意义。q45 run4 判决
+同理：run4 的 cap_hit 改善必须转化为 canonical noparse 才算数。

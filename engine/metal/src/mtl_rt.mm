@@ -460,7 +460,13 @@ double Context::run_graph(const std::vector<Dispatch>& ds, size_t count) {
     // The wait spins on the buffer's status for up to 20 ms before it blocks: waitUntilCompleted's thread wake costs ~0.5 ms
     // a window (M5 Max, Q2_0 decode: +5% tok/s, same tokens).  STRATA_METAL_SPIN=0: the blocking wait.
     static const bool spin = !(std::getenv("STRATA_METAL_SPIN") && std::string(std::getenv("STRATA_METAL_SPIN")) == "0");
+    // INK_EF_PROF=1: encode-vs-GPU-time probe for the early-flush (split commit) experiment.
+    // If host encode time is a significant fraction of GPU execution time, the GPU idles at
+    // the start of every step and split_runs()-style early commits recover that bubble
+    // (nanoattention early-flush, exec.zig:1283-1294). Pure measurement: zero behavior change.
+    static const bool ef_prof = std::getenv("INK_EF_PROF") != nullptr;
     @autoreleasepool {
+        const auto enc_t0 = std::chrono::steady_clock::now();
         id<MTLCommandBuffer> cb = [impl_->q commandBufferWithUnretainedReferences];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
         const size_t nd = std::min(count, ds.size());
@@ -469,6 +475,7 @@ double Context::run_graph(const std::vector<Dispatch>& ds, size_t count) {
             encode(enc, ds[i]);
         }
         [enc endEncoding];
+        const double encode_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - enc_t0).count();
         [cb commit];
         impl_->touch();
         if (spin) {
@@ -480,6 +487,14 @@ double Context::run_graph(const std::vector<Dispatch>& ds, size_t count) {
         if (cb.status != MTLCommandBufferStatusCompleted) {
             std::fprintf(stderr, "mtl: command buffer failed: %s\n", [[cb.error localizedDescription] UTF8String]);
             std::exit(5);
+        }
+        if (ef_prof) {
+            static double enc_sum = 0, gpu_sum = 0; static long n = 0; static size_t nd_sum = 0;
+            const double gpu_ms = (cb.GPUEndTime - cb.GPUStartTime) * 1e3;
+            enc_sum += encode_ms; gpu_sum += gpu_ms; nd_sum += nd; ++n;
+            if (n % 64 == 0)
+                std::fprintf(stderr, "[ink EFPROF] n=%ld mean encode %.3fms gpu %.3fms enc/gpu %.1f%% ndisp %.0f\n",
+                             n, enc_sum / n, gpu_sum / n, 100.0 * enc_sum / std::max(1e-9, gpu_sum), (double)nd_sum / n);
         }
         return cb.GPUEndTime - cb.GPUStartTime;
     }
