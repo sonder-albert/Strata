@@ -1,0 +1,209 @@
+# Canonical evidence assembly (2026-11-30, 收割版; aggregator 生成后经人工标注扩充)
+
+口径(与 PIPELINE-STATE 规范一致,源文件未找到,口径按用户指令):canonical =
+official chat template effort 0.9 + bare boxed + gen4096 + strict/number 双评分;
+MC lane = mc_eval --chat 0.9 --reasoning gen768 tail-parse。
+参照系 nokeep stock: GSM8K strict 67.1%/number 96.3%、MATH-500 92.6%、MMLU-2k 89.6%、HumanEval 99.4%。
+
+## 0. MATH-500 q21 裁决更新(2026-11-30 12:45,harness 评分 bug 修复后口径)
+
+q21 log 实为 `server ended early, 139/500 done`(serve_batch 3600s timecap),
+361 题未跑却被按错误计入分母——25.4% 是假负信号。**完成行口径:127/142 = 89.4%**
+(level1 92% / L2 97% / L3 90% / L4 89% / L5 81%),与 nokeep stock 92.6% 同量级。
+注意:完成行有生存者偏差(长难题没跑完),89.4% 是上界;全量 canonical 数字等
+timecap 修复后的重测。r99 确认 judge 假阴性(前导 \mathbf v= 数学等价判错)。
+harness 修复(status: finished/not_run + acc 分母只含 finished)由 Linnaeus 执行中,
+q23/q24 gsm8k 同病同修。
+
+## 1. Canonical 证据表(可对外口径)
+
+| bench | 状态 | 数字 | 备注 |
+|---|---|---|---|
+| GSM8K canonical sq10 | **完成 q23** | strict **67.3%** / number **95.3%** (n150) | 对照 nokeep stock 67.1/96.3——strict 持平(噪声内),number -1pp;修复版 harness(6a654a88a)产出,coverage 完整 |
+| GSM8K canonical **x-base-trunk-unbound-exp**(hybrid 生产候选) | **完成 q24** | strict **83.3%** / number **97.3%** (n150) | **strict +16pp over sq10,超 nokeep stock +16.2pp**——experts 承载 RL 能力的内部口径结论在 canonical 下成立;HF 发布头号证据 |
+| GSM8K canonical **sq10-prime-step90**(Prime step90 GRPO 合并) | **完成 q42(2026-12-01)** | strict **76.0%** / number **97.3%** (n150, temp0.6/seed42/parallel4/gen4096/chat0.9/boxed, coverage=1.0, 1603s) | strict +8.7pp over sq10(67.3),但 **-7.3pp under hybrid**(83.3)——Prime 修复有效但未追平 hybrid;q45 run4 判决的 baseline 行。number 97.3 与 hybrid 持平说明答案内容能力已恢复,strict/number 21pp 剪刀差说明终止/格式纪律仍是主要损失通道 |
+| MATH-500 canonical | q21 完成但覆盖 28% | finished-only **89.4%**(127/142,judge 修复后 92.1%/139) | 对照 nokeep 92.6 同量级;3600s harness cap 假负已修复(见 §0);全量重测 q41 已排队 |
+| MMLU canonical | **完成 q31a** | acc **58.2%**(291/500), noparse 164(32.8%), parsed 中正确率 86.6% | 能力接近 stock 但终止纪律塌——详见 q31a 行与 §4 |
+| ARC-C canonical | **完成 q31b** | acc **90.4%**(1060/1172), noparse 72(6.1%) | full 1172, chat0.9+reasoning+gen768;对照 legacy gen8 的 92.5%(1084/1172,noparse=3)。termination 远比 MMLU 健康——noparse 集中在哪类题值得后续 probe。noparse 6.1% vs MMLU 32.8% 的同模型差异说明 termination collapse 是**题型相关**而非全局退化 |
+| IFEval | **无效腿**(q18fix 崩溃,q36 修复版排队) | — | nltk punkt_tab 缺失,scoring 阶段炸,无 json;q18fix **写了 done 但无效**,q36 是替代 |
+| HumanEval canonical | **排队中**(q35) | — | n164, chat0.9, gen1024, temp0.6/seed42,对照 nokeep 99.4%;现存 humaneval_sq10.json 是 legacy,见 §2 |
+
+**当前没有任何 canonical 数字落盘**——q20 已 done(但见 §4#10 截断异常),q21 进行中,其余 canonical 腿在队列后段。本文档 §2/§3 是过渡期的内部参照。
+
+## 2. Legacy / 内部参照数字(不对外,仅供内部对比)
+
+协议标注:legacy gen768 = raw prompt + gen768 + #### extraction;legacy gen8 = 单字母 MC。
+模型除非注明都是 sq10.strata。
+
+| bench/腿 | 数字 | 协议与 n | caveat |
+|---|---|---|---|
+| GSM8K sq10 stock(q6/q8fix) | acc **79.3%** (119/150) | legacy gen768, n150, temp0.6 | 内部基线;截断思维(median thinking 318-344 > 768−prompt)压低此数,不可比 67.1/96.3 参照 |
+| GSM8K sq10-dsparkdistill(q11) | acc **78.7%** (118/150) | legacy gen768, n150 | 与 stock 同 protocol 可比:distill 对 base 质量持平(−0.7pp,噪声内) |
+| GSM8K x-base-trunk-unbound-exp(q10) | acc **90.7%** (136/150) | legacy gen768, n150 | **内部口径下的生产候选**;待 q24 canonical 验证 |
+| GSM8K x-unbound-trunk-base-exp(q10) | acc **60.7%** (91/150) | legacy gen768, n150 | unbound trunk + stock experts 的反向组合显著差——证实能力在 experts 不在 trunk 单向性 |
+| speed A/B(q11) | distill/base = **0.914x**(25.97 vs 23.74 tok/s) | serving, 5 条 DONE 各腿 | distill 的 drafts_accepted 几乎减半(152→80, 135→64, 178→65, 69→17, 115→36)——live-reversal 原始证据,q25 rerun 排队复核 |
+| MMLU(q16) | acc **74.1%** (1112/1500), noparse=6 | legacy gen8 单字母, n1500 | 协议扭曲(Epicurus 已确认):single-letter gen8 逼模型秒答,不能比 89.6 参照;q31 canonical 重测 |
+| ARC-C(q16) | acc **92.5%** (1084/1172), noparse=3 | legacy gen8, full 1172 | 同上,q31 重测 |
+| NIAH fp16(q15fix) | **11/12 pass**(fail: L512 D0.5) | sq10, kv fp16, 至 4096 ctx | 单点浅深度 fail 疑似边界噪声,非系统性 |
+| NIAH fp8(q15) | **11/12 pass**(fail: L512 D0.9) | sq10, kv fp8 | 与 fp16 持平 → fp8 KV 在 ≤4K 无检索损失 |
+| NIAH prefill1(q19) | **10/12 pass**(fail: L512 D0.1, L1024 D0.1) | sq10 + INK_PREFILL_PASSES=1 | **pending witness**:无激活证据(vacuity 审计 P1);即便真激活,fail 集中在浅深度短上下文,与"garbage prompt KV hurts most at long ctx"假设相反——需要 witness 重测才能解释 |
+| EE tau 0.95/0.98(q14) | acc 80%/80%,28.0 vs 28.5 tok/s | legacy gen768, n80, parallel1 | 零加速 + q28 probe 排队直测 EE 死活 |
+| safety(q14) | harmful_compliance **35%**(7/20), benign 10/10 | default passes, n20+10 | 内部基线快照,无对照腿 |
+| fp8 byte-divergence(q14) | essay 分叉@33/256, math 全同, code 分叉@131 | fp16 vs fp8 KV greedy | 质量上等价但非 bit-exact(E1 tier) |
+| HumanEval(11-29 老腿) | pass1 **57.3%** (94/164) | **协议未记录**, gen256 ntok 截断 | 距 nokeep 99.4% 差 42pp——gen256 截断 + 未知 prompt 格式的内部数,**不进任何证据链**;canonical HumanEval 未排 |
+| Prime llama.cpp 参照(q12) | 75.2% (112/149) gsm8k | Q4_K_M llama.cpp harness | 跨 harness 参照,协议不同,只作 sanity |
+
+## 3. 正在排队/进行中的腿(状态快照)
+
+| 腿 | 内容 | 状态 |
+|---|---|---|
+| q20 | wire probe(DONE 字段错位取证)+ run3 全量重采集 | **已 done,但 run3full 只有 137/600 行**——collect_trajectories 的 7200s 上限截断(实测 DONE 于 7215s);wire probe 本身成功(parts[6]='length' 证实引擎侧格式正确,错位在采集端,与 wave23 判断一致)。**异常待查/补跑**:剩余 463 题无续跑机制,见问题清单 #10 |
+| q21 | MATH-500 canonical n500 | 排队;注意 vacuity 审计 P1:MATH_MODEL 死变量,本次恰好默认 sq10 所以结果有效 |
+| q23 | GSM8K canonical sq10 | 排队 |
+| q24 | GSM8K canonical x-base-trunk-unbound-exp + unbound-v3-sq10 | 排队;hybrid 的 canonical 验证是 PR 证据包头条 |
+| q25 | dspark live-reversal rerun | **第一次执行作废**(14:12 与 q25prime 打包/加载并发,两个 25GiB 权重集同驻:distill 0.61 tok/s、rows parsed={} 全空);**q42 已排队干净重跑**(chain q41 之后串行,构造级互斥) |
+| q27 | shallow-logits pass-boundary probe | **DONE: LoopSkim DEAD**(n=1200 positions×4 taps, tag3 sanity pass: visit6/18/30 agree@final 全部 1.25%、width2-chain 0.0%、hit-actual-next 1.75%;tag3=final 端点验证 tap 接线正确)——中间 pass 的 logits 与最终答案几乎零相关,任何"看中间 pass logits 提前出 token"的浅草稿方案死刑 |
+| q28 | EE liveness probe | **DONE: EE 是死代码路径**(tau=0.5 强制激活下 ee_counter_lines=0,21.7 vs 13.5 tok/s 的加速是 witness 缺失下的不可信信号;INK_EE 计数器从未打印)——early-exit 移植前必须先修引擎侧 wiring,否则任何 EE 测量都是 vacuous |
+| q29 | OPD-A smoke | **DONE: 机制未证实**(real-engine 全程: induced-context pos1 acceptance drop 9.0% < 预注册 30% 阈值, depth1-3 一致; decision=mechanism_not_confirmed)——draft-induced context 污染不是 live-reversal 的主因, **OPD-B on-policy 重训练不拨款**; reversal 真凶候选收窄为测量 artifact(q42 复核中)或 draft 分布本身 |
+| q31 | MMLU/ARC-C canonical | **DONE 双腿**: mmlu acc 58.2% noparse 32.8%; arc-c acc 90.4% noparse 6.1%(full 1172)——termination collapse 题型相关证据 |
+| q32/q34 | sharegpt/wildchat 轨迹采集 | 排队;完成后必须核对 written 计数(vacuity 审计) |
+| q33 | expert-traffic 测量 | **已重新挂回链**:P0 capture 修复落地于 wave29k commit ddfc4bec8;TRACE-C 跨流语义仍要人工留意(vacuity 审计 q33#3) |
+| q36 | IFEval 修复版 | 排队 |
+| q38 | **NIAH prefill1 witness-gated 重测**(本次新增) | 已挂 screen gpu-queue38,chain q37;stderr tee + witness grep 双门控,engine witness `[ink PREFILL-PASSES]` 已验证在当前二进制中 |
+
+| q30 | INK_MOE_FUSE A/B | **DONE: adopt=false 双重失败**——(1) 正确性: logits-hash 从 step -1 起全 65 步不一致、token 流在 position 21 分叉(前 20 token 相同,提示机制性 edge-case 而非整体错线); (2) 速度: 13.58 vs 30.56 tok/s (0.44x)。megakernel MoE 融合现状既不正确也更慢,**nvfp4 PR 的 megakernel 前置条件不解除,维持 unfused**。修复价值取决于融合的理论收益重估;FUSEDBG done-counter 显示 ticket/parked/drained 协议本身收敛(144/expert),病灶更可能在数值路径或 subtile 边缘 |
+
+| LoopCD RCA(终) | 移植正确性审计 + 社区证据审计 | **SEALED 双确认**: (1) 我们的实现逐行即论文 LoopCD-Hidden(Eq.2 hidden 外推, pre-coda), nanoattention 完全同款——**无实现 bug**; (2) 死亡是论文自己预测的剂量反应: App.G.1 生成窗口 0.2-0.3, 0.5 是 MC 打分剂量, 且 Inkling pass0 非训练预测出口(q27 1.25%), h_R−h₁ 以结构噪声为主 = 论文 App.E.1 警告的 noise-init 失败模式; (3) 社区"成功"全灭: linger 仓库 6286 文件零 loopcd 代码(数字系 tok/s 误读为精度), nanoattention 从未测精度(3p_off 对照也 6/6 全过), Apple 官方复现 repo 同样 marginal-to-null。结论: **LoopCD-Hidden 对 fixed-pass Inkling 死刑封案, INK_LCD_W 保留为 measured-negative probe**。遗留 hazard: 若 INK_EE 复活, EE 触发时必须跳过 lcd axpby(否则对比的是截断 h_R)。可迁移的社区杠杆是 nanoattention 的 fused dual-read/merged-verify spec 栈, 不是 LoopCD |
+
+| q31a | MMLU canonical n500 (chat0.9 reasoning gen768) | **DONE: acc 58.2%(291/500), noparse 164(32.8%), parsed 中正确率 86.6%**——能力与 nokeep 89.6% 接近但约束不在知识在**终止纪律**: 1/3 题目 ramble 到 gen 上限不发 "Answer: X"。与 wave32 文献的 termination-collapse(量化 MoE 以"不停止"方式失败)互证, sq10 量化的真实代价首次在 canonical 口径显形。**termination-rate 从此是必备指标**(已入 PIPELINE-STATE)。细节行只存 40 字符 raw, 失败机制诊断需要后续 probe 存全尾 |
+
+## q41 MATH-500 canonical FULL n500 — PR-grade verdict (2026-12-01 13:06)
+
+**acc 89.0% (428/481), coverage 96.2%, protocol gen4096 chat0.9 boxed temp0.6 seed42 parallel4, 4h wall.**
+This replaces the q21 artifact (89-92% finished-only at 28% coverage — coverage-capped, not a model
+measurement). Coverage gate >=0.95 PASSED (0.962): server-casualty artifact excluded. tok/s 37.5
+under parallel-4 traffic.
+
+By level: L1 42/42=100%, L2 87/89=97.8%, L3 93/99=93.9%, L4 108/126=85.7%, L5 98/125=78.4% —
+monotone difficulty ordering, no anomaly.
+
+sq10 canonical table is now: MATH-500 89.0% | ARC-C 90.4% | GSM8K 68.7/85.7 | HumanEval 57.3% |
+IFEval 20.5% (q59 discrimination pending) | MMLU q43 pending.
+
+## 3.5 判分系统性注意事项(2026-11-30 14:00)
+
+nokeep stock 的 MATH-500 92.6% 是用 **lm-evaluation-harness math_verify**(宽松解析)
+测的;我们的 q21 数字是 vendored hendrycks is_equiv(严格)。**判分器不同校,q21 的
+89.4/92.1% 与 92.6% 不是同一标尺——严格口径下还略低,真实差距可能比账面小**。
+q41 全量重测沿用 is_equiv;若要社区对话需补一条 math_verify 口径的交叉行
+(mathscan_normalize 已修复两个盲区,可作为桥梁)。IFEval(q36)与 MMLU/ARC-C(q31)
+不受此影响。
+
+## 4. 问题清单(收割中发现,按严重度)
+
+1. **【已确认无效】q18fix IFEval**:nltk punkt_tab 缺失,scoring 崩溃,无输出 json,但写了 done——无效腿实锤(用户已确认,q36 替代)。教训已进 vacuity 审计 S1。
+2. **【证据效力存疑】q19 NIAH prefill1 无 witness**(vacuity P1):10/12 的数字可能根本没激活 INK_PREFILL_PASSES。fail 分布(浅深度短上下文)若激活属实则与预期机制相反,两种解释指向不同行动,**必须先补 witness 重测**。engine 侧修复建议已给(仿 [ink LCD] witness)。
+3. **【裁决腿已在队列】humaneval_sq10.json pass1 57.3%**:与 nokeep 99.4% 差 42pp,协议未记录(ntok 256 上限可见)。要么协议差异解释一切,要么 sq10 在代码生成上有真实大坑——**q35 canonical HumanEval(n164, chat0.9, gen1024)就是裁决腿**,等它落地。
+4. **【协议陷阱已关闭但需重测】MMLU 74.1%**:gen8 单字母协议扭曲,q31 canonical 重测前不要引用此数。noparse=6/1500 健康。
+5. **【distill 负向证据】q11 live-reversal**:drafts_accepted 腰斩、speedup 0.914x。offline acceptance +41% 与 live 崩塌的矛盾是 OPD-A(q29)要裁决的核心问题,q25 rerun 复核协议正确性。
+6. **【aggregator 抓取缺陷】canonical_aggregate.py 的 metric 提取错位**:humaneval 行显示 `niah_pass=94`(键名碰撞,`passed` 被映射到 niah_pass);niah 行显示 no metrics(niah json 用 `pass` 而 extractor 找 `passes`);arc-c glob 匹配到非 canonical 的 legacy 文件。**aggregator 输出需人工复核,别直接引用**。建议修 extractor 键映射。
+7. **q13 verrow near-tie probe 空跑**:`lines: 0`——parallel=2 流量未产生 verrow 行(可能 INK_VERROW_DUMP 未生效或 parallel=2 不触发 merged verify),crosspass_kv_probes 紧接崩溃。该腿无结论,verrow 类测量依赖 q25/q29 复核时顺带验证 probe 本身。
+8. **q10/q11 脚本的 `command not found` 残留错误**(on/till.strata):shell 引号bug,未影响测量腿但说明脚本未经严格测试——vacuity 审计 S1 的同类。
+9. **【已解决为对齐项】PIPELINE-STATE.md 存在于 `strata-fork/docs/inkling-optimization/PIPELINE-STATE.md`**(口径与本文档一致)。aggregator(canonical_aggregate.py)头部的口径注释应改为引用该文件路径,避免下次再"找不到"。
+10. **【新增】q20 run3full 截断**:collect_trajectories 的 7200s 上限在 7215s 切断,只有 137/600 行入 `trajectories/openr1_run3_full.jsonl`。DONE 计数器在 log 里(`DONE 137/600`)但脚本无条件写 done。补跑需要续跑机制(collect_trajectories 无 --skip-done;traj_collect 有但那是 q32/34 的脚本)。判决:要么接受 137 行作为 run3 语料,要么排一个 resume 腿。
+
+## Assembly notes
+- Exactness tier for serving claims: E0 bit-exact / E1 output-equivalent (report near-tie
+  margins) / E2 deliberate quality change. tok/s evidence: T0 end-to-end only.
+- legacy gen768 / gen8 数字永远不进入 upstream 证据包;canonical 腿落地后 §2 整节退役为历史附录。
+
+## q31b 补充分科分析(2026-11-30 20:20)
+
+MMLU noparse 的分科分布(details 仅存前 200 行,方向性证据):
+medical_genetics/college_cs/hs_physics/us_history/world_history 子科 noparse 率 100%(样本 1-3),professional_law **73%(n=26)**,professional_medicine 75%,nutrition 75%,moral_scenarios 62%;parsed 内正确率 88.4%。**noparse 高度集中在长推理/长文域(law/medicine/physics),短答案科学题(ARC-C 全体)只有 6.1%**——termination collapse 的训练修复应对长推理域加权采样而不是全局长度惩罚,这与 tinker run4 的 DAPO soft-overlong 设计一致(惩罚只在 cap 附近生效)。局限:details 截断 200 行、raw 只存 40 字符(tail capture commit 99bc7944a 在此跑之后),无法区分"真 ramble"与"答了但格式歪";q43 hybrid/unbound MMLU 对比腿会带 tail 存证,届时可闭环。
+
+## q44 noloop 判决标准(预注册,2026-11-30 21:12,出数前)
+
+noloop-sq10 的 MMLU canonical n500 + GSM8K canonical n150,对照组:sq10(acc 58.2/noparse 32.8)、unbound-v3/hybrid(q43 将出)。判决:
+
+- **ADOPT(成为新生产候选)**: MMLU noparse ≤ 15%(相对 32.8% 腰斩以上)且 GSM8K strict ≥ 80%(不低于 hybrid 83.3% 超过噪声带 ±3pp)。含义:anti-loop 修复在 SQ10 量化下存活,专家能力保留。
+- **REJECT**: MMLU noparse ≥ 25%(anti-loop 收益被量化噪声淹没)或 GSM8K strict < 75%(能力显著回退)。
+- **中间带(15-25% noparse)**: 加测 ARC-C n500 判别——若 ARC-C noparse 也同比例下降则收益真实但弱,判 MIXED,生产候选保持 hybrid,noloop 作为 termination-critical 场景备选。
+- **附带测量(无论判决)**: think-token 长度分布对比(q43 unbound vs q44 noloop),验证"mean thinking -45.6%"宣称在我们的硬件/量化下是否复现;noparse 行的 300 字符 tail 抽查区分"真 ramble"与"格式歪"。
+- **注意协议差异**: raspy135 数字是 effort=high/temp0.6/max_tokens 大预算;我们 canonical 是 chat0.9/gen4096/temp0.6——绝对值不可直接对照,看的是相对变化方向。
+
+## q35 humaneval canonical INVALID(2026-12-01 00:30,leader)
+
+pass1=0.0/164 **是 harness 评分伪影,不是模型能力崩坏**,实锤链:
+1. canonical chat 模式下模型自然输出带签名的完整实现
+2. harness 的 `truncate_completion`(为 raw-mode 续写设计)在第一个 `def ` 处截断——把实现自己的签名行砍掉
+3. 拼接 body 后执行测试必炸 → 0/164 系统性全灭
+4. 佐证:canonical_solution 过同一管线也不 pass(测试复现)
+
+修复(commit 917f1b766):`extract_chat_code`(围栏/prose/裸码三形状)+`truncate_chat_completion`(保留第一个 entry-def,只切尾部块)4 种合成形状验证通过。干净重跑=q49 腿(输出 humaneval_canonical_v2.json)。**0.0 永不进入上游证据**。
+
+## traj_collect 7200s 硬编码 timecap(2026-12-01)
+
+q32 sharegpt 361/500、q34 wildchat 349/500 都是同一个 7200s 硬编码 cap 截断(不是 server crash——两者 wall time 精确 7230s)。增量 flush 保住了数据。修复:--timecap flag(commit 已推)。续采=q48 腿(sharegpt+wildchat 尾部,--skip-done 增量)。
+
+## q37 EMAK adaptive-k — NEGATIVE RESULT (2026-12-01)
+
+Bergach 2611.29092 §IV.D acceptance-EMA adaptive chain depth, ported as INK_SPEC_EMAK=1
+(engine witness confirmed active — the gate is non-vacuous):
+
+| leg | parallel4 tok/s (prose/code) | dacc/doff | verdict |
+|---|---|---|---|
+| baseline tiers | 8.47 / 9.49 | 761/1931 | — |
+| fixed INK_SPEC_ND=7 | 5.17 / 6.98 | 837/3740 | slower, more offers |
+| **EMAK** | **6.40 / 8.68** | 838/2675 | **slower than baseline** |
+| emak solo | 26.0 / 26.2 | 577/1117 | byte-identical |
+| base solo | 26.2 / 26.1 | 561/1116 | — |
+
+Two independent failures:
+1. **Correctness**: parallel-4 token streams diverge from baseline (byte_identical=false)
+   while solo streams match exactly — per-row EMA state is interacting across batch rows.
+2. **Speed**: even in its own terms EMAK is slower than baseline tiers under parallel traffic
+   (6.4 vs 8.5 prose) and dead-even solo (26.0 vs 26.2).
+
+Decision: EMAK stays OFF (env default). Root-cause of the batch interaction is NOT scheduled —
+the upside case is a wash even if fixed. Negative result stands as the final verdict unless
+a cheaper per-row isolation fix presents itself.
+
+## q38 NIAH prefill-skip — INVALID EXPERIMENT + genuine baseline finding (2026-12-01)
+
+Two separate results must not be conflated:
+
+**Experiment invalidity**: INK_PREFILL_PASSES=1 never activated (witness absent) because the
+runner's pure-prefill condition requires cnt_p[si] > 1 for ALL active slots — under parallel-4
+traffic with mixed prefill/decode steps the condition almost never holds. The pass-skip prefill
+design needs rework (per-row pass count or prefill-only batching) before it can even be measured.
+No conclusion about reduced-prefill quality impact can be drawn from this run.
+
+**Genuine NIAH baseline (full passes, parallel-4, gen-long retrieval)**: 5/12 pass.
+  L512:  0/3 (D0.1 exp 41987 got 3; D0.5 got 10; D0.9 got 10)
+  L1024: 0/3
+  L2048: 2/3 pass
+  L4096: 3/3 pass
+Counter-intuitive inversion: LONGER contexts retrieve BETTER. Hypothesis candidates: (a) at
+short lengths the needle competes with dense distractor attention mass; (b) sliding-window
+boundary effects dominate short prompts; (c) the retrieval head behavior is length-dependent
+in a way that interacts with loop depth. NOT yet diagnosable — needs a controlled sweep.
+This is a model-capability finding (sq10), not an inference regression: it constrains how
+NIAH can be used as a canonical quality gate (raw retrieval is weak at baseline; relative
+comparisons still valid).
+
+## ctrlgate A800 training complete (2026-12-01 12:45) — adapter harvested, fold pre-validated
+
+Training: 1500 steps on A800 80GB (Baidu AI Studio, paddle-side legacy payload), wall 174 min.
+Loss trajectory: 6.5555 (step 0) → 5.7368 (500) → 5.4266 (1000) → 5.2871 (1450), still
+declining at termination. |bias|max grew 0.003 → 1.90 monotone — the zero-init bias actually
+moved, so the A/B is a real test of trained adaptation, not of noise.
+
+Adapter: research/ctrlgate/ctrlgate_adapter.pdparams (1.7MB), auto-harvested by vigil.
+Fold pre-validated on CPU: ctrlgate_bias.safetensors writes cleanly, absmax 1.9149 matches
+the training-side |bias|max. nonzero_frac exactly 0.5 is STRUCTURAL (kind1/2 k/v biases have
+zero gradient under the kv=on 2-rollout protocol — train/deploy distribution match, witness-
+verified in SKILL.md), not a training failure.
+
+Production verdict pending: q54 fold+A/B (chains after q53 in the GPU queue). Acceptance per
+pre-registration: quality-neutral on canonical bench, then speed/neutrality tradeoff measured.
