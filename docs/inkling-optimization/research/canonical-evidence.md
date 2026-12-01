@@ -261,3 +261,22 @@ strict≥80%）现在有一个**已经过门的对照**（unbound-v3 自身 14.0
 
 含义排队：DuoMI 损失项进入 latentmoe/ctrlgate 下一轮训练 payload 候选清单
 （Kaggle/A800 通道恢复后）；training-free expert dedup 从行动队列移除。
+
+## D-cut 离线预校准（初步，成本表为估算值）(2026-12-01 15:25)
+
+数据：dspark-live-rerun/verrow-base.jsonl（723 行 / 263 chains，base drafter）。
+dcut_calibrate.py 输出：
+- per-position acceptance: p(0)=0.624, p(1)=0.585, p(2)=0.655, p(3)=0.681
+- survival 衰减快: S(2)=0.365, S(3)=0.239, S(4)=0.163
+- waste-beyond-first-reject 仅 7.4%（比 near-tie 审计的 25.8% 低——两个数据集
+  测量口径不同：neartie 集是 verify 行总耗时占比，本集是行数占比；以行数计，
+  尾部浪费比想象小）
+- **线性成本假设下 r*=3**（eff 0.0799 tok/ms vs r=7 的 0.0637）
+
+关键警告：r* 对 verify 边际成本表极度敏感——此处用线性 8.5+4.2ms/row 估算，
+但 wave28 实测 merged-verify 的 expert merging 摊销意味着成本曲线是非线性的
+（前几行贵、后面便宜）。**若边际成本递减，r* 会向更深移动；若递增则更浅。**
+q53 用真实成本表重跑前，r*=3 只是方向性证据：固定深度 7 几乎肯定过深，
+D-cut 在线校准的价值成立。per-position acceptance 的非单调性（p(2)>p(1)）
+提示 draft chain 内部的置信度分布不是简单衰减——D-cut 的 per-chain 置信度
+输入（c_k）比纯 survival 表更有分辨力，支持完整移植而非简化版。
