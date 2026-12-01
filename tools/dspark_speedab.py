@@ -126,10 +126,20 @@ def main():
     from transformers import AutoTokenizer
     tok = AutoTokenizer.from_pretrained(TOKD)
     prompts = build_prompts(tok)
+    def run_retry(model, env_kv, label):
+        # transient startup contention (parallel queue legs racing the same GPU) can
+        # cost the first READY window; one retry after a settle beats a vacuous INVALID.
+        for attempt in range(2):
+            r = run_pack(model, prompts, extra_env=env_kv)
+            if r:
+                return r
+            print(f'{label} no-ready attempt {attempt + 1}; settling 45s before retry', flush=True)
+            time.sleep(45)
+        return None
     print('running A:', args.a, flush=True)
-    ra = run_pack(args.a, prompts, extra_env=parse_env(args.a_env))
+    ra = run_retry(args.a, parse_env(args.a_env), 'A')
     print('running B:', args.b, flush=True)
-    rb = run_pack(args.b, prompts, extra_env=parse_env(args.b_env))
+    rb = run_retry(args.b, parse_env(args.b_env), 'B')
     if not ra or not rb:
         print('ABORT: engine no-ready')
         sys.exit(1)
