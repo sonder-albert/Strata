@@ -30,6 +30,14 @@ DFlash 再并行续写块的其余部分。动机正中要害:**严格左到右 
   若首拒占整块失败的 ≥40%,立项价值明确。半天纯日志分析。
 - 与 D-cut 的关系:正交互补。DMTP 提 acceptance(分子),D-cut 控 verify 成本(分母)。
 
+**门判决已出(2026-12-01 16:55,canonical-evidence.md"DMTP 首拒率判决")**:
+首拒占链失败比 base 49.1% / distill 69.9%,双双远超预注册门 40%——立项价值确认。
+且"没有 native MTP 信号源"的适配障碍在 Inkling 上**不成立**:dspark 本身就是
+MTP 式 drafter,首 token 信号源原生存在(被丢弃的独立 mtp.safetensors 不影响)。
+DMTP-Inkling 适配 = dspark 首 token 注入 DFlash2 block 草稿的联合 verify。
+排期按用户优先级在 draft 对齐阶段(第三阶段)。浪费行占比 7.4-8.5% 是 D-cut 的
+攻击对象,两者正交互补经数据确认。
+
 ### TALA — Token-Anchored Latent Attention [arXiv 2611.39694](https://arxiv.org/abs/2611.39694)(11-29)
 
 每个 token 初始表示导出单一 base latent 跨全部层与全部 recursion 共享,每层再补
