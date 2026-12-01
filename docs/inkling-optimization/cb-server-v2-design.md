@@ -331,6 +331,29 @@ screening works because CopyLoop's target model family trains shallow-exit consi
 Do not implement; if a shallow screen is ever wanted it requires the Floodgates adapter
 training line (folded into dflash2 retrain).
 
+## 2026-12-01 update 7: near-tie margin audit — merged-verify byte-exactness precondition measured CLOSED
+
+First real-traffic margin measurement (verrow dumps from q42 live-rerun, 723+629 rows,
+`STRATA_INK_NO_AMAX=1` exact-unembed path): the "near-tie flips break merged-verify
+byte-exactness" precondition is **closed as a non-issue for output correctness**:
+
+- top1-top2 margins on decision rows are overwhelmingly decisive: median margin 15.1/13.8
+  logits, p5 = 0.63/0.57. Rows within sub-logit noise (<0.5) are 1.0-5.6% and cluster on
+  REJECTS (5.6-6.8%) not accepts (0.9-1.0%).
+- Critically: even if batching-induced rounding flips a marginal verdict, **the final output
+  token distribution is unchanged** — verify recomputes target logits on the candidate path;
+  acceptance decisions only change HOW MANY draft tokens ride along, never WHICH token the
+  target emits. A flipped marginal reject/accept costs at most one verify row of throughput,
+  never correctness. Byte-exactness of the OUTPUT is guaranteed by construction (greedy
+  verify), and q52's byte-identity gate confirms it end-to-end.
+- What remains open is narrower: the per-row verify economics tail. 25.8% of verify rows
+  are spent AFTER the first reject in a chain (pure waste) — this is the D-cut truncation
+  motive (q53 calibration in flight), not a correctness issue.
+- Reject-side margin distribution is actionable for draft-side confidence gating (DLoop):
+  reject margins skew small (p50 5.4-6.9 vs accept p50 25.9-30.2) — the target itself is
+  uncertain on rows the draft gets wrong, i.e. draft quality, not verify numerics, bounds
+  acceptance. Reinforces that acceptance gains come from drafter training, not verify surgery.
+
 ## 2026-12-01 update 6: wave38 ecosystem cross-validation — merged-verify is now industry standard
 
 Independent convergent evidence (survey-wave38.md): Splash 1.7.0, oMLX, and MTPLX all
