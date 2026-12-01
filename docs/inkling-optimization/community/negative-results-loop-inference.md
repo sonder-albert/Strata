@@ -101,3 +101,26 @@ On a DRAM-bound serving stack, prefetching with 50% false-positive rate burns mo
 bandwidth than it saves. Not funding. A logits-predictive variant has a low ceiling
 for the same reason (the distribution itself shifts, not just its realization).
 Source data: research/crosspass-routing-jaccard.json.
+
+## One-loop pass1→pass2 hidden-state prediction — DEAD on short sequences (2026-12-01, measured)
+
+arXiv 2611.37142-style one-loop adaptation requires predicting the pass-2 exit hidden
+state from the pass-1 exit state at cosine >> 0.9. Measured on Inkling-2-Mini v1 tap
+dataset (23 generations, 2467 triples, positions ~11-431):
+
+- causal-attention transformer (5.9M params, cross-token context): test cos 0.7017
+- pointwise MLP control (4.3M, no context): test cos 0.7129
+- context value ctx − MLP = −0.011, replicated across 3 independent per-generation
+  splits (−0.0112 / −0.0052 / −0.0119)
+- per-position curves parallel out to pos 430 (>150 tokens of available context):
+  context length contributes exactly zero marginal predictive power
+- persistence baseline cos 0.055 — the 0.70 ceiling is genuine reconstruction, but it
+  sits entirely in the context-independent part and far below the 0.9 funding line
+
+Both models overfit after epoch 20-40 on 18 train generations, so 0.70 is a data
+ceiling, not undertraining. The paper's load-bearing variable (sequence context) is
+a NEGATIVE contribution on Inkling — the hidden state at pass boundaries is nearly
+memoryless across tokens. Final verdict deferred to the v2 long-sequence dataset
+(positions ~600, queue leg 56) using the same script, but reversal would require the
+context term to flip sign AND grow by 0.2 cosine — no mechanism in evidence suggests
+either. Script: tools/oneloop_ctx_probe.py; data: research/oneloop/ctx_probe_v1.json.

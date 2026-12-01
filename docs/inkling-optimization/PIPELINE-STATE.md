@@ -325,3 +325,9 @@ Hub doc: this SKILL.md; personal skill: ~/.codex/skills/loop-model-inference-opt
 
 - opd-a-smoke verrow 564 行(OPD-A 污染流量,接受率失真偏低,仅作下界参考):344 个 verify 窗口中 **62% 在首个草稿位就终结**(i=1 从未被接受),窗口长度分布 1:213/2:73/3:34/4:17/5:7。
 - 含义:首拒绝占比**大**,DMTP(用 target 原生 MTP 修正首 token 草稿)方向**不降档**,但 Inkling 无原生 MTP head,完整采用需训练 —— 排在 ctrlgate/engram 之后的训练队列。等 q53 生产流量校准数据出来再复核(污染流量系统性低估接受率,首拒绝占比会随整体接受率回升而下降,但 62% 的基数不太可能完全翻转结论)。
+
+## 2026-12-01 11:25 one-loop ctx 探针判决(Goodall 完成)
+
+- **ctx 因果注意力预测器 test cos 0.7017,MLP 无上下文对照 0.7129 —— 跨 token 上下文贡献 −0.011(三 seed 复现),短序列判死**。per-position 曲线到 pos 430 全程平行,上下文边际贡献为零。0.70 是数据天花板(18 条 train generation 撑不起 2304 维重构),但天花板恰好卡在不依赖上下文的部分。
+- 终审留给 q56 v2 长序列数据集(positions ~600),同一脚本一分钟复跑;但翻转需要上下文项变号且增 0.2 cosine,现有证据无任何机制支持。
+- **对路线图的含义**:one-loop 方向(单 pass 适配省一半算力)基本出局。省算力的希望全部集中在 ctrlgate/engram(训练式 pass 控制)和 D-cut/verify 工程(推理式)。
