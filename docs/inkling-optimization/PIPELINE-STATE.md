@@ -625,3 +625,10 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **LoopAhead(2611.40037)ADOPT-candidate**:training-free 3.75-7.97× 加速,block wavefront pipeline 与 merged-verify 调度正交,门槛远低于 Floodgates。
 - **diff-extract 实验已启动**(Dalton 继续):hf-unbound vs hf-noloop 同尺寸采样全 IDENTICAL(专家 byte-identical 实锤),提取 attention delta 为可移植 artifact;测量 run5 GRPO merge 是否稀释了 attention 编辑区(parts=attn_experts 有覆盖风险)——决定是否需要重放 delta 修复。
   - **q73 武装**:INK_SPEC_EMAK=1 adaptive chain depth A/B(链尾)。文献移植已验证机制(wave30:fixed k=7 伤 prose,adaptive {2,3,5,7} 修复)但默认关闭。witness 行存在("EMAK witness: enabled..."),A/B 不会 vacuous。
+
+## 2026-12-02 02:55 engram 链路推进 + run6 启动 + 磁盘治理
+
+- **Heisenberg engram 转换落地**:engram = 静态 ngram 检索记忆嫁接(16 个 bigram/trigram embedding tables ×96dim,donor Hy4 layer1,小 adapter 在 layer3 后注入 delta)。不是 sidecar bias,是 serving-path augmentation;引擎无注入点,merged-checkpoint 路径架构上不可能。engram_step1180.safetensors 已转换验证(byte-exact roundtrip,torch-numpy 5.8e-06)。**判决:shuffled-row ablation 通过前不做引擎集成**——这是整个价值主张的 hinge。
+- **engram tables 本地重建启动**:donor layer1 shard(model-00004,31.7GB)aria2 -x16 下载中(screen engram-tables,~5MB/s 实际吞吐 eta ~1.5h),extractor engram_local_extract.py 就位(bf16→fp16 语义与训练环境逐字节一致——用 numpy cast 不是位运算,bf16 指数域不同的坑已修)。fp16 tables 产出 31.6GB。磁盘治理后 171GB 可用:x-unbound-trunk-base-exp(反向 trunk-swap,已封盘的负结果 60.7%)入废纸篓+清空。
+- **run6 启动**(screen run6):tinker 免费层 resume run5w31r-step10,attn+mlp(mlp-only 被 tinker 粒度校验拒绝——checkpoint 粒度不匹配),20 步,run5 趋势上行(reward 0.337→0.396)。**注意:attn 训练有稀释 anti-loop 画布的风险——Dalton diff-extract 正在量化这个干扰比,结果决定是否需要 delta 重放修复**。
+- **LoopAhead 集成评估已推送**:价值在 pipeline 调度不在 drafting(我们的蒸馏 dspark pos0 0.707 强于任何 training-free drafter)。automaton 是最便宜的可采部件,等 q55 气泡数据决策。
