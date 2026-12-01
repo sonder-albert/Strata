@@ -598,3 +598,4 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **Hooke vsl repack 修复已推送**(523f6e181):in-section pad_4k 膨胀 byte_length 的根因;sec3/4/5 byte-identical 验证。q52redo2 已武装(链 q53 后),q54 re-gate 到 q52redo2 避免 GPU 竞态。
 - **dspark-distill Kaggle 收割中**:mtp_ft.safetensors 606MB 已落地 dspark-distill-harvest/,distill_windows.npz(>2GB)下载中。q57 需要 mtp_ft 才能跑 live acceptance A/B。
   - **q52redo2 vsl 判决:REJECT**(01:16)。pack 修复后加载正常但 byte divergence 8/8 请求全部分叉——vsl crop/remap 破坏 bit-exactness。且 speedup 仅 1.035(预测 15-25% 完全落空,证明 unembed 流量在 SQ10 不是瓶颈,D-cut 校准的 verify 成本才是)。修复 byte-exactness 收益上限太小,**vsl 方向死亡封存**,不再投入。证据 research/vsl24k-gpu-ab.json。
+  - **distill_windows.npz 下载断点续传重启**(screen npz-dl):7.9GB 文件在 5.1GB 处断流,Range resume 循环武装。注意 sq10-dsparkft.strata **已存在**(12-01 repack rc=0),q57 不依赖 npz;npz 只用于 after-eval 分析。kaggle-ctrlgate push watcher 重新武装(等周配额重置自动推)。
