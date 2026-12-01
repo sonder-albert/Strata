@@ -85,6 +85,36 @@ TRUNCATED-SCORING SEMANTICS (sparse mode, active whenever either side is strata)
     therefore use the cache-free interleaved path (fp16 cache round-trip
     breaks bit-identity; see --self-check docs).
 
+TRUNCATION BIAS ANALYSIS (wave42 addition, derivation + throughput budget):
+
+1. Exact decomposition. With U = union of both sides' top-K supports:
+     KL(P||Q) = p(U) · KL_renorm_head + p(U) · ln(p(U)/q(U)) + P(ū) · ln(P(ū)/Q(ū))
+   The engine's SCORE rows give us term 1 exactly (up to boundary imputation
+   inside U). Term 2 is computable approximately (coverage as mass proxy).
+   Term 3 is signed and unobservable: quantization noise concentrated in the
+   tail can push it either way. Top-1/top-5/McNemar are EXACT regardless.
+2. When is the bias dangerous? Teacher-forced next-token distributions are
+   extremely peaked (top-1 often > 0.9). With k=128 the coverage is typically
+   1 - 1e-6 or better, so terms 2-3 are ~1e-6 nats — negligible against
+   EXL3-scale drift (0.04-0.19) or even SQ10-scale drift (~1e-3). BUT for
+   same-family comparisons (SQ10 vs SQ10-variant, drift ~1e-5..1e-4) the
+   truncation noise floor is the same order as the signal. Verdict: sparse
+   k=128 is a sound COMPARATIVE detector (same truncation both sides, per-row
+   coverage reported); absolute magnitude claims need the anchor mode.
+3. Anchor mode throughput (topk=V=200058, both strata sides):
+   transport (8 + V*4*4/3) B ≈ 1.07 MB/position → 2.2 GB per 2K-token row
+   per side. ink_top_k_ids insertion selection is O(V·K) ≈ 4e10 ops/row at
+   K=V — ~20-60 s per ROW of host CPU in the engine itself. A 48-row eval
+   would take days. At topk=1024 (STRATA_INK_NO_CAND=1, engine does the
+   selection host-side): selection ~0.2-1 s/position, transport 8.7 KB/pos
+   → per 2K row ≈ 8-33 min per side. That is the feasible calibration tier:
+   k=1024 on a few anchor rows, run rarely, to bound the sparse-mode floor.
+   Full-vocab transport mode is implemented but documented as impractical;
+   any real full-vocab need is an engine-side decision (raw-float streaming),
+   NOT to be worked around in this harness.
+4. fp16 teacher cache: the torch-teacher fp16 roundtrip is NOT bit-exact —
+   fine for teacher reference (stable across students), never for self-check.
+
 Usage:
   # identical-model sanity (must be exactly zero drift):
   kld_eval.py --self-check --teacher ~/dageno-modelbench/hf-bf16 --rows 2
@@ -148,7 +178,7 @@ def load_prompt_rows(path):
     """kld_prompts.json: {format, domains: {name: n_rows}, rows: [{domain, text, ids_b64}]}."""
     with open(path) as f:
         doc = json.load(f)
-    if doc.get('format') != 'kld_prompts.v1':
+    if doc.get('format') not in ('kld_prompts.v1', 'kld_prompts.v2'):
         raise ValueError('unknown prompt-file format: %r' % doc.get('format'))
     rows = []
     for r in doc['rows']:
@@ -236,6 +266,8 @@ class DomainAccum:
     def __init__(self):
         self.n_tokens = 0
         self.kl_sum = 0.0
+        self.kl_mc_sum = 0.0
+        self.mass_corr_vals = []
         self.kl_vals = []           # per-position, for percentiles
         self.tv_sum = 0.0
         self.top1_hits = 0
@@ -265,9 +297,14 @@ class DomainAccum:
         self.mc_c += int((corr_s & ~corr_t).sum())
 
     def absorb_sparse(self, T, kl_arr, tv_sum, top1_hits, top5_hits,
-                      nll_t, nll_s, corr_t, corr_s, cov_t, cov_s, imputed, tgt_in_topk=0):
+                      nll_t, nll_s, corr_t, corr_s, cov_t, cov_s, imputed, tgt_in_topk=0,
+                      kl_mc_arr=None, mass_corr_vals=None):
         self.n_tokens += T
         self.kl_sum += float(kl_arr.sum(dtype=np.float64))
+        if kl_mc_arr is not None:
+            self.kl_mc_sum += float(kl_mc_arr.sum(dtype=np.float64))
+        if mass_corr_vals:
+            self.mass_corr_vals.extend(mass_corr_vals)
         self.kl_vals.append(kl_arr.astype(np.float32))
         self.tv_sum += tv_sum
         self.top1_hits += top1_hits
@@ -287,6 +324,8 @@ class DomainAccum:
     def merge(self, other):
         self.n_tokens += other.n_tokens
         self.kl_sum += other.kl_sum
+        self.kl_mc_sum += getattr(other, 'kl_mc_sum', 0.0)
+        self.mass_corr_vals.extend(getattr(other, 'mass_corr_vals', []))
         self.kl_vals.extend(other.kl_vals)
         self.tv_sum += other.tv_sum
         self.top1_hits += other.top1_hits
@@ -324,12 +363,28 @@ class DomainAccum:
             ct = np.asarray(self.cov_t_vals)
             cs = np.asarray(self.cov_s_vals)
             im = np.asarray(self.imputed_vals)
+            mc = np.asarray(self.mass_corr_vals) if self.mass_corr_vals else np.zeros(1)
             rep['coverage'] = {
                 'teacher_mean': float(ct.mean()), 'teacher_min': float(ct.min()),
                 'student_mean': float(cs.mean()), 'student_min': float(cs.min()),
                 'imputed_mass_mean': float(im.mean()),
                 'target_in_topk_frac': self.tgt_in_topk / max(1, self.n_shifted),
                 'note': 'exact for dense sides; worst-case lower bound for strata sides',
+            }
+            rep['truncation'] = {
+                'kld_head': rep['kld'],
+                'kld_mass_corrected': self.kl_mc_sum / n,
+                'mass_corr_mean': float(mc.mean()),
+                'mass_corr_absmax': float(np.abs(mc).max()),
+                'decomposition': ('exact KL = p(U)*KL_head + p(U)*ln(p(U)/q(U)) + tail; '
+                                  'kld_mass_corrected adds the first correction using coverage '
+                                  'as a lower-bound proxy for union mass; the tail term '
+                                  'P(u-)ln(P(u-)/Q(u-)) is unobservable and signed — its floor '
+                                  'is P(u-)ln P(u-) (negative). For quantization-drift magnitudes '
+                                  'see docs: with coverage ~1-1e-6 the corrections are ~1e-6 nats, '
+                                  'negligible vs EXL3-scale KL 0.04-0.19, but NOT negligible vs '
+                                  'a same-family SQ10-vs-SQ10-variant drift of <1e-4 — calibrate '
+                                  'absolute claims with the full-vocab anchor mode (topk>=vocab).'),
             }
         return rep
 
@@ -434,15 +489,33 @@ class StrataProvider:
     the draft/verify machinery (the SCORE path is structurally draft-free
     inside the engine, but the flag pins that contract at the CLI level and
     is asserted in the witness).
+
+    engine_chunk: the serve prefill chunk drives the SCORE row batch size
+    (ink_serve.h: rows_per_step = chunk in candidate mode). The Metal runner's
+    candidate path computes unembed for at most 64 logits rows per forward
+    (ink_metal_runner.h: n_lg = min(M, 64), b_logits capacity 64 rows) — with
+    chunk > 64 the topk read-side walks b_logits rows that were never written
+    (uninitialized/unified-memory garbage), yielding silently corrupted top-K
+    rows and, where the garbage is non-finite, a mid-run SCORE_ERR nonfinite
+    (q50, rid kld2027599564x1133 at pos 189/1133). 64 is therefore the hard
+    ceiling and the default; 16 would engage the fused unembed+topk path but
+    costs 4x the host syncs for no exactness benefit (the 17..64-row trunk-mm
+    route is the SCORE contract anyway).
     """
     def __init__(self, model, exe=STRATA_EXE, topk=64, max_context=4096,
-                 use_gpu_lock=True, stderr_path='/tmp/inkengine_kld.stderr'):
+                 use_gpu_lock=True, stderr_path='/tmp/inkengine_kld.stderr',
+                 engine_chunk=64):
+        if engine_chunk > 64:
+            raise ValueError('engine_chunk %d > 64 exceeds the runner candidate-logits capacity '
+                             '(b_logits is 64 rows; larger SCORE batches read uninitialized rows '
+                             '— see class docstring / q50 nonfinite verdict)' % engine_chunk)
         self.model = model
         self.exe = exe
         self.topk = topk
         self.max_context = max_context
         self.use_gpu_lock = use_gpu_lock
         self.stderr_path = stderr_path
+        self.engine_chunk = engine_chunk
         self._p = None
         self._stderr_f = None
 
@@ -452,9 +525,18 @@ class StrataProvider:
         import subprocess
         env = dict(os.environ)
         env['STRATA_METAL_KEEPALIVE_MS'] = '0'
+        # topk > kInkCandidates(128) requires the full-row fallback path: cand mode
+        # hard-clamps keff at 128. STRATA_INK_NO_CAND=1 switches the engine to the
+        # full-row fallback (ink_serve.h:758), where keff can reach V — at the cost
+        # of O(V*K) insertion selection per row in ink_top_k_ids (~200M ops at k=1024)
+        # plus (8+V*4/3) bytes/position of base64 transport. Use only for anchor
+        # calibration runs; see module docstring TRUNCATION BIAS ANALYSIS.
+        if self.topk > KINK_CANDIDATES:
+            env['STRATA_INK_NO_CAND'] = '1'
         # --draft off: teacher forcing, no speculative path may engage.
         cli = [self.exe, '--serve', '--native', self.model, '--draft', 'off',
-               '--parallel', '1', '--max-context', str(self.max_context)]
+               '--parallel', '1', '--max-context', str(self.max_context),
+               '--chunk', str(self.engine_chunk)]
         self._stderr_f = open(self.stderr_path, 'w')
         if self.use_gpu_lock:
             import gpu_lock
@@ -591,6 +673,7 @@ class StrataProvider:
         """SCORE witness outcome counts parsed from the engine stderr log."""
         out = {'launch': '%s --serve --native %s --draft off --parallel 1 --max-context %d'
                          % (self.exe, self.model, self.max_context),
+               'engine_chunk': self.engine_chunk,
                'stderr_log': self.stderr_path, 'score_witness': {}}
         try:
             with open(self.stderr_path) as f:
@@ -727,8 +810,27 @@ def sparse_pos_stats(t_ids, t_vals, t_cov, s_ids, s_vals, s_cov, vocab_size, tar
         nll_s = float(-lp_s2[ti])
         corr_t = bool(t1 == target)
         corr_s = bool(s1 == target)
+    # ---- exact-KL decomposition (wave42 protocol upgrade) ----
+    # exact KL(P||Q) = p(U)·KL_head(renorm) + p(U)·ln(p(U)/q(U)) + P(ū)·ln(P(ū)/Q(ū))
+    # where U is the union support, KL_head the renormalized-union KL computed above.
+    # The first term is our reported 'kl'. The mass-ratio term uses coverage as a
+    # proxy for p(U)/q(U) — own-top-K coverage is a LOWER bound on union mass
+    # (union ⊇ own top-K), so cov underestimates M and the correction magnitude
+    # is itself a lower-bound estimate in the typical case.
+    # The tail term P(ū)·ln(P(ū)/Q(ū)) is unobservable; its worst case over
+    # Q(ū) ∈ [0,1] is bounded below by P(ū)·ln P(ū) (achieved at Q(ū)=1) and
+    # above by P(ū)·ln(P(ū)/(V-k)·min-mass) which is not computable without
+    # the tail. We report the computable signed correction so operators can see
+    # whether truncation plausibly moves the headline number.
+    pU_t = min(1.0, max(1e-12, cov_t))
+    pU_s = min(1.0, max(1e-12, cov_s))
+    mass_corr = pU_t * math.log(pU_t / pU_s)
+    kl_mass_corrected = pU_t * kl + mass_corr
+    tail_worst_neg = (1.0 - pU_t) * math.log(max(1e-12, 1.0 - pU_t))  # P(ū)ln P(ū), negative floor
     return {
         'kl': kl, 'tv': tv, 'top1_agree': top1_agree, 'top5_hit': top5_hit,
+        'kl_mass_corrected': kl_mass_corrected, 'mass_corr': mass_corr,
+        'tail_floor': tail_worst_neg,
         'nll_t': nll_t, 'nll_s': nll_s, 'corr_t': corr_t, 'corr_s': corr_s,
         'target_in_topk': target_in_topk,
         'cov_t': cov_t, 'cov_s': cov_s, 'cov_exact': cov_t_kind == 'exact' and cov_s_kind == 'exact',
@@ -746,6 +848,8 @@ def compare_row_sparse(teacher_rows, student_rows, ids, accum,
     t_iter = iter(teacher_rows)
     s_iter = iter(student_rows)
     kl_arr = np.zeros(len(ids), dtype=np.float64)
+    kl_mc_arr = np.zeros(len(ids), dtype=np.float64)
+    mass_corr_vals = []
     tv_sum = 0.0
     top1_hits = 0
     top5_hits = 0
@@ -777,6 +881,8 @@ def compare_row_sparse(teacher_rows, student_rows, ids, accum,
         st = sparse_pos_stats(ti, tv_, tcov, si, sv, scov, vocab_size,
                               target=ids[pos + 1] if has_target else None)
         kl_arr[pos] = st['kl']
+        kl_mc_arr[pos] = st['kl_mass_corrected']
+        mass_corr_vals.append(st['mass_corr'])
         tv_sum += st['tv']
         top1_hits += 1 if st['top1_agree'] else 0
         top5_hits += 1 if st['top5_hit'] else 0
@@ -809,7 +915,8 @@ def compare_row_sparse(teacher_rows, student_rows, ids, accum,
             pass
     accum.absorb_sparse(len(ids), kl_arr, tv_sum, top1_hits, top5_hits,
                         nll_t_sum, nll_s_sum, corr_t_all, corr_s_all,
-                        cov_t_vals, cov_s_vals, imp_vals, tgt_in_topk)
+                        cov_t_vals, cov_s_vals, imp_vals, tgt_in_topk,
+                        kl_mc_arr=kl_mc_arr, mass_corr_vals=mass_corr_vals)
 
 
 # --------------------------------------------------------------------------
@@ -1027,6 +1134,11 @@ def main():
     ap.add_argument('--rows', type=int, default=0, help='cap total rows (0 = all); round-robin across domains')
     ap.add_argument('--rows-per-domain', type=int, default=0, help='cap rows per domain (0 = all)')
     ap.add_argument('--chunk', type=int, default=512, help='prefill chunk positions per forward')
+    ap.add_argument('--engine-chunk', type=int, default=64,
+                    help='serve prefill chunk for the strata SCORE channel; MUST be <= 64 in cand mode '
+                         '(the Metal runner candidate path materializes at most 64 logits rows per '
+                         'forward — larger chunks read uninitialized b_logits rows, the q50 nonfinite '
+                         'root cause; see StrataProvider docstring)')
     ap.add_argument('--teacher-cache', default='',
                     help='directory for fp16 teacher logits cache; reuses rows already present')
     ap.add_argument('--self-check', action='store_true',
@@ -1110,7 +1222,8 @@ def main():
     def make_provider(prov, ckpt):
         if prov == 'strata':
             return StrataProvider(ckpt, exe=args.strata_exe, topk=args.topk,
-                                  max_context=args.max_context, use_gpu_lock=not args.no_engine_lock)
+                                  max_context=args.max_context, use_gpu_lock=not args.no_engine_lock,
+                                  engine_chunk=args.engine_chunk)
         return TorchProvider(ckpt, device=args.device, chunk=args.chunk)
 
     same_object = (os.path.abspath(student_ckpt) == os.path.abspath(args.teacher))
@@ -1130,13 +1243,9 @@ def main():
     domains = {}
     witness_rows = []
     t_start = time.time()
+    row_failures = []   # per-row scoring failures, recorded not fatal — see below
 
-    for ri, row in enumerate(rows):
-        ids = row['ids']
-        dom = row['domain']
-        acc = domains.setdefault(dom, DomainAccum())
-        row_id = row['row_id'] or ('row%d' % ri)
-
+    def score_one_row(ids, dom, acc, row_id):
         if interleaved:
             if sparse_mode:
                 t_dense = teacher.iter_logits(ids) if teacher_prov == 'torch' else None
@@ -1186,8 +1295,35 @@ def main():
                 compare_row(iter_cached_chunks(cached, args.chunk), student.iter_logits(ids), ids, acc,
                             witness_rows=witness_rows, row_id=row_id)
 
+    for ri, row in enumerate(rows):
+        ids = row['ids']
+        dom = row['domain']
+        acc = domains.setdefault(dom, DomainAccum())
+        row_id = row['row_id'] or ('row%d' % ri)
+
+        try:
+            score_one_row(ids, dom, acc, row_id)
+        except RuntimeError as e:
+            # A SCORE_ERR/abort kills at most the engine's batch for THIS row
+            # (the serve SCORE handler resets the slot before every request and
+            # the loop continues accepting commands after the abort), so the
+            # correct granularity is per-row: record and continue. --self-check
+            # stays strict — a harness that cannot reproduce zero drift must
+            # not limp to green.
+            if args.self_check:
+                raise
+            row_failures.append({'row_index': ri, 'row_id': row_id, 'domain': dom,
+                                 'len': len(ids), 'error': str(e)[:400]})
+            print('  ROW-FAIL %d/%d %s (%d pos): %s — recorded, continuing remaining rows'
+                  % (ri + 1, len(rows), row_id, len(ids), str(e)[:200]), flush=True)
+            continue
+
         print('  row %d/%d %-12s %d pos (%.0fs elapsed)' % (ri + 1, len(rows), dom, len(ids), time.time() - t_start),
               flush=True)
+
+    if row_failures:
+        print('WARNING: %d/%d rows failed to score — aggregate metrics cover only the scored subset; '
+              'see row_failures in the report' % (len(row_failures), len(rows)), flush=True)
 
     overall = DomainAccum()
     for d, acc in domains.items():
@@ -1230,6 +1366,10 @@ def main():
         'strata_witness': strata_witness,
         'prompts': os.path.abspath(args.prompts),
         'n_rows': len(rows),
+        'n_rows_scored': len(rows) - len(row_failures),
+        'rows_failed': len(row_failures),
+        'row_failures': row_failures,
+        'complete': not row_failures,
         'domains': {d: acc.report() for d, acc in sorted(domains.items()) if acc.n_tokens},
         'overall': overall.report(),
         'n_tokens': overall.n_tokens,
