@@ -4,6 +4,16 @@ Updated 2026-11-30 21:50. Standing order: arch mods+adaptation → prompt/trajec
 capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 >20GB train → cloud (Kaggle now, rented platform pending); Muon everywhere.
 
+## 2026-12-01 night delta (21:45)
+
+- **SCORE cand-path 静默数据污染修复（引擎级）**：cand+chunk512 的 SCORE 请求在 row 64 之后读的是未初始化 unified memory（runner b_logits 只物化 64 行，dense 路径有 >64 拒绝而 cand 路径没有）——任何历史 cand+大 chunk SCORE 数据的 pos≥64 段不可信。修复双层落地：ink_serve rows_per_step cap 64 + backend fail-closed 拒绝（降级 full-row）。mock 70/70。已推送。q50 KLD 重跑中（teacher cache 复用，torch CPU forward 是小时级路径）。教训沉淀：**行级 vacuity 比行级错误更危险——NaN 保护性拒绝是唯一能看见的哨兵，沉默的垃圾行才是主伤害**。
+- **humaneval q49 0/164 判 INVALID（harness 假零）**：raw 生成 3/3 是正确实现；两个叠加 harness bug（特殊 token 贴尾污染编译 + restated-signature 缺 typing import）已修复并 forensic 验证全 PASS。q69 rerun armed（vacuity gate：再零分即判 harness 仍坏）。
+- **run5 训练在 step 55 被免费层 checkpoint 存储上限毒杀**（"TrainingClient is poisoned — free checkpoint storage limit reached"）。处置链：实测确认 step55 trainer state 服务端幸存 → 删除 step20-45 冗余 trainer state（每个 4.35GB × 6）+ 早期 sampler → 空间释放 → `--resume-state` 从 step55 续训 10 步（已到 step 3/10，reward 0.36 正常衔接）。harvest 链已补两个洞：等 resume 进程退出才触发 + checkpoint 从 resume log 读取。**配方教训：免费层 save_every 5 + state_from 20 的状态积累会撞 30GB+ 存储墙——以后 state_from 之后只保留最近 2 个 trainer state**。
+- **varloop 全链路就位**：IQ4_NL gguf 下载完成（17.6GB，hf-mirror 直连 30 分钟 vs 代理 3 小时的教训）、llama.cpp build 修复（llama-cli stale binary SIGBUS——git pull 后只重编了 perplexity 没重编 cli 的教训）、smoke 通过 23.5 t/s、wikitext-2 备好、q68 armed 在链尾。
+- **MTLTensor fp4 实证**：Xcode SDK headers 确认 MetalFloat4E2M1 需 macOS 27 + Apple9+ GPU family——M1 Max 无硬件张量路，nvfp4 PR 的 simdgroup dequant 分层维持不变（M5+ 是上游 llama.cpp 的事）。
+- **q46/47redo 与 kld 的 GPU 竞争修复**：等待逻辑现在同时认 kld_eval/llama-perplexity 进程（此前 kld 的常驻 serve 引擎让 redo 永远 no-ready）。全部队列脚本批量修补 + zsh -n 通过。
+- **engram A800**：step 1000/2000 已 evac 到 Mac 耐久副本，loss 5.97 持续下降。
+
 ## 2026-12-01 evening delta 2 (18:35)
 
 - **wave43 完结入库**（survey-wave43.md 已推送）：三大发现改变路线图——
