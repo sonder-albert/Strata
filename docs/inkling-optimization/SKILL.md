@@ -4598,3 +4598,52 @@ DuoMI 正则进下轮训练 payload 候选。
 
 行动排序不变:q68 判决先行(NLL 单调性是两条路的共同前提),engram probe 出数后
 决定 engram 集成,write-back 配方进下轮 kaggle/aistudio payload 候选队列。
+
+## 2026-12-02 凌晨会话:四线交付 + GPU 冻结应急(leader)
+
+### 交付 1:noloop v2 权重叠加管线 COMPLETE(CPU-only,v2-upgrade/)
+v1→v2 增量 delta 提取(127 张量:24层×5族 + wr_du 24层 + attn_sink_proj,与 v1 的 120 张量不同构)
+并 additive overlay 到 merged_run5_noloop。逐张量 byte agreement = 1.00000000,负对照(L5)逐字节相同。
+**但是:正交性证据(GRPO⊥编辑)只覆盖 v1 的 120 张量;v2 新增的 wr_du/sink 叠加未经几何验证,
+行为验收未做。下一步必须有 canonical bench,否则 v2 叠加只是"权重上写入了"而非"生产可用"。**
+产物:v2_minus_v1_attn_fp32.npz (1.87GB fp32;bf16 roundtrip 99.99996-100% element-exact,
+未来 delta 工件可以 bf16 半尺寸发布)。
+
+### 交付 2:stream teacher 修通 + nvfp4_torch 置换 bug 公开(strata-fork/tools/stream_teacher.py)
+两个根因(详见 nvfp4-torch/STREAM-TEACHER-VALIDATION.md):
+1. **w13 行置换反向**:checkpoint 存 expert 行 interleaved(even=gate,odd=up),transformers
+   de-interleave 成 gate-first;`nvfp4_torch.interleave_gate_up` 做的是 re-interleave——SwiGLU 配错行。
+   hf-bf16 存的是原始 interleaved 布局,从来不是合法 runtime oracle。
+2. **参考 dequant 先把 scale/amax/denominator round 到 bf16**:精确 fp8/fp32 输入 dequant 有 ~25% 元素不同;
+   bf16-rounded 输入则与真参考**逐位相同**(L0/L20 双张量验证)。
+门控全过:Paris top-1、自然句 ppl 2.41、self-check kld=0.00000 tv=0.00000 top1=1.0000、峰值 RSS 4.28GiB。
+**警告:`nvfp4_torch.interleave_gate_up` 和 `moe_forward_streaming` 有行错序 bug——任何 GPU 实验
+用了它们的都是错的;正确的 de-interleave 在 stream_teacher.dequant_layer_to。**
+
+### 交付 3:PR #7458 (nvfp4 dense SF4) 无需 rebase
+PR 已直接落在 upstream main 8db8753d5 之上,GitHub 计算 mergeable、零冲突。
+cmake 全量编译 21/21 通过;xcrun metal 离线编译双单元干净;repack 工具 API 无漂移。
+**reviewer 真正需要的:线上贴出 --lin-sf4-check bit-exact 结果 + 实重测量(GPU 门控,冻结中)。**
+注意:GPU 实验若经由 nvfp4_torch 的错误置换路径,贴出的证据将是错的——必须先走 stream_teacher 修正路径。
+
+### 交付 4:engram 注入探针判决(负结果,probe_results3.jsonl)
+6 文本 × 6 模式消融(exact/proportional/noise/shuffled/shuffled2):
+- exact - base 均值 -0.0014 nats/token(6 文本中 2 个 exact 比 base 差 >0.01)
+- exact - shuffled 均值 -0.0041 nats/token(有方向但效应量微弱)
+**判决:未经训练的 engram 查表注入在此配置下对质量基本无帮助,噪声级效应。
+engram 的增益必须来自训练(适配器联合训练),冷启动权重直接注入无免费午餐。**
+训练线的 engram-graft(kaggle 取消前)和 paddle-engram(A800 已产出 engram_adapter.pdparams 770KB)才是正路。
+
+### GPU 冻结应急(2026-12-02 06:50,leader)
+系统诊断:用户 22:19 手动重启后,排队 GPU 实验自动恢复,22:40 发生 watchdog 硬件复位
+(ResetCounter: wdog + reset_in1)——M1 Max 持续大模型推理触发 GPU 死锁体质,与 11-28 初次卡死同源。
+**新铁律:本地同时最多一个 GPU 任务、推理限时运行即退、不做常驻 --serve;能云端的全云端。**
+昨夜 strata-inkling 还有 4 次 SIGSEGV(02:37-02:42,EXC_BAD_ACCESS null deref,崩溃线程 0)——
+serve 进程本身稳定性也是问题,值得单独查(崩溃报告在 /Library/Logs/DiagnosticReports/)。
+
+### 训练算力盘点(2026-12-02)
+- Kaggle:30h 周配额耗尽(循环至周重置)——engram/loopgate/ctrlgate 三个 kernel 状态 cancelled 是配额原因不是失败
+- 百度 A800:ctrlgate 适配器训练 COMPLETE(ctrlgate_adapter.pdparams 在实例上,取回中);
+  fp16 转换 COMPLETE(50GB);平台级 torch 输出拦截实锤——**必须 PaddlePaddle 3.3.0 路线**
+- 魔搭:实例需用户手动点启动;transformers 版本不认识 Inkling 架构(vigil 日志持续报错)
+- Tinker:用户充值 $10,run5/run6 adapter 已有产物
