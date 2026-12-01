@@ -440,6 +440,7 @@ int main(int argc, char** argv) {
     bool do_warm = true;
     int agree_n = 0;
     int attnprobe_n = 0;
+    int gateb_n = 0;
     float ee_tau = 0.0f;
     bool do_topk_check = false;
     bool do_lin_sf4_check = false;
@@ -475,6 +476,7 @@ int main(int argc, char** argv) {
         else if (a == "--par-sweep") { do_par_sweep = true; if (max_slots < 64) max_slots = 64; }
         else if (a == "--agree") agree_n = atoi(nxt().c_str());
         else if (a == "--attnprobe") attnprobe_n = atoi(nxt().c_str());
+        else if (a == "--gateb") gateb_n = atoi(nxt().c_str());
         else if (a == "--ee") ee_tau = (float)atof(nxt().c_str());
         else if (a == "--topk-check") do_topk_check = true;
         else if (a == "--lin-sf4-check") do_lin_sf4_check = true;
@@ -940,6 +942,97 @@ int main(int argc, char** argv) {
         runner.attn_tap_enabled = false;
         printf("[ATTNPROBE] prompt=%zu gen=%d stream=%d | ref_decode=%.0f ms tf_forward=%.0f ms | taps in %s\n",
                custom_ids.size(), attnprobe_n, S, dm, tf_ms, std::getenv("INK_ATTN_TAP"));
+    }
+
+    if (gateb_n > 0) {
+        // Floodgates gate-B probe (arxiv 2611.33896 Figure-4 replication on Inkling-2-Mini):
+        // next-token agreement of one UNTRAINED shallow loop vs the full model, under two
+        // prefix-cache conditions:
+        //   r1 arm  — shallow loop reads pass-0 KV (its own shallow cache, self-written)
+        //   rR arm  — shallow loop reads final-pass KV via the gateb_deep remap (deep cache)
+        // Sequencing matters: the r1 arm must run BEFORE the rR arm because both re-write
+        // pass-0 KV storage; the deep (final-pass) storage written by the initial full-depth
+        // teacher-forcing is never written by shallow forwards and stays intact throughout.
+        // Requires INK_GATEB_OUT=<file> for the JSONL rows.
+        const char* gb_out_env = std::getenv("INK_GATEB_OUT");
+        if (!gb_out_env) {
+            fprintf(stderr, "[ERROR] --gateb requires INK_GATEB_OUT=<file>\n");
+            return 2;
+        }
+        runner.gateb_deep = 0;
+        runner.pass_override = 0;
+        std::vector<int32_t> ref_ids;
+        double pm = 0, dm = 0; int acc = 0, off = 0;
+        if (!run_greedy_decode(runner, 0, custom_ids, gateb_n, false, ref_ids, pm, dm, acc, off, err, 0)) {
+            fprintf(stderr, "[ERROR] gateb ref decode: %s\n", err.c_str());
+            return 1;
+        }
+        std::vector<int32_t> stream = custom_ids;
+        stream.insert(stream.end(), ref_ids.begin(), ref_ids.end());
+        const int S = (int)stream.size();
+        const int prompt_len = (int)custom_ids.size();
+
+        auto tf_pass = [&](int pass_count, int deep, std::vector<int32_t>& argmax_out, bool capture) {
+            runner.reset_slot(0);
+            runner.pass_override = pass_count;
+            runner.gateb_deep = deep;
+            const int chunk = 8;
+            if (capture) argmax_out.assign(S, -1);
+            for (int base = 0; base < S; base += chunk) {
+                const int m = std::min(chunk, S - base);
+                InkBatchStep st;
+                st.M = m;
+                st.slot_ids.assign(m, 0);
+                st.pos.resize(m);
+                st.tok_ids.resize(m);
+                for (int i = 0; i < m; ++i) {
+                    st.pos[i] = base + i;
+                    st.tok_ids[i] = stream[base + i];
+                }
+                st.compute_logits = capture;
+                int32_t am[8] = {0};
+                if (!runner.forward_batch(st, nullptr, capture ? am : nullptr, err)) {
+                    fprintf(stderr, "[ERROR] gateb tf forward: %s\n", err.c_str());
+                    return false;
+                }
+                if (capture) for (int i = 0; i < m; ++i) argmax_out[base + i] = am[i];
+            }
+            runner.pass_override = 0;
+            runner.gateb_deep = 0;
+            return true;
+        };
+
+        // 1) full-depth teacher-forcing: writes final-pass KV (deep cache) + correct
+        //    per-visit ShortConv histories. No logits capture needed.
+        std::vector<int32_t> am_full;
+        const double t0 = mtl::now_s();
+        if (!tf_pass(0, 0, am_full, false)) return 1;
+        // 2) r1 arm FIRST (overwrites pass-0 KV with shallow-written keys/values).
+        std::vector<int32_t> am_r1;
+        if (!tf_pass(1, 0, am_r1, true)) return 1;
+        // 3) rR arm SECOND (deep reads; pass-0 re-write is harmless).
+        std::vector<int32_t> am_rr;
+        if (!tf_pass(1, 1, am_rr, true)) return 1;
+        const double tf_ms = (mtl::now_s() - t0) * 1e3;
+
+        // Agreement is measured on GENERATED positions only (i+1 >= prompt_len):
+        // there stream[i+1] is the full model's own greedy continuation, i.e. the
+        // reference prediction. position i predicts token i+1.
+        FILE* f = std::fopen(gb_out_env, "w");
+        if (!f) { fprintf(stderr, "[ERROR] gateb: cannot open %s\n", gb_out_env); return 1; }
+        int n = 0, hit1 = 0, hitr = 0;
+        for (int i = prompt_len - 1; i + 1 < S; ++i) {
+            const int ref = stream[i + 1];
+            const int a1 = am_r1[i], ar = am_rr[i];
+            const int e1 = (a1 == ref) ? 1 : 0, er = (ar == ref) ? 1 : 0;
+            hit1 += e1; hitr += er; ++n;
+            std::fprintf(f, "{\"pos\":%d,\"ref\":%d,\"r1\":%d,\"rR\":%d,\"agree1\":%d,\"agreeR\":%d}\n",
+                         i, ref, a1, ar, e1, er);
+        }
+        std::fclose(f);
+        printf("[GATEB] prompt=%d gen=%d positions=%d | r1_agree=%.4f rR_agree=%.4f | tf=%.0f ms | rows in %s\n",
+               prompt_len, gateb_n, n,
+               n ? (double)hit1 / n : 0.0, n ? (double)hitr / n : 0.0, tf_ms, gb_out_env);
     }
 
     if (ee_tau > 0.0f) {

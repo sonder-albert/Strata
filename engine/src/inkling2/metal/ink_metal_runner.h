@@ -198,6 +198,10 @@ struct InkMetalRunner {
 int max_slots = 1;
 int max_ctx = 8192;
 int pass_override = 0;            // 0 = model config; 1..num_passes forces loop count (LoopSpec/LoopCD experiments)
+    // INK_GATEB deep-prefix probe: when set, core-pass-0 attention reads the FINAL-pass
+    // KV storage instead of pass-0 (Floodgates Figure-4 r=R arm). Writes still go to
+    // pass-0 storage, so deep cache written by an earlier full-depth pass is not corrupted.
+    int gateb_deep = 0;
 float early_exit_tau = 0.0f;      // INK_EE env or set directly: if >0, decode M=1 can exit the loop core early
 long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (run/pass granularity)
     int max_batch = 512;  // max tokens per forward_batch chunk
@@ -1644,6 +1648,14 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         }
         auto run_visit = [&](int ip, int visit, int pass_idx, bool has_msgs) {
             visit_start.push_back((int)ds.size());
+            // INK_GATEB deep-cache read remap: shallow pass-0 attention reads final-pass KV.
+            int vread = visit;
+            if (gateb_deep && pass_idx == 0 &&
+                visit >= c.core_start && visit < c.core_start + c.alloc_passes * (c.core_end - c.core_start)) {
+                const int clen = c.core_end - c.core_start;
+                vread = visit + (c.alloc_passes - 1) * clen;
+                if (vread >= c.n_visits) vread = visit;  // defensive: allocation must already cover it
+            }
             // Capture DSpark tap if visit in {5, 23, 41}
             if ((step.capture_taps && use_dspark) || getenv("INK_DFLASH_FD") || tapdump_fp) {
                 for (int ti = 0; ti < 3; ++ti) {
@@ -2168,7 +2180,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     ta.is_swa = is_swa ? 1 : 0;
                     ta.swa_win = c.swa_win;
                     ta.rel_extent = c.rel_extent;
-                    ta.kv_stride = visit_kv_stride[visit];
+                    ta.kv_stride = visit_kv_stride[vread];
                     ta.kv_fp8 = kv_fp8;
                     ta.scale = 1.0f / std::sqrt((float)c.head_dim);
                     mtl::Dispatch d1;
@@ -2176,7 +2188,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     d1.grid[0] = (uint32_t)M; d1.grid[1] = (uint32_t)c.n_kv; d1.grid[2] = 8u; d1.tg[0] = 128;
                     d1.args = {mtl::Arg::B(b_q), mtl::Arg::B(b_r),
                                mtl::Arg::B(mod->rel_proj_t_f16_buf, (size_t)ip * 1025 * 16 * 2),
-                               mtl::Arg::B(kv_k[visit]), mtl::Arg::B(kv_v[visit]),
+                               mtl::Arg::B(kv_k[vread]), mtl::Arg::B(kv_v[vread]),
                                mtl::Arg::B(tree_k[visit]), mtl::Arg::B(tree_v[visit]),
                                mtl::Arg::B(b_pos), mtl::Arg::B(b_tree_anc_mask),
                                mtl::Arg::B(b_attn_part_o), mtl::Arg::B(b_attn_part_ml), mtl::Arg::V(ta)};
@@ -2211,7 +2223,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         ma.is_swa = is_swa ? 1 : 0;
                         ma.swa_win = c.swa_win;
                         ma.rel_extent = c.rel_extent;
-                        ma.kv_stride = visit_kv_stride[visit];
+                        ma.kv_stride = visit_kv_stride[vread];
                         ma.scale = sc;
                         ma.kv_fp8 = kv_fp8;
                         mtl::Dispatch da;
@@ -2220,7 +2232,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         da.args = {mtl::Arg::B(b_mpp_qh), mtl::Arg::B(b_mpp_rh),
                                    mtl::Arg::B(mod->rel_proj_t_f16_buf, (size_t)ip * 1025 * 16 * 2),
                                    mtl::Arg::B(b_sinks), mtl::Arg::B(b_gate_attn),
-                                   mtl::Arg::B(kv_k[visit]), mtl::Arg::B(kv_v[visit]),
+                                   mtl::Arg::B(kv_k[vread]), mtl::Arg::B(kv_v[vread]),
                                    mtl::Arg::B(b_attn_out), mtl::Arg::V(ma)};
                         ds.push_back(std::move(da));
                     } else {
@@ -2229,7 +2241,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         aa.is_swa = is_swa ? 1 : 0;
                         aa.swa_win = c.swa_win;
                         aa.rel_extent = c.rel_extent;
-                        aa.kv_stride = visit_kv_stride[visit];
+                        aa.kv_stride = visit_kv_stride[vread];
                         aa.kv_fp8 = kv_fp8;
                         aa.scale = 1.0f / std::sqrt((float)c.head_dim);
                         int max_p = 0;
@@ -2241,7 +2253,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                             d1.grid[0] = (uint32_t)M; d1.grid[1] = (uint32_t)c.n_kv; d1.grid[2] = 8u; d1.tg[0] = 128;
                             d1.args = {mtl::Arg::B(b_q), mtl::Arg::B(b_r),
                                        mtl::Arg::B(mod->rel_proj_t_f16_buf, (size_t)ip * 1025 * 16 * 2),
-                                       mtl::Arg::B(kv_k[visit]), mtl::Arg::B(kv_v[visit]),
+                                       mtl::Arg::B(kv_k[vread]), mtl::Arg::B(kv_v[vread]),
                                        mtl::Arg::B(b_slot_ids), mtl::Arg::B(b_pos),
                                        mtl::Arg::B(b_attn_part_o), mtl::Arg::B(b_attn_part_ml), mtl::Arg::V(aa)};
                             ds.push_back(std::move(d1));
@@ -2258,7 +2270,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                             da.args = {mtl::Arg::B(b_q), mtl::Arg::B(b_r),
                                        mtl::Arg::B(mod->rel_proj_t_f16_buf, (size_t)ip * 1025 * 16 * 2),
                                        mtl::Arg::B(b_sinks), mtl::Arg::B(b_gate_attn),
-                                       mtl::Arg::B(kv_k[visit]), mtl::Arg::B(kv_v[visit]),
+                                       mtl::Arg::B(kv_k[vread]), mtl::Arg::B(kv_v[vread]),
                                        mtl::Arg::B(b_slot_ids), mtl::Arg::B(b_pos),
                                        mtl::Arg::B(b_attn_out), mtl::Arg::V(aa)};
                             ds.push_back(std::move(da));
