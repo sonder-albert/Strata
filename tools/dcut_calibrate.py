@@ -49,6 +49,9 @@ def main():
     # group rows into chains: same slot + overlapping pos ranges. the dump gives
     # per-row absolute pos and chain index i; a chain = maximal run of rows with
     # consecutive i starting at 0 for a given slot/pos-window.
+    # vf cost-witness lines ({"vf":1,...}) share the file — they carry no chain
+    # position and must not enter the acceptance statistics.
+    rows = [r for r in rows if r.get('vf') != 1]
     chains = defaultdict(list)
     for r in rows:
         chains[(r['slot'], r['pos'] - r['i'])].append(r)

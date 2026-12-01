@@ -2441,6 +2441,26 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                         }
                     }
                     const double spec_ms = (now_s() - spec_t0) * 1000.0;
+                    // INK_VERROW_DUMP cost witness: one vf line per merged-verify forward.
+                    // The verrow rows themselves carry no timing, and the D-cut
+                    // pre-registration gate demands a MEASURED per-depth verify cost
+                    // table (canonical-evidence q53) rather than the linear-estimate
+                    // placeholder. rows = chain rows only (1 anchor + nd per drafted
+                    // slot); prefill riders are reported separately so the calibrator
+                    // can choose the cost model (verify-only rows vs forward total).
+                    if (verrow_log) {
+                        int pf_rows = 0;
+                        for (int s = 0; s < P; ++s) pf_rows += vmerge_fed[s];
+                        // rows = chain rows only: mv_row_count counts prefill riders too.
+                        verrow_log << "{\"vf\":1,\"ms\":" << spec_ms
+                                   << ",\"rows\":" << (mv_row_count - pf_rows)
+                                   << ",\"pf\":" << pf_rows
+                                   << ",\"nspec\":" << n_spec
+                                   << ",\"amax\":" << (use_amax ? 1 : 0)
+                                   << ",\"cand\":" << (use_cand ? 1 : 0)
+                                   << "}\n";
+                        verrow_log.flush();
+                    }
                     // vmerge bookkeeping: the prefill rows that rode this forward are consumed -
                     // cut 3: the SAME consume_prefill_rows the coalesced pass uses (no more
                     // replicated copy). The coalesced pass then re-reads prefill_pos and
