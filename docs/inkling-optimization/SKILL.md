@@ -4507,4 +4507,15 @@ checkpoint; trained adapters (Floodgates line) are the only spec-depth path.
 3. **T3 rows-unified MMA verify(Q8 模板 df_q8_mma_m8n32)** — 与 T2 配套;额外收益是用统一 accumulation 顺序根除 M=1/M>1 数值路径分叉(block-verify 教训同类)。
 
 **拒绝/降级**:T4 single-sync 和 T9 d2_gate 先量化自己的 sync 气泡再决定;T5 LoopCD dual-unembed 机制巧妙(one weight read two accumulators)但质量方向未重启;LSA 不改写注意力语义不碰;ICB replay/busy-wait/Q4-Q8 宽 attention/expert 过度并行全部已被 nano 付费证伪。
+
+### 修正:MoE tile 差距分析推翻 T2 归因(2026-12-01, research/moe-tile-gap-analysis.md)
+
+源码逐行核对后,T2 的归因和优先级**错误**,必须按新证据重排:
+
+1. **grouped tiles 我们已经有了,而且批宽比 nano 更省字节**。`ink_moe_plan` 的 GPU binning + counting-sort 已按 expert 去重;`sk23_mm` gu 按 8 行一批喂寄存器,c≤8 时每个 distinct expert 权重单遍流完。nano 的 pair/quad dual-table 反而把一个命中 8 行的 expert 拆成 up 4 个 tile / down 2 个 tile,**权重流 2-4 遍**——那是 800GB/s M3 Ultra 上用字节换并行的取舍,**M1 Max 上禁止向 pair 表倒退**。实测边际随行数递减(M1→M4 16.3ms/row、M4→M8 8.25ms/row)正是去重生效的签名。
+2. **verify 边际的字节物理下限 ≈5.7ms/row**:每行新增 ~6.2 distinct experts × 2.80MB × 48 visits ≈ 830MB/row ÷145GB/s。实测平均 ~11.7ms/row → **残余 5-9ms/row 是利用率/串行化空洞,不是 tile 共享浪费**。唯一绕过物理下限的路是少提行(D-cut),不是 tile 层。
+3. **LUT dequant 是死胡同**:我们 SK2/SK3/SF4 已是 constant-memory LUT,形式比 nano 的 threadgroup 拷贝更便宜;且 SQ-10 是 2-3bit 混合 codec,nano 的 fp4-pair LUT 布局不适用(除非未来 nvfp4 原生格式落地)。
+4. **T2 降级为已完成项**;优先序更新为:**T1 D-cut 第一**(唯一绕过字节下限的路,前置 q53 校准数据)→ **T4 single-sync/concurrent-encoder 上调第二**(nano 真正领先项,攻击 48-visit 串行 dispatch 链;前置用 INK_TIMELINE/SEGPROF 量化自己的气泡)→ T3 MMA 第三。
+5. **`INK_MOE_FUSE` 不是免费的**:q30 受控 A/B(spec-on solo GEN)实测 fuseoff 30.56 tok/s vs fuseon 13.58 tok/s(**0.44×,显著回退**),witness 确认非 vacuous。fused park/drain 协议正确但 kernel 内串行化代价远超 gu/dn barrier 节省——**禁止作为优化方向再试;消 barrier 的正解是 T4 的并发 encoder/静态依赖调度,不是 in-kernel 原子协议**。
+6. x-staging(`INK_MOE_XSTG`)方向正确但静态证据不支持它是主因(M=1 已付同样放大率且吻合纯 DRAM 账),只值一次小修后 A/B,量级预期个位数百分比。
 15. **ctrlgate kv=on rollout 的 kind1/2 零梯度是协议自洽,不是 bug**(2026-12-01 witness 验证):2-rollout 协议把 pass0/1/2 的 k/v 全部替换为 pass-2 原生计算值,旁路了 k/v message gate——kind1/2 bias 梯度在 kv_prob=1.0 下恒零。**关键洞察**:部署时 kind1/2 保持零=无注入,k/v 路径数据流与 kv=on rollout 同分布(decode cache 本就是 pass-2 所写值,kv_subst 正是对这个 cache 语义的忠实模拟),train/deploy 分布一致。学习家族=kind0(q)+kind3(mlp)。若未来证据显示 k/v 门偏置有收益,需要 kv_prob=0.5 混合训练作 follow-up。half-nonzero 0.5 的精确比例是结构特征,不是训练失败。

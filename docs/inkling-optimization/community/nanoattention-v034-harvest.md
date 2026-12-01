@@ -233,6 +233,27 @@ relative_inline_bias、fuse_merge_norm —— 这些我们多数已有对应物)
 T5(LoopCD dual-unembed)—— 质量方向未重启,重启时它是第一优先;
 T9(d2_gate)—— 收益占比小且异步基建成本不小,排在 T4 评估之后。
 
+## 4b. ERRATA(2026-12-01,Rawls 源码逐行核对后 —— research/moe-tile-gap-analysis.md)
+
+本节推翻 §1-T2 和 §4 的核心归因,以这里为准:
+
+- **T2 归因错误**:grouped tiles / 按 expert 去重**我们已经有**(`ink_moe_plan` binning + counting-sort,
+  `sk23_mm` gu 批 8 行共享一遍权重流),且字节层比 nano 的 pair/quad dual-table 更优——nano 把命中 8 行
+  的 expert 拆成多个 tile,权重实际流 2-4 遍,那是 M3 Ultra(800GB/s)用字节换并行的取舍。
+  实测边际递减(M1→M4 16.3ms/row → M4→M8 8.25ms/row)就是去重生效的直接签名。
+- **15ms/row 的正确分解**:~5.7ms/row 是新增 distinct expert 权重的物理字节下限(830MB/row ÷ 145GB/s),
+  任何 tile 实现都省不掉;残余 ~5-9ms/row 是**利用率/串行化空洞**(gu→dn 相位 barrier + 48-visit
+  串行 dispatch 链),不在 tile 层。
+- **LUT dequant 死胡同**:我们已是 constant-memory LUT(比 nano threadgroup 拷贝便宜),
+  且 SQ-10 混合 codec 与其 fp4-pair 布局不兼容。
+- **`INK_MOE_FUSE` 实测否决**(q30,2026-11-30):fuseoff 30.56 tok/s vs fuseon 13.58 tok/s = **0.44×
+  显著回退**,witness 非空——park/drain in-kernel 串行化代价远超相位 barrier 节省。消 barrier 的正解是
+  T4 式静态依赖并发调度,不是原子协议。
+- **修正后优先序**:**T1 D-cut 第一**(每行边际 ~6ms 物理成本不可约,少提一行省一行,是唯一绕过
+  字节下限的路;前置 q53 acceptance-by-position 校准)→ **T4 single-sync/concurrent-encoder 第二**
+  (nano 真正领先项;前置 INK_TIMELINE/SEGPROF 气泡量化)→ T3 MMA 第三(字节层 trunk 已摊薄,
+  价值在数值一致性而非带宽)。T2 标记为**已完成/勿倒退**。
+
 ## 5. 关键源文件索引
 
 | 主题 | 文件:行 |
