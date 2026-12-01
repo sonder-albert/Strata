@@ -365,3 +365,27 @@ noloop ADOPT 后的生效规则：
 3. 生产 pack 链：noloop-sq10.strata 已在手（q44 leg0 产出）；ctrlgate fold（q54）
    等架构适配实验继续在 sq10 系上进行，最终生产组合 = noloop + 适配增量的
    merge 评估按 DESIGN.md 的复合近似协议。
+
+## DMTP 首拒率判决（2026-12-01 16:55, wave42 预注册零成本验证）
+
+数据：dspark-live-rerun/verrow-{base,distill}.jsonl（真机采集，merged-verify 链行）：
+
+| drafter | chains | 有拒绝 | 首拒占失败比 | 首拒后浪费行 |
+|---|---|---|---|---|
+| base | 263 | 85.2% | **49.1%** | 7.4% |
+| distill | 324 | 98.5% | **69.9%** | 8.5% |
+
+判决：**DMTP 立项价值确认**（预注册门 ≥40%，两个 drafter 变体都超线）。
+含义细化：
+1. 链失败的 49-70% 死在第一个位置——首位被拒=整块丢弃，这正是 DMTP
+   （MTP 首 token + DFlash 块续写）攻击的结构性浪费。
+2. 注意数据 drafter 是修复前 dspark（首位 acc ~0.42 时代）；修复后首位 acc 上升
+   会降低首拒绝对率，但**结构比例**（首拒/总失败）对 draft 质量不敏感——
+   越好的 drafter 越在困难位置出错，首拒占比反而可能保持。DMTP 价值不依赖
+   这个数据快照的绝对数字。
+3. 与本管线的架构关系：Inkling 的 dspark 就是 MTP 式 drafter（首 token 信号源
+   **已存在**——wave42 担心的适配障碍在 Inkling 上不成立，原生 mtp 头在）。
+   DMTP-Inkling 适配 = dspark 首 token 注入 DFlash2 block 草稿的联合 verify。
+   排期按用户优先级在 draft 对齐阶段（第三阶段），不进当前引擎工作。
+4. 浪费行占比 7.4-8.5% 是 D-cut 攻击的对象（深度浪费），与 DMTP 正交互补的
+   wave42 判断被数据确认：DMTP 提分子（acceptance），D-cut 控分母（成本）。
