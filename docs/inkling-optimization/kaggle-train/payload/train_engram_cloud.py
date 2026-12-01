@@ -365,7 +365,8 @@ def main():
     from tokenizers import Tokenizer
     hy4t = Tokenizer.from_file(args.tokenizer)
     # id mapping table must be supplied on cloud too (engram_serving_sim artifact)
-    id2cid = np.load('/data/hy4_id2cid.npy') if os.path.exists('/data/hy4_id2cid.npy') else None
+    _idc = os.environ.get('ENGRAM_ID2CID', '/data/hy4_id2cid.npy')
+    id2cid = np.load(_idc) if os.path.exists(_idc) else None
     assert id2cid is not None, 'copy hy4_id2cid.npy to the instance (built by engram_serving_sim)'
 
     texts = []
