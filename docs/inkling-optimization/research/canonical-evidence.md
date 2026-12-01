@@ -354,3 +354,14 @@ strict-number 12pp 差是格式纪律（boxed 收尾）问题不是知识问题�
 格式纪律（cap 截断 boxed 缺失）而非知识或终止——run5 的 answer-anchor reward
 正好对这个缺口。think 长度分布对比待 ARC-C/后续 canonical 的 gen_tokens 字段
 （mc_eval 已于今日补齐该字段；本轮 MMLU 未含）。
+
+### q44 下游参照系更新（16:40 记录）
+
+noloop ADOPT 后的生效规则：
+1. 引擎内部 A/B（q53 verrow、q58 copyheavy、q63 EF、q64 defer-repair 等）是
+   配置内对照，权重不变即可——**不需要换基线**，已排队 legs 原样有效。
+2. 质量判决类（模型间对比）的对照基线从 hybrid 切换为 noloop-sq10；
+   unbound-v3-sq10 保留为谱系参照（noloop 的 diff 只含 anti-loop LoRA）。
+3. 生产 pack 链：noloop-sq10.strata 已在手（q44 leg0 产出）；ctrlgate fold（q54）
+   等架构适配实验继续在 sq10 系上进行，最终生产组合 = noloop + 适配增量的
+   merge 评估按 DESIGN.md 的复合近似协议。
