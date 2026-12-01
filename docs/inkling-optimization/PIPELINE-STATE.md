@@ -4,6 +4,47 @@ Updated 2026-11-30 21:50. Standing order: arch mods+adaptation → prompt/trajec
 capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 >20GB train → cloud (Kaggle now, rented platform pending); Muon everywhere.
 
+## 2026-12-01 PM delta (wave40-41 + spec-pipeline disposition)
+
+**GLM-5.4 confirmed loop transformer** (user hint verified): 78 distinct layers,
+106 applications (28 loop layers x2), MLA+DSA+IndexShare, cross-pass attention reuse
+(pass2 attends pass1's DSA selection + own 128-window), per-pass gates on residual
+writes. Flagship-scale evidence for ctrlgate/SWA-to-DSA/cross-pass reuse lines.
+Full analysis: research/glm54-loop-architecture.md.
+
+**nanoattention spec-pipeline anatomy** (research/nanoattention-pipeline-anatomy.md,
+Zeno, f90a5e8 line-anchored): 152 tok/s = static shapes (mask padding) + device-side
+acceptance (pipe_state, zero indirect dispatch needed) + single command buffer one
+host wait + early flush (100/600 dispatch thresholds). CRITICAL architectural verdict:
+**dsp_ctx repair forward is a token-replay-drafter tax; hidden-injection drafters
+(DFlash2) don't pay it** — capture_buf's first `kept` rows are natively correct
+post-correction trunk hidden states. The cure is the DFlash2 retrain (already the
+plan), not engine surgery. Short-term: INK_SPEC_DEFER_REPAIR experiment (Ampere
+implementing) merges the correction feed into next cycle's row0 (idempotent overwrite
+same position+input), emission byte-identical, costs one poisoned-tap draft read.
+
+**cb-server-v2 update8 adopted queue**: early-flush -> finishWaitSplit-style timing ->
+D-cut (formulas at dflash2.zig:177-274) -> shape staticization -> GPU-side acceptance
+kernel -> speculation failure counter auto-disable -> rewind logicization.
+
+**q43 termination-collapse 3-way verdict DONE**: unbound-v3 MMLU canonical acc 75.3%
+noparse 14.0% <= 15% gate -> sq10-specific quantization defect confirmed; unbound RL
+survives SQ10. hybrid 72.0/18.0, sq10 58.2/32.8. Details in canonical-evidence.md.
+Reference frame updated: noloop (q44 running) must beat unbound baseline, not sq10.
+
+**GPU chain (14:50)**: q44 noloop canonical RUNNING -> q45 run4 verdict -> q46 BF16X
+-> q47 QKVR -> q48-52 -> q53 D-cut calibration -> q54 ctrlgate fold+GSM8K (protocol
+fixed to canonical gen4096/chat0.9/boxed) -> q56 -> q60 Floodgates gate-B -> q61
+LoopSkim -> q62 FP-Solve dissection -> q63 INK_EF_PROF encode-time probe (chained,
+pre-registered enc/gpu verdict keys).
+
+**Lanes**: Kaggle quota-capped (watchdog auto-pushes loopgate->ctrlgate+dsa-graft on
+rolling reset); Colab T4 capacity-denied auto-retry; 魔搭 instance Stopped — USER
+must click start (captcha-gated), torch ctrlgate cross-validation armed; Baidu A800
+engram: instance dies every ~10-13min (ws-hold disproven), checkpoint-orchestration
+rework in flight (Arendt), training launch hit nohup-env bug + regex venv corruption,
+neither has trained a single step yet. Tinker $10 loaded, run5 armed pending q45.
+
 ## wave31-32 delta (2026-11-30 evening)
 
 **QKVR mega-fusion (Target A) LANDED**: `INK_QKVR_FUSE=1` env-gated opt-in in the runner
