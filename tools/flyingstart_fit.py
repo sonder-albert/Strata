@@ -74,11 +74,17 @@ def main():
     meta = json.load(open(meta_p)) if os.path.exists(meta_p) else {}
     npass = meta.get('num_passes', 3)
 
-    # tag encodes the pass-boundary index in the probe; final-pass tag = npass - 1
-    # (see pass_convergence_probe.py: taps at visits {6, 18, 30, 42} for passes 0..2
-    # of the core loop — tag is the pass index). Confirm against meta when present.
-    final_tag = npass - 1
-    first_tag = 0
+    # CORRECTED 2026-12-01: INK_HTAP defaults to visits {6,18,30,42} and the tag is
+    # the TARGET INDEX into that list, not the pass index:
+    #   tag0 = visit 6  — shallow control (mid pass-0)
+    #   tag1 = visit 18 — pass-0 EXIT state (input of pass-1 core)
+    #   tag2 = visit 30 — pass-1 exit state
+    #   tag3 = visit 42 — pass-2 EXIT state = FINAL readout state
+    # The earlier pass-index reading made the "same-token pass1->final" fit actually
+    # fit shallow(v6) -> pass1-exit(v30) — the 0.8817 number in the wave36 report is
+    # the wrong pair and must not be cited as pass1->pass2 evidence.
+    final_tag = 3   # pass-2 exit (final)
+    first_tag = 1   # pass-0 exit — the correct input state for a one-loop predictor
 
     # group by position: consecutive positions form the (s_t, s_{t+1}) pairs.
     fin = {}

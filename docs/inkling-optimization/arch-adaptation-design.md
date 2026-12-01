@@ -235,7 +235,15 @@ Design sketch for Inkling (48-visit, 3-pass, message-passing core):
 - queue position: after ctrlgate validates the adapter-training pipeline end to end
   (same cloud path, same fold-to-safetensors mechanics, same A/B harness).
 
-Data dependency satisfied: q40 htap.bin pass-boundary taps already collect exactly
-the (pass1-state, pass2-state) pairs needed for a first supervised fit; a longer
-collection run (n≥500 pairs) is required before training — scheduled as a queue leg
-after the canonical chain.
+Data dependency: PARTIALLY satisfied. tools/oneloop_dataset_build.py (seq-aware
+segmentation, tag-corrected) extracted 2467 aligned (pass0-exit, pass1-exit,
+pass2-exit) triples from q40+q27 taps -> research/oneloop/oneloop_tap_v1.npz.
+TAG BUG CORRECTED 2026-12-01: INK_HTAP tag is the target index into the visits list,
+not the pass index — the wave36 "pass1->final 0.8817" figure was actually
+shallow->pass1-exit and is retracted. Corrected linear floor (shuffled 80/20):
+ridge cos ~0.52-0.64 within-token vs persistence ~0.11 — learnable structure exists
+but far below substitution grade; the nonlinear masked-attention predictor is
+justified as NECESSARY, not optional. Remaining gap: positions only reach ~90
+(gen64) / ~400 (q27), so long-range behavior is unmeasured — a gen512+ collection
+leg is still required before training, and the CE term in training must come from
+real rollouts, not the tap fit.
