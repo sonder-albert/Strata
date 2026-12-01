@@ -209,6 +209,18 @@ Production verdict pending: q54 fold+A/B (chains after q53 in the GPU queue). Ac
 pre-registration: quality-neutral on canonical bench, then speed/neutrality tradeoff measured.
 
 
+## affine/gateA re-adjudication on v2 pass-exit data — DONE (2026-12-02 04:05): BOTH DEAD
+
+seq-split honest generalization test (v2 dataset, tags 4/5/6 true pass outputs):
+- **AFFINE pass1→pass2 DEAD**: test cos 0.63 vs train 0.977 (overfit); rel_l2 0.99 barely
+  beats persistence 1.34. The 0.817 from the shuffled split was sequence-leakage inflation.
+- **GATEA cross-token DEAD**: persistence cos 0.892 BEATS ridge 0.736 at horizon+1 — the
+  shallow output's cross-token dynamics are unpredictable-by-linear beyond copying.
+Combined with wave22 LoopSpec-dead and wave23 FlashLoop-dead: **pass-skip/pass-prediction
+as a family is now triple-confirmed dead on Inkling**. Speed must come from kernels,
+scheduling (CB server), draft depth (DFlash2 alignment), and quant — not pass elimination.
+q74 LoopCD omega-grid remains the last quality-side loop experiment (already armed).
+
 ## q56 one-loop v2 dataset — DONE (2026-12-02 03:50): linear floor 0.82, nonlinear TBD
 
 5120 aligned triples (positions to ~600 across 8 diverse prompts, gen640 each).
