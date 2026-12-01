@@ -96,6 +96,7 @@ def main() -> int:
         man = json.loads(zstd.ZstdDecompressor().decompress(f.read(secs[0]["len"]),
                                                             max_output_size=256 * 1024 * 1024))
     trunk = man["trunk_tensors"]
+    dspark = man.get("dspark_tensors", [])
 
     with open(src, "rb") as f:
         writer = StrataWriter(str(args.dst), profile=PROFILE_TIERED,
@@ -143,6 +144,26 @@ def main() -> int:
             s1.write(raw)
             new_meta.append({"name": t["name"], "format": fmt, "shape": t["shape"],
                              "offset": off, "bytes": len(raw)})
+        # CRITICAL FIX (2026-12-02, bf16x-kernel-fix audit): dspark tensors live in
+        # Section 1 AFTER the trunk tensors. The pre-fix tool rewrote only the trunk
+        # payloads while copying the dspark manifest entries verbatim -- the converted
+        # pack's Section 1 ended right after the (shrunken) trunk, so every dspark
+        # tensor read hit bytes outside the section (garbage/NaN draft weights;
+        # measured: 28 NaNs in input_layernorm.weight, absmax 2.5e31 in fuse_weight).
+        # The resulting draft head proposed garbage tokens and the end-to-end A/B
+        # diverged -- misdiagnosed as a BF16W kernel bug. Copy them here at their
+        # NEW offsets (bitwise-identical payloads, repacked positions).
+        new_dspark_meta = []
+        for t in dspark:
+            rem = s1.length % 64
+            if rem:
+                s1.write(b"\x00" * (64 - rem))
+            off = s1.length
+            f.seek(secs[1]["off"] + t["offset"])
+            raw = f.read(t["bytes"])
+            s1.write(raw)
+            new_dspark_meta.append({"name": t["name"], "format": t["format"], "shape": t["shape"],
+                                    "offset": off, "bytes": len(raw)})
         s1.pad_4k()
         s1e = s1.finish()
         for sid in (3, 4, 5):
@@ -153,6 +174,8 @@ def main() -> int:
             data = f.read(sec["len"])
             writer.write_section_bytes(sid, data, flags=sec["flags"])
         man["trunk_tensors"] = new_meta
+        if new_dspark_meta:
+            man["dspark_tensors"] = new_dspark_meta
         man["build"] = f'{man.get("build", "?")}+{args.build_tag}'
         man["section1_bytes"] = s1e.byte_length
         man["repack_note"] = ("controllers.* + mlp.gate.weight restored to native BF16 (lossless "
@@ -167,6 +190,53 @@ def main() -> int:
         print(f"[NOTE] {n_skip_lossy} gain/forget tensors kept F32: they carry per-tensor scale "
               f"calibration (~+-1 f32 ulp from bf16*scale). Use --lossy-requantize for the full "
               f"byte win ONLY behind a quality + --spec-check A/B (not bit-identical).")
+    # Post-repack integrity validation (added 2026-12-02 after the dropped-dspark corruption):
+    # re-read the OUTPUT pack and prove, byte-for-byte, that (1) every non-BF16X tensor is
+    # bitwise-identical to the source, (2) every BF16X tensor widens exactly to the source
+    # F32 payload, and (3) every tensor payload fits inside Section 1. A repack that fails
+    # this gate must never reach the GPU queue: the 2026-11-30 pack passed none of it and
+    # cost a full "kernel bug" investigation cycle.
+    n_ok = 0
+    n_bad = 0
+    with open(args.dst, "rb") as fout, open(src, "rb") as fin:
+        oframe = fout.read(PAGE_SIZE)
+        osecs = []
+        for i in range(6):
+            e = struct.unpack_from("<QQ32sIIQ", oframe[0x10 + i * 64:0x10 + (i + 1) * 64])
+            osecs.append(dict(off=e[0], len=e[1]))
+        sec1_end = osecs[1]["len"]
+        fin.seek(secs[1]["off"])
+        sec1_src = fin.read(secs[1]["len"])
+        fout.seek(osecs[1]["off"])
+        sec1_dst = fout.read(osecs[1]["len"])
+        all_new = list(new_meta) + list(new_dspark_meta)
+        src_meta = {t["name"]: t for t in list(trunk) + list(dspark)}
+        for t in all_new:
+            s = src_meta[t["name"]]
+            if t["offset"] + t["bytes"] > sec1_end:
+                print(f"  [INTEGRITY-FAIL] {t['name']}: payload end {t['offset'] + t['bytes']} "
+                      f"exceeds Section 1 length {sec1_end}", flush=True)
+                n_bad += 1
+                continue
+            dst_raw = sec1_dst[t["offset"]:t["offset"] + t["bytes"]]
+            src_raw = sec1_src[s["offset"]:s["offset"] + s["bytes"]]
+            if t["format"] == "BF16X" and s["format"] == "F32":
+                widened = (np.frombuffer(dst_raw, dtype="<u2").astype(np.uint32) << 16).tobytes()
+                ok = (widened == src_raw)
+            else:
+                ok = (dst_raw == src_raw)
+            if ok:
+                n_ok += 1
+            else:
+                n_bad += 1
+                if n_bad <= 4:
+                    print(f"  [INTEGRITY-FAIL] {t['name']}: payload differs from source", flush=True)
+    if n_bad:
+        print(f"[INTEGRITY] FAILED: {n_bad}/{n_ok + n_bad} tensors corrupt -- pack is NOT usable; "
+              f"do not queue it", flush=True)
+        return 1
+    print(f"[INTEGRITY] PASS: {n_ok}/{n_ok} tensors verified byte-exact against source "
+          f"(non-BF16X bitwise-identical, BF16X widen-exact, all in-section)", flush=True)
     return 0
 
 

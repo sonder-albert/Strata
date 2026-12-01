@@ -369,20 +369,32 @@ int main(int argc, char** argv) {
     }
     int bad = 0;
     // GEMV path (M=1 decode, M=2..8 verify): all three real shapes.
-    for (int M : {1, 2, 4, 8}) {
+    // Extended 2026-12-02 (bf16x-kernel-fix audit): cover EVERY M in the verify window
+    // (odd M hits grid-tail rows; beam depths 4..7 were never exercised) plus the
+    // K-tail scalar fallback shapes. The 2026-11-30 "harness passed, pack diverged"
+    // incident proved the blind spot is real even though that failure turned out to
+    // be a repack corruption, not a kernel bug -- these rows close the kernel side
+    // of the hole for good.
+    for (int M : {1, 2, 3, 4, 5, 6, 7, 8}) {
         bad += check_linear(cx, libc, M, 64, 4608);    // controller down_weight
         bad += check_linear(cx, libc, M, 2304, 64);    // controller gain/forget (gemm-shape, non-fused path)
         bad += check_linear(cx, libc, M, 128, 2304);   // mlp.gate.weight router
     }
+    // Odd shapes exercising the scalar tail loops (K % 4 != 0 lanes, N % 4 != 0 rows).
+    for (int M : {1, 2, 5, 7}) {
+        bad += check_linear(cx, libc, M, 62, 4606);    // non-multiple-of-4 N and K
+        bad += check_linear(cx, libc, M, 130, 2302);
+    }
     // fp16-staged tiled path (M > 8 prefill/batch).
-    for (int M : {16, 32}) {
+    for (int M : {9, 16, 17, 32, 33}) {
         bad += check_linear_mm(cx, libc, M, 64, 4608);
         bad += check_linear_mm(cx, libc, M, 128, 2304);
     }
     // exact-f32 router GEMM (M >= 64 batch).
     bad += check_linear_exact_mm(cx, libc, 64, 128, 2304);
+    bad += check_linear_exact_mm(cx, libc, 65, 128, 2304);   // grid-tail rows
     // fused gain/forget controller kernel (M <= 8 hot path).
-    for (int M : {1, 2, 4, 8})
+    for (int M : {1, 2, 3, 4, 5, 6, 7, 8})
         bad += check_ctrl_gf(cx, libo, M);
     // ctrlgate pass-bias injection (M <= 8 hot path): bf16==f32 with bias on,
     // and the injection must actually change outputs.
