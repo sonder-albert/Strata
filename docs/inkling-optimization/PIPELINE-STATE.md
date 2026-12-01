@@ -552,3 +552,16 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **Colab T4 容量持续拒绝**(Precondition check failed,每 3min 重试中)。**魔搭实例 Stopped**:vigil 在跑但 captcha 无法自动启动,等用户手动点启动后 torch ctrlgate 交叉验证自动接上。
 - **q42 在跑**(dspark-live-rerun 已出:distill 变体 speedup 0.96× 负/接受率 -15pp 差——live 流量下 sq10-dsparkdistill 劣于 base,详细读数待 q57 正式判决;现进入 prime-step90 GSM8K canonical 腿)。q43-q61 串行链全部就位。
 - **wave40 已派发 Zeno**:非 arXiv 生态专项(nanoattention v0.3.4 152tok/s 机制挖掘、TensorFold EXL3 PR、NeMo RL GRPO 配方、noloop 权重编辑法、RSI-Loopers),产出 survey-wave40.md。
+
+## 2026-12-01 23:55 watchdog reboot incident + recovery
+
+**Incident**: 22:19 系统硬挂起被硬件 watchdog 强拉重启（ResetCounter diag: `Boot faults: wdog,reset_in1`）。根因：q50 KLD 用 52.8GB bf16 hf 转换权重做 torch CPU teacher——在 32GB 统一内存机器上必然内存耗尽+swap thrash 硬挂。不是 GPU wedge，是内存谋杀。**铁律新增：任何超物理 RAM 50% 的 CPU 侧权重加载（torch/llama.cpp）必须先过内存账审查；bf16 全量 teacher 在 32GB Mac 上永久禁止。**
+
+**Recovery actions**:
+1. run5 harvest bug 修复：`sampler_weights` 路径不可下载（tinker 平台限制），正确路径是 `weights/run5w31r-step10`。harvest_run5.sh 已 patch（`path` 优先于 `sampler_path`），harvest 已重启（screen run5-harvest）。
+2. q50 KLD **整腿冻结重设计**：bf16 teacher 永久不可行。重设计方向 = NVFP4 dequant 流式 teacher（19.5GB packed，数学上与 bf16 转换同源，精度更高）。依赖 Zeno nvfp4-torch 实现。
+3. 队列链重接：q51/q69 的 `gpu_queue50_done` 门全部改接到 `gpu_queue49_done`（它们不消费 KLD 输出，串行纯属过保守编排错误），q49_done 手动补种。q51-69 + q46redo/q47redo 共 21 个 waiter 全部重启。
+4. ms-vigil 重启（watchdog 重启清掉了全部 screen）。
+5. /tmp 全清后果：kld teacher cache、gw-cookies 等易逝文件全丢；gw-cookies 由 vigil 自动重解密，无手动成本。
+
+**Lesson**: harness 死锁的表现是沉默；系统级死亡的表现是 wdog reset。两者都要从 ResetCounter/`last reboot` 取证，不要猜。
