@@ -535,3 +535,25 @@ c. 或：向 raspy135 求证这些编辑是有意抗 loop 手术还是制作事�
 
 **证据资产**：/tmp/v2_expert_edits.json（7 层 band 坐标）；扫描器 /tmp/v2_expert_scan.py；
 对比基线 hf-noloop（v1）vs hf-noloop-v2。
+
+## v2 expert 编辑活性验证 + "非 canonical" 字节真机制（2026-12-02 05:20）
+
+两个判决性证据，修正前一条记录的解读框架：
+
+1. **v2 的 expert 编辑是活的**：layers 4/9/18 编辑带的 zero-scale 块占比 = 0.000——
+   编辑落在活 expert 的活行上，是真实的数值手术（非死区噪声）。raspy135 对社区
+   隐瞒了编辑范围（声称 attention-only），但这 7 个 expert 编辑几乎肯定是抗 loop
+   效果的一部分——**q75 的 canonical verdict 必须反映"完整 v2"而非 v1-expert 拼合体**。
+
+2. **"非 canonical" 字节的双机制**（layer10 w2 experts 120:128 实地解剖）：
+   - **零 scale 死区的 don't-care 位**：scale=0 的块值必为零， nibbles 存任意垃圾码
+     （0xf7/0x33 等）。requant 遇 scale=0 输出全零码——字节不同但**数值完全等价**。
+     此类占多数（layer10 w2 约 73 万个 -0/垃圾 nibble 集中于此）。
+   - **-0 代码**：+0/-0 同值不同码，tie 舍入风格差异。
+   两者共同的数学性质：**值级 rel diff = 0.00e+00**（实测），字节差异是编码风格而非
+   数值差异。merge_adapter 的 nibble-exact 拷贝因此是**严格正确**的修复——它保留
+   don't-care 位的原值，既不改变数值也不破坏下游 verify 的 untouched_identical 证明。
+
+3. 推论：v1（stock unbound）的 expert 权重同样含 don't-care 死区位——所有基于
+   nvfp4 byte-diff 的"编辑检测"都必须先扣除零 scale 块区域，否则会产生假阳性。
+   我们的 v2 扫描结果（7 层）已验证落在非零 scale 区，结论不受影响。
