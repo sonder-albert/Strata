@@ -19,7 +19,7 @@ echo "ab rc=$rc $(date)" >> $LOG
 while pgrep -f "strata-inkling" > /dev/null 2>&1; do sleep 10; done
 
 # validity: byte-identical must be decidable (streams nonempty) and non-vacuous
-$PY - << 'PYEOF' >> $LOG 2>&1
+"$PY" /dev/stdin << 'PYEOF' >> $LOG 2>&1
 import json, sys
 try:
     d = json.load(open('/Users/sonder/dageno-modelbench/research/defer_repair_ab.json'))
