@@ -2834,7 +2834,18 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             return e ? std::atof(e) : 0.0f;
         }();
         const float ee_tau = early_exit_tau > 0.0f ? early_exit_tau : ee_tau_env;
-        const bool ee_ok = ee_tau > 0.0f && M == 1 && n_active_slots == 1 &&
+        // INK_EE_PROBE=<file>: LoopSkim shallow-readout probe (arxiv 2611.19896).
+        // Activates the per-pass-boundary pre-coda argmax computation WITHOUT ever
+        // firing the exit (tau is effectively infinite): every pass runs, and after each
+        // boundary the host logs (pos, tok, pass, pre_argmax) as JSONL. The final coda
+        // argmax is logged as pass=R. Probe mode costs the extra unembed+flush per pass
+        // (~1ms each) — measurement-only, never enable in production.
+        static FILE* ee_probe_fp = [] {
+            const char* e = std::getenv("INK_EE_PROBE");
+            return (e && e[0]) ? std::fopen(e, "ab") : (FILE*)nullptr;
+        }();
+        const bool ee_probe = ee_probe_fp != nullptr;
+        const bool ee_ok = (ee_tau > 0.0f || ee_probe) && M == 1 && n_active_slots == 1 &&
                            step.compute_logits && !is_tree && !step.is_tree &&
                            !step.want_topk && !step.capture_taps && !step.record_verify_ring &&
                            step.logits_rows.empty() && step.logits_last_only_idx < 0 &&
@@ -3316,15 +3327,25 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             double gpu = 0.0;
             ++ee_total;
             int fired_at = -1;
+            const bool ee_probe_now = ee_probe;
+            auto ee_log = [&](int pass_1based) {
+                if (!ee_probe_now) return;
+                const int pos0 = step.pos.empty() ? 0 : step.pos[0];
+                const int tok0 = step.tok_ids.empty() ? 0 : step.tok_ids[0];
+                std::fprintf(ee_probe_fp, "{\"pos\":%d,\"tok\":%d,\"pass\":\"pass%d\",\"pre_argmax\":%d,\"pre_prob\":%.6f}\n",
+                             pos0, tok0, pass_1based, b_argmax.as<int32_t>()[0], b_argmax_p.as<float>()[0]);
+            };
             gpu += cx->run_graph_range(ds, 0, (size_t)ee_cuts[0]);
             ++ee_passes_run;
-            if (b_argmax_p.as<float>()[0] >= ee_tau) {
+            ee_log(1);
+            if (!ee_probe_now && b_argmax_p.as<float>()[0] >= ee_tau) {
                 fired_at = 1;
             } else {
                 for (size_t ci = 1; ci < ee_cuts.size(); ++ci) {
                     gpu += cx->run_graph_range(ds, (size_t)ee_cuts[ci - 1], (size_t)ee_cuts[ci]);
                     ++ee_passes_run;
-                    if (b_argmax_p.as<float>()[0] >= ee_tau) { fired_at = (int)ci + 1; break; }
+                    ee_log((int)ci + 1);
+                    if (!ee_probe_now && b_argmax_p.as<float>()[0] >= ee_tau) { fired_at = (int)ci + 1; break; }
                 }
             }
             if (fired_at < 0) {
@@ -3334,6 +3355,13 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 ++ee_fired;
             }
             gpu += cx->run_graph_range(ds, ee_epilogue_start, ds.size());
+            if (ee_probe_now) {
+                const int pos0 = step.pos.empty() ? 0 : step.pos[0];
+                const int tok0 = step.tok_ids.empty() ? 0 : step.tok_ids[0];
+                std::fprintf(ee_probe_fp, "{\"pos\":%d,\"tok\":%d,\"pass\":\"final\",\"pre_argmax\":%d,\"pre_prob\":%.6f}\n",
+                             pos0, tok0, b_argmax.as<int32_t>()[0], b_argmax_p.as<float>()[0]);
+                std::fflush(ee_probe_fp);
+            }
             last_gpu_ms = gpu * 1e3;
         } else {
             last_gpu_ms = cx->run_graph(ds) * 1e3;
