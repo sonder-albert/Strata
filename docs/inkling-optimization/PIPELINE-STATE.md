@@ -599,3 +599,11 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **dspark-distill Kaggle 收割中**:mtp_ft.safetensors 606MB 已落地 dspark-distill-harvest/,distill_windows.npz(>2GB)下载中。q57 需要 mtp_ft 才能跑 live acceptance A/B。
   - **q52redo2 vsl 判决:REJECT**(01:16)。pack 修复后加载正常但 byte divergence 8/8 请求全部分叉——vsl crop/remap 破坏 bit-exactness。且 speedup 仅 1.035(预测 15-25% 完全落空,证明 unembed 流量在 SQ10 不是瓶颈,D-cut 校准的 verify 成本才是)。修复 byte-exactness 收益上限太小,**vsl 方向死亡封存**,不再投入。证据 research/vsl24k-gpu-ab.json。
   - **distill_windows.npz 下载断点续传重启**(screen npz-dl):7.9GB 文件在 5.1GB 处断流,Range resume 循环武装。注意 sq10-dsparkft.strata **已存在**(12-01 repack rc=0),q57 不依赖 npz;npz 只用于 after-eval 分析。kaggle-ctrlgate push watcher 重新武装(等周配额重置自动推)。
+
+## 2026-12-02 01:35 Singer BF16X 根因反转落地 + 链调整
+
+- **Singer 判决:不是 kernel bug,是 repack 腐败**——inkling_bf16x_repack.py 从未拷贝 54 个 dspark 张量,引擎按旧偏移读垃圾字节(NaN 28 个、absmax 2.5e31)。draft-on token-116 发散全是垃圾 draft 的病态工况。已推送 7c95c807b:工具修复+integrity gate+harness M/奇偶尾路径覆盖扩展+报告。修复后 draft-on parallel=1/4 400token first_divergence=-1 **完全一致**。72/72 trunk BF16X bitwise 无罪、HTAP hidden tap 逐位一致(kernel 无罪最强证据)。
+- **wave31c 重新生效待重测**:40.5MB/token DRAM 收益需要修复后 pack 的端到端速度证据。q46redo2 武装在链尾(q70 后)。
+- **新独立议题记录**:spec decode 垃圾-draft 鲁棒性——正确 greedy spec 输出应与 draft 质量无关,旧 pack 发散说明存在 draft-dependent 污染路径,值得独立探针。
+- **Dalton(wave46)出发**:raspy135 noloop 权重编辑方法复现可行性(keep_kl=0.009 含义、120 attention 矩阵、能否自行复制编辑)+ Verre 配方 + 11-25 后新论文。
+- **q54 ctrlgate fold+gsm8k 在跑**;q55-q68 链排队;q70 run5 canonical 在链尾。
