@@ -1435,7 +1435,13 @@ mla_use_nope. MoE: 288 routed experts, 8 per tok, 1 shared, sigmoid scoring,
 noaux_tc, routed_scaling 2.5. Hyper-connections: mhc=true, hc_mult 4,
 sinkhorn_iters 20. DSA indexer: index_head_dim 128, 32 heads, topk 2048,
 kpool 4 with compress + always_select_tail, indexer_rope_interleave,
-index_share_for_mtp_iteration. 1M context. (GLM-5.4 does not exist publicly.)
+index_share_for_mtp_iteration. 1M context.
+
+UPDATE 2026-12-01: GLM-5.4 now confirmed public loop transformer (78 distinct
+layers, 106 applications - 28 loop layers x2 passes, MLA+DSA+IndexShare,
+cross-pass attention reuse, per-pass gates on residual writes). See
+research/glm54-loop-architecture.md - validates ctrlgate/SWA-to-DSA/cross-pass
+reuse directions at flagship scale.
 TAKEAWAY for Inkling DSA port: indexer granularity is per-head 128-dim keys with
 k-pool compression; topk 2048 at 1M ctx ~= 0.2% density. Inkling's 4 SWA layers
 at win 1024 already ~this density on long ctx - DSA gain is on the 44 full-attn
