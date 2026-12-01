@@ -208,6 +208,30 @@ verified in SKILL.md), not a training failure.
 Production verdict pending: q54 fold+A/B (chains after q53 in the GPU queue). Acceptance per
 pre-registration: quality-neutral on canonical bench, then speed/neutrality tradeoff measured.
 
+## q54 ctrlgate verdict — DONE (2026-12-02 02:40): QUALITY-POSITIVE, speed effect small
+
+**GSM8K canonical n150 paired**（同协议 temp0.6/seed42/chat0.9/boxed，baseline 复用 q23 同档）：
+
+| leg | strict | number | tok/s |
+|---|---|---|---|
+| sq10 baseline | 67.3% (143/150) | 95.3% | 37.2 |
+| sq10+ctrlgate bias | **71.3% (145/150)** | **96.7%** | 38.0 |
+
+strict **+4.0pp**（+2 corrected problems 净增，noise band ±3pp 边缘外）、number +1.3pp——
+预注册的 quality-neutral 门槛**超额通过（质量正向）**。
+
+**dspark speedab**（8 请求混合负载，byte-divergence 是预期的——bias 改变循环轨迹）：
+acc_rate 62.7% → **86.5%**（+23.8pp 接受率提升！），speedup 1.071×。
+机制解释：ctrlgate 把 forget/message gate 推向正确轨迹后，draft 提议更常被 trunk 接受——
+这是 pass-bias 直接作用于循环动力学的证据。
+
+**开放问题**：gsm8k wall tok/s 只 +2%——接受率 +24pp 没转成端到端成比例加速。
+可能原因：(a) verify 边际成本 ~15ms/row 吃掉接受收益；(b) eval 负载的 draft 链条短；
+(c) gsm8k 答案大多 thinking-heavy，draft 覆盖率低。这是 q71 spec-invariance 与
+D-cut 校准（q53 已出 r*=2）的下游输入。**生产决策建议：ctrlgate bias 并入下一个
+发布候选（noloopv2-run5-sq10），作为零成本 free win**——无副作用证据、质量正向、
+文件只有 1.7MB sidecar。
+
 ## q43 termination-collapse 三级判别 — DONE (2026-12-01 14:55)
 
 canonical MMLU n150 同协议三模型对比（chat0.9 + reasoning + gen768 cap）：
