@@ -54,6 +54,27 @@ draft 阶段任何产物上线前:
 4. **termination-rate 不劣化**(wave32 验收要求)
 5. GSM8K/MATH-500 canonical 复测(quality 零回退)
 
+## 蒸馏数据分布判决(2026-12-01,q42 live-rerun 决定性证据)
+
+**sq10-dsparkdistill 的 offline/online 剪刀差坐实 teacher-forcing 蒸馏的失败模式**:
+- 离线 tap 评估(n=600,teacher-forced windows):acc/pos0 0.42→0.498,prefix_run 0.77→1.088(全面改善)
+- live 自喂流量(同引擎同 prompts A/B):pos0 接受率 0.624→**0.357**,coverage 0.404→**0.165**,tok/s 22.5→21.7(0.96× 回退)
+
+机制分析:蒸馏数据是 3000×77 token 短窗 + 全部 teacher-forced——模型从未见过自己的错误续写,
+训练目标奖励"prefix 全对时的下一个 token",而 live 链是"自己刚犯的错之上继续起草"。
+teacher-forced 蒸馏的分布外失败在自喂下**逐位置复利**;pos0 也塌说明连单步条件分布都偏了
+(短窗数据 ≠ 深上下文真实流量的 hidden 分布)。
+
+**对 DFlash2/任何 drafter 复训的硬要求(进设计)**:
+1. 蒸馏数据必须包含 **drafter 自喂 rollout 段**(DAgger 式:drafter 自由起草 k 步,target
+   teacher-force 标注正确续写),纯 teacher-forced 段只能作为冷启动,不能作为最终分布
+2. 上下文深度分布必须匹配生产(短窗数据集外推到深上下文必然偏;采集时 pos 要覆盖 serve
+   的真实分布)
+3. **离线 acc/pos 不再作为 draft 训练的验收门**——它是必要非充分;验收只有 live
+   coverage+tok/s 双指标(本判决本身就是反例:offline 全面改善 + live 全面劣化可以同时成立)
+4. 训练 pipeline 需要 live-eval 钩子:每个 checkpoint 自动跑 live-rerun 协议(dspark_live_rerun.py),
+   offline 数字只做 early-stop 参考
+
 ## 不做清单(已判死,勿重启)
 
 - ngram/history drafting(真实流量实测死路)
