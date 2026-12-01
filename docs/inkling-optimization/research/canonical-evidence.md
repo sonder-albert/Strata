@@ -298,3 +298,25 @@ D-cut 在线校准的价值成立。per-position acceptance 的非单调性（p(
 4. 警告：数据链长上限 5（采集时 nd=5），深度 7 等于打满——fixed-7 对照在这个
    数据集上其实是 fixed-5+。真实 fixed-7 流量下 D-cut 优势预期更大（更深=更多浪费）。
    成本表仍是线性假设——q53 实测后重跑此模拟是进引擎前的最后一道门。
+
+## q44 noloop MMLU 腿 — DONE (2026-12-01 16:14), GSM8K 腿在跑
+
+canonical MMLU n500 full（chat0.9 + reasoning + gen768 cap，与 q43 同协议）：
+
+| model | acc | noparse | cap_hit |
+|---|---|---|---|
+| sq10 (q31a) | 58.2% | 32.8% | — |
+| hybrid | 72.0% | 18.0% (n150) | 42/150 |
+| unbound-v3-sq10 | 75.3% | 14.0% (n150) | 33/150 |
+| **noloop-sq10** | **79.0%** (395/500) | **11.0%** (55/500) | **87/500 (17.4%)** |
+
+- noparse 11.0% ≤ 15% → 第一门（MMLU 终止纪律）**过**，且优于 unbound-v3 的 14.0%——
+  raspy135 的 rank-8 anti-loop LoRA（merge 进 120 BF16 attn 矩阵）在 SQ10 量化下存活，
+  终止纪律比 unbound RL 还强 3pp。权重手术路线（attention-only, experts 字节不动）
+  又一次验证有效。
+- acc 79.0% 是目前 canonical 最高分：noparse 修复继续转化为 acc。
+- **注意 cap_hit 17.4% 反而高于 unbound 14.0%**——noparse 下降但 cap-hit 上升说明
+  noloop 的截断点转移：更少 ramble-loop（noparse 统计的真死循环），但仍有相当比例
+  行在 gen768 cap 处未收尾。这与 raspy 报告的 "mean thinking chars -45.6%" 方向一致
+  （思考更短→更多行撞 cap 而不是 ramble），待 GSM8K 腿+尾样本抽查定性。
+- ADOPT 第二门待 GSM8K strict ≥ 80%（对照 hybrid 83.3%）——q44 leg2 16:14 起跑。
