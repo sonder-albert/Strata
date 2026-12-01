@@ -4,6 +4,18 @@ Updated 2026-11-30 21:50. Standing order: arch mods+adaptation → prompt/trajec
 capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 >20GB train → cloud (Kaggle now, rented platform pending); Muon everywhere.
 
+## 2026-12-01 evening delta 2 (18:35)
+
+- **wave43 完结入库**（survey-wave43.md 已推送）：三大发现改变路线图——
+  1. **TML-d24-varloop-research**（官方变量 pass 开源模型，11-20 随 Inkling 发布、此前所有 wave 漏掉）："pass 削减死刑"精确化为 fixed-checkpoint 死刑、varloop-trained 合法。LoopCD/自适应深度第一次有同族同精度实验场。**q68 已 armed**：IQ4_NL gguf 下载中（17.6GB），llama.cpp perplexity 已编译，三次 ppl(count1/2/3) 测逐 pass NLL 单调性——LoopCD 死活的根本前提判决，预注册 verdict keys 在 queue68 脚本头。
+  2. **Floodgates 全文细读**：单 loop+deep-cache drafter 头对头击败 5 层 DFlash block drafter（5.5× vs 4.2×，参数少 4.5×），训练成本单卡 4-15h。Inkling 3-pass 只能走 E=0 路线，预期 1.3-1.8×。draft 对齐阶段的 A/B 设计输入：同一 SQ-10 tap 数据上 Floodgates 式 vs DFlash2 式一刀见血。
+  3. **Loop-Behind 归因**（清华）：loop 收益 6.8/7.2 分来自深层 KV 供后人读，仅 0.8 分来自当前 token 精炼——统一解释全部 pass 间负证据，prefill-pass-skip 与 crosspass-KV 共享获机制性正当性。Ouro 浅读深 KV 崩盘（65.7→0.2%）第三次独立确认 Inkling 拓扑必须训练。
+  另：llama.cpp PR #33272（Metal tensor API Apple9+）冲击 nvfp4 kernel"只能 simdgroup"假设边界，PR 分层需重估；GLM-5.4 正式技术报告确认不存在，docs 补全 gate 精确形式与 IndexShare 细节。
+- **DMTP 门判决已闭环**：survey-wave42 的"无 native MTP 信号源"适配障碍纠正——dspark 即 MTP 式 drafter，首拒率 49.1%/69.9% 双超预注册门，排期第三阶段（已在 canonical-evidence.md 与 survey-wave42.md 同步更新）。
+- **engram paddle A800 训练真实有效**（Arendt 判决，step 40 实测）：adapter 从 exact-zero 被推离（value_proj nonzero 100%）、Sparrow momentum 运转、loss 7.298→7.116。recompute "no inputs need grad" 警告只出现在注入点前的 frozen layer 0-3，是白拿的显存节省不是梯度断流。15.9s/step，2000 步 ETA ~9h。
+- **队列健康修复**：zsh heredoc 语法 bug（`$PY - <<` 在 zsh 5.9 是 parse error）波及 q51/52/64/65——幸运地在到达坏行前捕获，已修复重启 waiters（zsh 惰性解析意味着运行中实例读取的是损坏文本）。全部队列脚本 zsh -n 通过。q66 KLD harness（Zeno）测试全绿：exact-KL 分解、对抗 tail 实验证明稀疏协议比预期 robust、k=1024 anchor 校准档设计。
+- **run5 中途网络悬挂 25 分钟自愈**（17:51-18:16 step18→19 无输出、0% CPU、代理 TCP 半开）——step 21-26 恢复，reward 0.44-0.48、loop 压到 0-0.4%、think_tok 2537→564。step 20 起 trainer state 留存，60 步 ETA 顺延至 ~21:30。教训：tinker 客户端无超时，悬挂无自救；但 resume 只能从 step20+ state，硬重启损失大——观察等待是正确选择，本次验证成立。
+
 ## 2026-12-01 evening delta (17:40)
 
 **q44 noloop verdict DONE — ADOPT**: MMLU acc 79.0%/noparse 11.0% (gate ≤15%) +
