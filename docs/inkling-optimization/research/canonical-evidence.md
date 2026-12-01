@@ -389,3 +389,27 @@ noloop ADOPT 后的生效规则：
    排期按用户优先级在 draft 对齐阶段（第三阶段），不进当前引擎工作。
 4. 浪费行占比 7.4-8.5% 是 D-cut 攻击的对象（深度浪费），与 DMTP 正交互补的
    wave42 判断被数据确认：DMTP 提分子（acceptance），D-cut 控分母（成本）。
+
+## q45 run4 判决 — DONE (2026-12-01 16:56): **NULL（噪声带内），非负证据**
+
+GSM8K canonical n150 同协议对比：
+
+| model | strict | number |
+|---|---|---|
+| sq10-prime-step90 (q42 baseline) | 76.0% | 97.3% |
+| run4-step-final | **78.0%** | **97.3%** |
+| hybrid 参照 | 83.3% | 97.3% |
+| noloop 参照 | 86.7% | 98.0% |
+
+判决逻辑：
+1. strict +2.0pp 在 ±3pp 噪声带内——**run4 的 DAPO cap 罚带训练没有产出可判别
+   的 strict 改善**。cap-hit 改善（Bernoulli 门的主指标 <30%）在 GSM8K canonical
+   上不直接可测，但 noloop ADOPT 后此谱系的生产意义已经消退，不再补测。
+2. **这不是"RL 效率方向整体无效"的证据**：unbound v3 本身就是同方向
+   （anti-overthinking RL）的 canonical 验证成功案例。run4 的 null 归因于其
+   特定 reward 体系（LazyDP 全局压短 + DAPO cap 罚带），该体系已被 wave41
+   考古证据整体 supersede。方向无罪，配方有罪。
+3. 对 run5 发射门的影响：DESIGN.md 的重新立项触发条件是"RL 效率方向整体无效"
+   ——噪声带 null 不满足此条件，且 run5 从 stock 全新 LoRA 出发的设计本来就
+   不依赖 run4 的任何中间态。**发射门剩余唯一项：执行确认**。
+4. prime 系谱系（run3/run4）留在自己的 merge 线，不进 run5 谱系（DESIGN.md 原设计）。
