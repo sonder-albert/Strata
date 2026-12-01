@@ -3274,20 +3274,24 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             // handshake (run_graph_seg).  Gated to M>=2: M=1 decode cut into per-buffer pieces
             // returns phantom GPU timestamps on this GPU family (30-50s per segment), so M=1
             // per-visit attribution stays with INK_TIMELINE on verify steps + the traffic model.
-            static std::vector<int> cuts;
-            static std::vector<std::string> segname;
-            static bool built = false;
-            if (!built) {
-                built = true;
-                int prev_barrier = -1;
-                for (size_t di = 0; di < ds.size(); ++di) {
-                    if (ds[di].barrier) {
-                        if (prev_barrier >= 0) {
-                            cuts.push_back((int)di);
-                            segname.push_back(ds[prev_barrier].p ? ds[prev_barrier].p->name : "?");
-                        }
-                        prev_barrier = (int)di;
+            // Rebuilt per step: batch shapes vary (chunked prefill, mixed decode+prefill,
+            // the final partial chunk, spec-verify rows), so the dispatch count varies.
+            // The original built-once static list carried the FIRST batch's cut positions
+            // into every later batch; any batch with fewer dispatches than the first had
+            // run_graph_seg encode out-of-bounds ds entries (SIGSEGV in serve, 4x on
+            // 2026-12-02). run_graph_seg now clamps, and this rebuild additionally keeps
+            // the segment attribution itself meaningful per batch shape. Rebuild cost is
+            // one pass over ~1-2K dispatches, noise next to a GPU forward.
+            std::vector<int> cuts;
+            std::vector<std::string> segname;
+            int prev_barrier = -1;
+            for (size_t di = 0; di < ds.size(); ++di) {
+                if (ds[di].barrier) {
+                    if (prev_barrier >= 0) {
+                        cuts.push_back((int)di);
+                        segname.push_back(ds[prev_barrier].p ? ds[prev_barrier].p->name : "?");
                     }
+                    prev_barrier = (int)di;
                 }
             }
             struct ProfCtx { std::vector<double> ts; };

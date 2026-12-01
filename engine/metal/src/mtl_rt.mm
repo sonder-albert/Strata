@@ -596,7 +596,23 @@ double Context::run_graph_seg(const std::vector<Dispatch>& ds, const std::vector
         id<MTLCommandBuffer> cb = [impl_->q commandBufferWithUnretainedReferences];
         size_t i = 0;
         for (size_t s = 0; s <= cuts.size(); ++s) {
-            const size_t end = s < cuts.size() ? (size_t) cuts[s] : ds.size();
+            // A cut may name an index past THIS dispatch list: run_graph_seg callers that
+            // reuse cut positions across batches (the INK_SEGPROF branch built them once,
+            // statically, from the first batch shape) hand the encoder an out-of-bounds
+            // ds[i] for every segment whose cut exceeds the current size — read as zeros
+            // on a fresh allocation, encode() dereferenced the null pipeline (SIGSEGV in
+            // serve, 4x on 2026-12-02). run_graph()/run_graph_range() already clamp their
+            // end; do the same here, segment by segment. Clamping preserves execution
+            // (segments still partition [0, ds.size()) exactly once); attribution across
+            // different batch shapes is the caller's concern.
+            size_t end;
+            if (s < cuts.size()) {
+                const size_t cut = cuts[s] < 0 ? 0 : (size_t) cuts[s];
+                end = std::min(cut, ds.size());
+                if (end < i) end = i;   // duplicate or unsorted cut: empty segment, cursor never rewinds
+            } else {
+                end = ds.size();
+            }
             id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
             const size_t first = i;
             for (; i < end; ++i) {
