@@ -64,12 +64,21 @@ def main():
     ap.add_argument('--parallel', type=int, default=4)
     ap.add_argument('--gen', type=int, default=1280)
     ap.add_argument('--out', default='/tmp/ifeval.json')
+    ap.add_argument('--chat', type=float, default=0.0, metavar='EFFORT',
+                    help='render prompts via Inkling chat template (canonical chat-tuned protocol); 0 = legacy raw')
     args = ap.parse_args()
 
     sys.path.insert(0, '/opt/anaconda3/envs/pytorch_venv/lib/python3.11/site-packages')
     from transformers import AutoTokenizer
     from instruction_following_eval import instructions_registry
     tok = AutoTokenizer.from_pretrained(TOKD)
+
+    chat_render = None
+    if args.chat > 0:
+        import inkling_template
+        def chat_render(q):
+            return (inkling_template.render([{'role': 'user', 'content': q}], args.chat)
+                    + inkling_template.MESSAGE_MODEL + inkling_template.CONTENT_THINKING)
 
     rows = [json.loads(l) for l in open(DATA)]
     if args.n:
@@ -79,7 +88,8 @@ def main():
     jobs = []
     for i, r in enumerate(rows):
         # Inkling chat-ish raw prompt: instructions are the entire point, no extra wrapper
-        ids = tok.encode(r['prompt'] + '\n\n')
+        qtext = r['prompt']
+        ids = tok.encode(chat_render(qtext) if chat_render is not None else qtext + '\n\n')
         jobs.append(('if%d' % i, ids))
 
     outs, elapsed = serve_batch(jobs, args.parallel, args.gen)
