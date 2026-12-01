@@ -449,3 +449,13 @@ capture_buf 前 kept 行天然是正确的 correction 后 trunk hidden，partial
 **d2_gate 旁证**：非 spec decode 的 token 间重叠（下一 token forward 编码在
 shared-event gate 后）值得作为 no-spec 保底收益项，独立排队。
 
+## Cross-reference: LoopAhead wavefront (2026-12-02)
+
+arXiv 2611.40037's block wavefront pipeline is the reference architecture for
+PassComposer: draft tokens get shallow q1-only verification first, selected blocks
+resume from cached q1 states and advance through remaining loop stages j=2..P
+incrementally (per-iteration KV carried forward — native to looped models), with
+blocks at different pipeline stages coexisting in the batch. Read appendix G.3
+(cache identity / reusable computation) and G.4 (work accounting equivalence)
+before finalizing the SNAP/verify-pass design here. See
+research/loopahead-integration-assessment.md for the adoption-order analysis.
