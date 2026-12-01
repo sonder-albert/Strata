@@ -303,3 +303,12 @@ Hub doc: this SKILL.md; personal skill: ~/.codex/skills/loop-model-inference-opt
 - sub agent Bacon 在收割 nanoattention v0.3.4(107→152 tok/s 提升)的 Metal kernel 移植清单。
 - M1 队列 q41 MATH-500 canonical 进行中。
 - Colab T4 容量持续拒绝(supervisor 自动重试),魔搭实例等用户网页手动启动,Kaggle 周配额尽。
+
+## 2026-12-01 10:55 状态快照(ctrlgate 半程/CLI 定案/q56 入队)
+
+- **A800 ctrlgate step 500/1500,健康在轨**:loss 6.56→5.74 持续降,|bias|max 1.34 正常生长。~48s/step,预计 12-02 凌晨完成。vigil 每 10min 中继 ckpt(step-100/200/300/400 已回收,fold 管线 step-100 验证过端到端)。完成后自动:下载 → q54 fold + dspark_speedab 质量中性 A/B。
+- **百度 AI Studio CLI 通道定案**(Laplace 实测,证据在 compute-deals/aistudio/results/):submit 产线 create-callback 服务端稳定 500(error 11005),非本地问题;A800/bi-v150 不在 CLI device 枚举(只有 v100);env 参数 create 阶段不校验(假阳性陷阱)。**结论:A800 训练只能走 cookie Jupyter exec(asclient.py),CLI 恢复后最多用作 V100 备份车道**。Paddle 3.3.0 正确路线 = paddle3.0_py3.10 环境 + job 内 `pip install paddlepaddle-gpu==3.3.0 -i https://www.paddlepaddle.org.cn/packages/stable/cu126/`(PyPI 的 paddlepaddle 3.3.0 是 CPU wheel)。CLI 恢复监视 screen `as-cli-watch` 每 2h 探测,恢复时写 CLI_RECOVERED marker。
+- **q56 入队**:one-loop gen512+ 长序列 hidden-tap 采集(8 条 diverse prompt × 640 token,positions 覆盖到 ~600),解决 v1 数据集 positions≤90 的序列上下文短板。链在 q55 后。采集后自动重建 v2 数据集 + ridge 线性地板。
+- **one-loop 上下文预测器探针在跑**(subagent Goodall):v1 数据集上训练因果注意力跨 token 预测器 vs pointwise MLP 对照,判据 cos>>0.9 立项 / <0.6 短序列判死。30 分钟墙钟上限。
+- 槽位清理:Feynman/Fermat(从未初始化)和 Laplace(已完成)已 close。Godel(魔搭)/Zeno(wave37)在轨。
+- q41 MATH-500 canonical n500 在跑(serve pid 98009),timecap 4h,预计 ~13:00 完成,之后 q42→q47 依次自动。
