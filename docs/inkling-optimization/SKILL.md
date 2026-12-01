@@ -4479,3 +4479,13 @@ predictor) remains the supported variant: same-token pass1->pass3 cos 0.8817. Re
 with n>=500 pairs from a long-horizon tap run. q40 headline verdict recorded:
 **NO-CONVERGENCE** (k cos p1p2 0.557) — zero-training loop-spec transfers are dead for this
 checkpoint; trained adapters (Floodgates line) are the only spec-depth path.
+
+## A800 paddle 移植排障链(2026-12-01,四次发射换来的)
+
+1. **`nn.initializer.Assign(zeros)` 是构建期杀手**:paddle `create_parameter` 的 Assign 初始化会对占位 tensor 做全量拷贝(实测单个 expert tensor 54.7s@A800,48 个 expert 张量 ≈ 44 分钟/次启动)。占位参数反正会被 loader 覆写,直接省略 default_initializer(0.22s)。**构建从 40+min 降到 0.4s。** 只有真正需要零初始化且不被加载的(如 PassBiasBank)用 `nn.initializer.Constant(0.0)` 原地初始化。
+2. **消息 query 合并顺序(官方转换算子 Inkling2LoopMergeMessageQueries + megakernel-zoo 双重印证)**:checkpoint 存 `middle_cycle_cross_pass_queries` [2*nloop, H](每层 [query, mlp] 对)和 `middle_cycle_cross_pass_kv_queries`(每层 [key, value] 对);合并为 [nloop, 4, H],每层顺序 **[query, key, value, mlp]**,即 `stack([q[:,0], kv[:,0], kv[:,1], q[:,1]], axis=1)`。
+3. **k/v sconv 双形态**:sliding 层用静态 `attn.k_sconv.weight`[1024,1,4];full 层用动态 `static_w`[4,1024]+`weight_proj`[32,2304],**无 .weight key**。loader 必须先查 static_w 再查 weight,顺序反了直接 KeyError。
+4. **GPU 加载器里的隐性 host 往返**:`set_value(arr.numpy())` 把已在 GPU 的 dequant 结果拷贝回 CPU 再拷回 GPU(每 expert tensor ~2.8GB 往返)。`paddle.assign(arr, target)` 设备内直拷。
+5. **静态 key/shape 审计(audit_loader_keys.py)是发射前的必要门**:669 params = 48 expert(gpu loader)+ 621 非 expert,全部命中 0 problem 才许发射。教训:审计必须复刻 loader 的真实分支逻辑,而不是独立的"看起来对"的映射——第一次审计恰好复刻了同一个 bug。
+6. **HF 参考实现 prev_blocks 的 `+1` 切片疑点**:`block_states[..., num_pre_loop_blocks+1:, :]` 注释自称 "skip the states appended by the first loop pass",实际砍掉的是每段第一个 block(layer 6 的输入),message attention 只能在 [input@layer12, final_hidden] 上组合。tiny config 下甚至退化为空集(parity 两侧同样退化所以测不出来)。**one-loop 适配的真实起点必须面对这个残缺信息通路;dsa-graft/engram 若复用 message 语义需先判定这是特性还是 bug。**
+7. **A800 训练任务监控心法**:jupyter exec 通道和训练 stdout 都有缓冲黑洞(大输出即丢失),唯一可靠进度计是 `nvidia-smi` 内存曲线 + `nohup > file` 落盘日志 + `grep -v Warning` 过滤。py-spy 需要 root,容器内不可用。
