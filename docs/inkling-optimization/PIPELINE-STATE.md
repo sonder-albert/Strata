@@ -565,3 +565,15 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 5. /tmp 全清后果：kld teacher cache、gw-cookies 等易逝文件全丢；gw-cookies 由 vigil 自动重解密，无手动成本。
 
 **Lesson**: harness 死锁的表现是沉默；系统级死亡的表现是 wdog reset。两者都要从 ResetCounter/`last reboot` 取证，不要猜。
+
+## 2026-12-02 00:45 BF16X end-to-end verdict: KERNEL BUG (wave31c deliverable invalidated)
+
+**Evidence** (q46redo, first real end-to-end validation of BF16X):
+- bf16ctrl vs sq10, draft-on, parallel=1, identical prompt/seed: **deterministic divergence at token 116** (self-rerun byte-identical, so not scheduling noise).
+- Draft-off short gens are identical — bug is shape/path dependent (verify multi-row GEMM path or acceptance-loop state), not a blanket kernel failure.
+- Leg B acceptance counter read 0/2537 in parallel-4 traffic while outputs diverge — consistent with verify path miscomputing.
+- Speed in failure mode: 6.7 vs 10.9 tok/s (meaningless — broken numerics).
+
+**Status**: BF16X (wave31c, 40.5MB/token DRAM saving) is **NOT shippable** until kernel diff review + fix. Suspect area: `ink_linear_bf16w`/_mm/_exact_mm lane assignment or widening placement in multi-row paths, or ctrl_gf_64_bf16 dispatch in verify rows. Synthetic harness passed because it tests single-row M=1 paths only — exactly the blind spot the queue was designed to catch, and it did.
+
+**Also fixed today**: ink_manifest.h BF16X parse gap (packs with BF16X tensors could not even open — 'unknown trunk tensor format'). This parse bug is what made q46redo's first failures look like 'engine no-ready'; the real load failure surfaced only after manual triage. Lesson: 'no-ready' in drivers must capture engine stderr into the invalid marker — silent aborts cost hours.
