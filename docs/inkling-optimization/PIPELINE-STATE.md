@@ -634,3 +634,10 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **LoopAhead 集成评估已推送**:价值在 pipeline 调度不在 drafting(我们的蒸馏 dspark pos0 0.707 强于任何 training-free drafter)。automaton 是最便宜的可采部件,等 q55 气泡数据决策。
   - **q74 武装**:LoopCD hidden-mode canonical omega grid(0.2/0.4/0.8,GSM8K n150,链尾)。baseline 复用 ctrlgate 同协议结果省 1h GPU。这是设计文档验证协议 item 3 的落地——hidden kernel 已在生产但 canonical 证据缺失。
   - **verrow 离线分析判决(3392 rows)**:draft runner-up 注入**不是杠杆**——被拒 draft 90% 连 target top-2 都不沾边(draft 质量问题),near-tie 被拒仅 8%。LoopAhead automaton 的 early top-k 价值不在 copy-prop 的 runner-up 注入,而在 provisional branch memory 的 draft 质量本身。accepted 行 margin 显著高于 rejected(21.1 vs 13.1 median)——margin 可作在线拒绝预测器输入(EMAK/D-cut 的置信度信号候选)。
+
+## 2026-12-02 03:10 diff-extract 判决(里程碑,Dalton)
+
+- **GRPO×anti-loop 零干扰实锤**:retention=1.000(0.998-1.009),cos(E,G)≈0——两个低秩扰动在权重空间正交叠加,谁都不稀释谁。re-application 不需要(会双倍叠加过冲)。**行为层交互仍是开放问题,只能 q70 canonical bench 回答**。
+- **重大发现:我们的整个生产栈跑的是 v1 不是 v2**——v2(ba67af6b57)在下载完成后 6 小时才发布。v2 的跨轮工具循环抑制/多语言/GPQA+5.6% 全部缺失。**v2 升级下载已启动**(screen noloop-v2-dl),最便宜路径 = v2−v1 增量 delta 叠加到 merged_run5_noloop(正交几何已证,~30min CPU)。
+- **GRPO 独占编辑面 wr_du**(v1 没碰):L16-23 relG 0.0044-0.0052 与 Loop Core 区间重合——q70 若出位置/相对注意力回退,首查此族。
+- 便携工件就位:edit_deltas_fp32.npz(120 张量,bf16 往返重建一致率 0.99999996+ 实际无损)。120/126 attention 编辑画布验证成立。
