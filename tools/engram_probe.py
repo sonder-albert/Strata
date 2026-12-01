@@ -61,8 +61,12 @@ class TablesFp16:
         for t in man['tables']:
             key = (t['ngram_order'], t['head'])
             self.primes[key] = t['rows']
-            self.tables[key] = np.memmap(os.path.join(table_dir, t['file']),
-                                         dtype=np.float16, mode='r', shape=(t['rows'], 96))
+            # np.memmap(..., shape=...) reads from BYTE ZERO of the file — it does NOT
+            # parse the .npy header, silently shifting every row by the header length
+            # (128B here). The 2026-12-02 "exact worse than base" probe was poisoned by
+            # exactly this. open_memmap in mode 'r' parses the header correctly.
+            self.tables[key] = np.lib.format.open_memmap(os.path.join(table_dir, t['file']),
+                                                         dtype=np.float16, mode='r', shape=(t['rows'], 96))
         assert len(self.tables) == 16, f'need 16 tables, got {len(self.tables)}'
 
     def bind_multipliers(self, layer_id, n_canonical=88501):
