@@ -38,6 +38,19 @@ fixed to canonical gen4096/chat0.9/boxed) -> q56 -> q60 Floodgates gate-B -> q61
 LoopSkim -> q62 FP-Solve dissection -> q63 INK_EF_PROF encode-time probe (chained,
 pre-registered enc/gpu verdict keys).
 
+**wave41 post-train archaeology DONE** (research/posttrain-recipes-wave41.md):
+Unbound is fully open — rewards.py (316-line rule rewards: loop span32x3/gram30x20 -1,
+overlong 75%-linear, runaway -1, brevity rank bonus quality-gated) and train_rl.py are
+local in research/wave41-sources/. CRITICAL: Prime's 20-step RL was TINKER GRPO
+(32x8/step, lr 5e-5, LoRA r32) — our existing Tinker automation line directly reuses
+their client mode. All four post-trains edit only 120-126 BF16 attention matrices,
+never touch expert weights (expert router editing = documented failure, drift cost
+exceeds benefit). Prime demonstrated LoRA stochastic-rounding merge directly into
+quantized experts. Community has NO unbound-q10-grade quant — ours would be the first.
+run5 design is SUPERSEDED: adopt Unbound rewards.py wholesale + v3.1 specializations
+(loop rows 40% share, temp 0.6, think_only, no anchor on loop-prone prompts), start
+from Unbound v2.1 rather than base (behavior training already done — we train
+efficiency/quality only). Four-stage MVP recipe at the doc's tail.
 **Lanes**: Kaggle quota-capped (watchdog auto-pushes loopgate->ctrlgate+dsa-graft on
 rolling reset); Colab T4 capacity-denied auto-retry; 魔搭 instance Stopped — USER
 must click start (captcha-gated), torch ctrlgate cross-validation armed; Baidu A800
