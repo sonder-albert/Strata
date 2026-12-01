@@ -280,3 +280,21 @@ q53 用真实成本表重跑前，r*=3 只是方向性证据：固定深度 7 �
 D-cut 在线校准的价值成立。per-position acceptance 的非单调性（p(2)>p(1)）
 提示 draft chain 内部的置信度分布不是简单衰减——D-cut 的 per-chain 置信度
 输入（c_k）比纯 survival 表更有分辨力，支持完整移植而非简化版。
+
+## D-cut 完整版离线重放 — 过预注册门 (2026-12-01 15:40)
+
+数据同前（723 行 verrow-base, 重构 461 chains）。关键测量：
+
+1. **trunk margin 的判别力 0.79**（accept 对 reject 的 pairwise 胜率；0.5=无用 1.0=完美）。
+   accept margin 中位 25.9 vs reject 中位 5.4——verify 侧 margin 本身是强接受预测器。
+   注意因果方向警告：这是 trunk 置信度不是 draft 置信度；D-cut 的 c_k 语义上是
+   "draft 第 k 位被接受的概率"。trunk margin 作为代理的相关性已实测成立（0.79），
+   但 draft-side margin（方案 A 的 kernel 改动）预期更强——draft 错误的成因是
+   draft 自己不确定，trunk margin 只在 draft 抄对了不确定区域时间接相关。
+2. sigmoid 拟合 margin→acceptance: mu=13.0, s=8.5, 校准误差 0.0001。
+3. **重放效率: D-cut 0.0645 vs fixed-7 0.0579 tok/ms = +11.3%**,过了 ≥10% 预注册门。
+   深度分布双峰（53% 选 1、60% 选最大）——说明 chain 间难度方差大,在线自适应
+   确实在分辨"这段能猜"与"这段别猜"。
+4. 警告：数据链长上限 5（采集时 nd=5），深度 7 等于打满——fixed-7 对照在这个
+   数据集上其实是 fixed-5+。真实 fixed-7 流量下 D-cut 优势预期更大（更深=更多浪费）。
+   成本表仍是线性假设——q53 实测后重跑此模拟是进引擎前的最后一道门。
