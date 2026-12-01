@@ -304,6 +304,14 @@ Hub doc: this SKILL.md; personal skill: ~/.codex/skills/loop-model-inference-opt
 - M1 队列 q41 MATH-500 canonical 进行中。
 - Colab T4 容量持续拒绝(supervisor 自动重试),魔搭实例等用户网页手动启动,Kaggle 周配额尽。
 
+## 2026-12-01 13:20 Floodgates 门 B 探针落地(q60 入队)+ 磁盘回收
+
+- **门 B 探针已实现+入队**(commit 2529ca5dc):`--gateb N` 模式复制 Floodgates 论文 Figure-4 实验——untrained shallow loop 在 r1(pass-0 自写 cache)与 rR(final-pass deep cache,gateb_deep remap)两种条件下的 next-token agreement。测序关键:r1 必须先跑(浅 forward 会重写 pass-0 KV 存储);deep cache 由初始 full-depth TF 写入、浅 pass 从不触碰。agreement 只在生成位置上计(那里 stream[i+1] 是全模型自己的贪心预测=参考)。env-gated(INK_GATEB_OUT),默认零行为变化,mock 67/67 PASS。
+- **q60 入队**(链 q59 后):两条 diverse prompt(math+科普)×192 token,自动跑 gateb_readout.py 出预注册判决(rR≥0.6 便宜赢 / rR<0.4&r1≥0.6 Ouro 综合征训练必须 / 双低 REJECT)。
+- 二进制家族澄清(重要):`--attnprobe/--gateb` 在 **bench CLI**(`strata-inkling-metal`,build_mac.sh 独立编译 ink_metal_main.cpp),serve 二进制(cmake ink_main.cpp)没有这些 probe 模式。bench CLI 构建产物 `/tmp/gateb-build/`(q60 脚本内含 fallback 重建)。
+- **磁盘回收 7.4GB**:distill_windows.npz 验证独立有效(keys/shapes/finite 全过),拼接源 parts 已清除。磁盘 198GB 可用。
+- ctrlgate A800 step 1350/1500,loss 5.41,|bias|max 1.86 健康。完成后 vigil 自动回收 → q54 fold+A/B。
+
 ## 2026-12-01 10:55 状态快照(ctrlgate 半程/CLI 定案/q56 入队)
 
 - **A800 ctrlgate step 500/1500,健康在轨**:loss 6.56→5.74 持续降,|bias|max 1.34 正常生长。~48s/step,预计 12-02 凌晨完成。vigil 每 10min 中继 ckpt(step-100/200/300/400 已回收,fold 管线 step-100 验证过端到端)。完成后自动:下载 → q54 fold + dspark_speedab 质量中性 A/B。
