@@ -735,6 +735,16 @@ public:
             err = "metal: candidate rows do not slice yet";
             return false;
         }
+        if (nrows > 64) {
+            // Same ceiling as the dense path (n_want > 64 rejection above): the runner's
+            // b_logits materializes at most min(max_batch, 64) rows. Serving a larger cand
+            // batch would read uninitialized unified memory for rows 65+ — refusing (out.rows
+            // = 0) lets the serve layer degrade the request to the full-row path instead of
+            // silently corrupting every row past the buffer (q50 SCORE_ERR root cause).
+            out.rows = 0;
+            err = "metal: more than 64 candidate rows in one batch";
+            return false;
+        }
         if (!runner_.ensure_topk(nrows)) { err = "no memory for the candidate scratch"; return false; }
 
         ink_metal::InkBatchStep st;

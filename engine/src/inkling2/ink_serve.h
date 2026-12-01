@@ -1212,7 +1212,15 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         // Full-row fallback rows per forward: V x 4B per row is 0.8 MB at 200058, so the
         // logits scratch is capped around 25 MB. Candidate rows are 1 KB per row and use
         // the normal prefill chunk.
-        int rows_per_step = cand_mode ? chunk_sz : std::max(1, std::min(chunk_sz, 32));
+        // Candidate rows are additionally capped at 64 per forward: the metal runner's
+        // b_logits buffer materializes at most min(max_batch, 64) rows (runner.h:739) and
+        // the cand path has no >64 guard (dense path rejects at backend.mm:542). At the
+        // default chunk 512 a single cand forward of rows 65-512 read uninitialized unified
+        // memory — silent garbage until one row's bit pattern happened to be NaN and the
+        // finite check fired (q50 SCORE_ERR nonfinite at row 189, 2026-12-01). Rows 64-188
+        // of any cand+chunk512 SCORE run were never the model's outputs. Capping here keeps
+        // every emitted row inside the materialized window regardless of client --chunk.
+        int rows_per_step = cand_mode ? std::max(1, std::min(chunk_sz, 64)) : std::max(1, std::min(chunk_sz, 32));
         bool use_cand = cand_mode;
         std::vector<float> logits_scratch;
         std::vector<char> pack_ids(4 * (size_t)keff), pack_vals(4 * (size_t)keff);
