@@ -4,6 +4,55 @@ Updated 2026-11-30 21:50. Standing order: arch mods+adaptation → prompt/trajec
 capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 >20GB train → cloud (Kaggle now, rented platform pending); Muon everywhere.
 
+## 2026-12-01 evening delta (17:40)
+
+**q44 noloop verdict DONE — ADOPT**: MMLU acc 79.0%/noparse 11.0% (gate ≤15%) +
+GSM8K strict 86.7% (gate ≥80%, beats hybrid 83.3 by 3.4pp). noloop-sq10 is the new
+production candidate; quality verdicts re-anchor to it, engine-internal A/B baselines
+unchanged. Auxiliary: noparse tails are cap-hit coherent reasoning, NOT ramble loops.
+Model card drafted: publication/noloop-sq10-model-card.md.
+
+**q45 run4 verdict DONE — NULL** (strict 78.0 vs step90 76.0, within ±3pp noise):
+recipe guilty (LazyDP/DAPO superseded), direction innocent (unbound v3 is the
+counter-example). run5 launch gate cleared.
+
+**run5 LAUNCHED 16:57** (Tinker free tier $0, stock base fresh LoRA, w31 recipe).
+Step 16/60 at 17:40: reward -0.337→+0.57 monotone, loop_any 42.6%→6.6%, cap_hit
+39%→16.8%, think_tok 2537→933. ETA ~19:50. harvest_run5.sh armed: auto download +
+merge into hf-noloop (stochastic rounding, attn_experts). Merge-target decision
+recorded in DESIGN.md (noloop recommended, ablation path documented).
+
+**DMTP verdict DONE** (wave42 pre-registered zero-cost check): first-position
+rejection = 49.1% (base) / 69.9% (distill) of chain failures, both over the 40%
+project gate. AND the wave42-feared blocker doesn't exist: Inkling HAS the native
+MTP head (dspark). Scheduled to phase 3 (draft alignment) per standing order.
+
+**Tooling vacuity audit — two silent-zero DONE-parse bugs fixed**: dspark_speedab
+(off-by-one, accepted read the reason field) + defer_repair_ab (trailing-int scan
+misaligned). q47 first run's tok/s vacuous — q47redo armed; byte-identity evidence
+of that run remains valid. q46 BF16X leg3 died on transient no-ready — q46redo armed.
+Both drivers now have vacuity gates (parse failure = invalid, never silent zero).
+
+**q53 D-cut calibration hardened**: vf cost-witness lines added to ink_serve.h
+(per merged-verify forward ms/rows), dcut_costfit.py least-squares fitter, q53
+script fixed (STRATA_INK_NO_AMAX=1 was missing — margins would never have been
+populated; hardcoded costs replaced with measured-table requirement).
+
+**engram lane pivot**: torch transformers forward is structurally over-memory for
+training (not config — looped-layer reuse + fp32 intermediates; even bs1 seq256
+OOMs 82GB). ctrlgate succeeded because it ran PADDLE custom ops. Arendt porting
+engram to the validated paddle-ctrlgate stack (paddle-engram/ scaffolded).
+
+**wave42 survey DONE** (research/survey-wave42.md): nanoattention +39% is all
+Wave4/5/6 kernel work (draft Q8, uniform verify-MMA padded-to-8, pair-tile MoE) —
+single-sync pipelining contributes ~nothing on means; EXL3 PR maturing (5 independent
+bit-exact reproductions) but prefill/decode divergence unfixed; Top-and-KLD float64
+protocol ADOPTED as our quantization regression detector (kld_eval.py + queue66).
+LoomKV stays WATCH (fp16≠bf16 compression structure, decode upside <2% for us).
+
+**Queue tail now**: ... q63 EF-probe → q64 defer-repair → q65 ARC-C noloop →
+q66 KLD float64 first measurement → q67 humaneval+MATH500 noloop canonical.
+
 ## 2026-12-01 PM delta (wave40-41 + spec-pipeline disposition)
 
 **GLM-5.4 confirmed loop transformer** (user hint verified): 78 distinct layers,
