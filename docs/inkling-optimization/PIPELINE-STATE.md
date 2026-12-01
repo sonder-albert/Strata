@@ -633,3 +633,4 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **run6 启动**(screen run6):tinker 免费层 resume run5w31r-step10,attn+mlp(mlp-only 被 tinker 粒度校验拒绝——checkpoint 粒度不匹配),20 步,run5 趋势上行(reward 0.337→0.396)。**注意:attn 训练有稀释 anti-loop 画布的风险——Dalton diff-extract 正在量化这个干扰比,结果决定是否需要 delta 重放修复**。
 - **LoopAhead 集成评估已推送**:价值在 pipeline 调度不在 drafting(我们的蒸馏 dspark pos0 0.707 强于任何 training-free drafter)。automaton 是最便宜的可采部件,等 q55 气泡数据决策。
   - **q74 武装**:LoopCD hidden-mode canonical omega grid(0.2/0.4/0.8,GSM8K n150,链尾)。baseline 复用 ctrlgate 同协议结果省 1h GPU。这是设计文档验证协议 item 3 的落地——hidden kernel 已在生产但 canonical 证据缺失。
+  - **verrow 离线分析判决(3392 rows)**:draft runner-up 注入**不是杠杆**——被拒 draft 90% 连 target top-2 都不沾边(draft 质量问题),near-tie 被拒仅 8%。LoopAhead automaton 的 early top-k 价值不在 copy-prop 的 runner-up 注入,而在 provisional branch memory 的 draft 质量本身。accepted 行 margin 显著高于 rejected(21.1 vs 13.1 median)——margin 可作在线拒绝预测器输入(EMAK/D-cut 的置信度信号候选)。
