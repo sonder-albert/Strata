@@ -413,3 +413,20 @@ GSM8K canonical n150 同协议对比：
    ——噪声带 null 不满足此条件，且 run5 从 stock 全新 LoRA 出发的设计本来就
    不依赖 run4 的任何中间态。**发射门剩余唯一项：执行确认**。
 4. prime 系谱系（run3/run4）留在自己的 merge 线，不进 run5 谱系（DESIGN.md 原设计）。
+
+## 工具链 vacuity 审计（2026-12-01 17:15）— 两个 A/B 驱动器解析 bug 修复
+
+审计起因：q47 首跑 tok/s 全零但 byte-identity 通过——典型的"半个 gate 沉默"。
+
+| 工具 | 协议 | 状态 |
+|---|---|---|
+| dspark_speedab.py | GENERATE-ext | **修复**：DONE 索引 off-by-one，accepted 读的是 reason 字段→int() 抛异常→parse_fail→speed/acceptance 全零。已修+加 vacuity gate（parse_failures>0 或 tokens=0 即标记） |
+| defer_repair_ab.py | solo GEN | **修复**：trailing-int 扫描读到 (generated, accepted) 而非 (accepted, offered)——q64 的 acceptance 判决键会失效 |
+| moefuse/opd_a/dspark_verrow/cp_ab | — | 索引正确，无 bug |
+
+影响面：q47 首跑 byte-identity 证据**有效**（T 行流比对不依赖 DONE 解析），
+tok/s 无效需重测——q47redo 已 armed（串在 q46redo 后，驱动器已修）。
+历史含义：任何更早依赖 dspark_speedab tok/s 的判决都需要复核——已查
+dspark-live-rerun 的判决基于 acceptance 计数器（独立采集路径），不受影响。
+教训进 iron rules：A/B 驱动器的 DONE 解析必须用精确位置索引+失败即 invalid，
+silent-zero 是最危险的 vacuity 形态。
