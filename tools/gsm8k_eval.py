@@ -53,6 +53,9 @@ def serve_batch(jobs, parallel, gen, env_extra, gen_kwargs='', model=None, timec
     maxctx = env_extra.pop('GSM8K_MAXCTX', os.environ.get('GSM8K_MAXCTX', '2048'))
     cli = [EXE, '--serve', '--native', model or MODEL, '--draft', 'off',
            '--parallel', str(parallel), '--max-context', str(maxctx)]
+    extra = os.environ.get('GSM8K_EXTRA_FLAGS', '')
+    if extra:
+        cli += extra.split()
     if kv:
         cli += ['--kv', kv]
     errf = open('/tmp/inkengine_last.stderr', 'w')

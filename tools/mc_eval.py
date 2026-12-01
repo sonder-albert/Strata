@@ -91,6 +91,9 @@ def serve_batch(jobs, parallel, gen):
     env['STRATA_METAL_KEEPALIVE_MS'] = '0'
     cli = [EXE, '--serve', '--native', MODEL, '--draft', 'off',
            '--parallel', str(parallel), '--max-context', '4096']
+    extra = os.environ.get('MC_EXTRA_FLAGS', '')
+    if extra:
+        cli += extra.split()
     p = gpu_lock.popen(cli, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                        stderr=open('/tmp/inkengine_mc.stderr', 'w'), text=True, env=env)
     t0 = time.time(); ready = False
