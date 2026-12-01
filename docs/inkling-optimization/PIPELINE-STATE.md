@@ -404,3 +404,12 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - canonical 现状盘点:ARC-C 90.4%(full 1172 已测)、IFEval strict 20.5%(q18fix 干净 rerun,**异常低**——输出 head 显示 meta-commentary/格式崩坏,与 MMLU noparse 32.8% 同族的 termination-collapse 嫌疑)、GSM8K 68.7/85.7、HumanEval 57.3、MMLU q43 排队判别中、MATH-500 q41 在跑。
 - **q59 入队**:IFEval 异常判别(hybrid + unbound n150 对照,同 q43 的 H1/H2 框架)。若对照模型正常 → sq10-specific 缺陷;若同样崩 → harness/协议问题。
 - **Sparrow 全面落地**(本日上午):latentmoe/dsa-graft/engram/loopgate payload 全部完成 Muon→Sparrow 换装,kernel.py 已重建;ctrlgate 全向量 bias 保持 AdamW(正确选择)。kaggle 周配额重置后自动携带。
+
+## 2026-12-01 13:35 百度通道与算力状态快照(leader 实测)
+
+- **AI Studio CLI(aistudio-sdk 0.3.9)服务端回调仍 500**:13:23-13:26 实测 `submit job` 五步流程,参数校验/aksk/BOS 上传全通,最终 `create/callback` 恒 500(acoin 与 coupon 两路、手工重放 4 种 payload 变体均失败),产线残留 configuring。与 11-29 摸底结论一致:服务端 bug,非 token/参数问题。`jobs` list 今日已恢复(返回空表),说明服务端部分恢复中。恢复探针在跑:`screen as-cli-watch`(compute-deals/aistudio/cli_recovery_watch.sh,每 2h probe validate,恢复写 CLI_RECOVERED marker)。**即使修好,该 CLI 只有 v100+paddle≤3.0,够不到 A800/bi-v150/会员免费卡**——notebook GPU 环境唯一通道仍是 cookie+Jupyter exec。
+- **A800 环境意外停机**(13:30 实测 running=false, projectState=300400):13:24 还在跑 build_engram_tables_fp16.py layer 1(CPU 阶段,GPU 0%),13:30 已整体停止。算力余额 69112 点(11-30 pre-boot 快照),4000 点/小时 → 余额可撑 ~17h,停机大概率不是余额耗尽。**教训:实例级任务必须 nohup/screen 化+进度落盘断点续跑**。已指令 Arendt 重启(acoinCardA100Schedule)并恢复 engram 流水线,/home/aistudio/work 持久不清零。
+- **Kaggle 周配额耗尽**(30h/周上限,dsa-graft push 被拒):watchdog 每 ~90s 空转重试。配额为滚动周期,重置后自动携带 Sparrow payload 推送(loopgate→ctrlgate→dsa-graft→latentmoe 顺序)。
+- **Colab T4 容量持续拒绝**(Precondition check failed,每 3min 重试中)。**魔搭实例 Stopped**:vigil 在跑但 captcha 无法自动启动,等用户手动点启动后 torch ctrlgate 交叉验证自动接上。
+- **q42 在跑**(dspark-live-rerun 已出:distill 变体 speedup 0.96× 负/接受率 -15pp 差——live 流量下 sq10-dsparkdistill 劣于 base,详细读数待 q57 正式判决;现进入 prime-step90 GSM8K canonical 腿)。q43-q61 串行链全部就位。
+- **wave40 已派发 Zeno**:非 arXiv 生态专项(nanoattention v0.3.4 152tok/s 机制挖掘、TensorFold EXL3 PR、NeMo RL GRPO 配方、noloop 权重编辑法、RSI-Loopers),产出 survey-wave40.md。
