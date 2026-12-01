@@ -4531,3 +4531,41 @@ checkpoint; trained adapters (Floodgates line) are the only spec-depth path.
 - **D-cut 首轮离线校准**(opd-a-smoke verrow 1464 行):位置接受率 i0=0.33/i1=0.43/i2=0.39;25.8% verify 行花在首个拒绝之后(纯浪费);按 M1 Max 成本模型 r*=2 效率最高(0.0443 tok/ms vs r=8 的 0.0286)。**注意**:该数据来自 OPD-A 上下文污染实验流量,接受率失真偏低,不可直接用作生产曲线——q53 的正常流量采集仍是必需品。但 25% 级的尾部浪费规模确认了 D-cut 立项价值。
 
 15. **ctrlgate kv=on rollout 的 kind1/2 零梯度是协议自洽,不是 bug**(2026-12-01 witness 验证):2-rollout 协议把 pass0/1/2 的 k/v 全部替换为 pass-2 原生计算值,旁路了 k/v message gate——kind1/2 bias 梯度在 kv_prob=1.0 下恒零。**关键洞察**:部署时 kind1/2 保持零=无注入,k/v 路径数据流与 kv=on rollout 同分布(decode cache 本就是 pass-2 所写值,kv_subst 正是对这个 cache 语义的忠实模拟),train/deploy 分布一致。学习家族=kind0(q)+kind3(mlp)。若未来证据显示 k/v 门偏置有收益,需要 kv_prob=0.5 混合训练作 follow-up。half-nonzero 0.5 的精确比例是结构特征,不是训练失败。
+
+## 2026-12-01 wave41 post-train 考古 + spec-pipeline 处置 + D-cut 门
+
+### Unbound 配方可复现级开源（训练线转向）
+
+NokeepAI 的 rewards.py/train_rl.py 全套在本地（research/wave41-sources/unbound-tinker/，
+76 文件镜像）。关键配方事实：词级 loop 检测（span32x3/gram30x20，thinking/answer 分开，
+creative answer 豁免）；overlong 75% 软带线性 −0.5；runaway −1；brevity 组内排名 quality≥0.7
+门控；lr 5e-5 是有效量级（5e-6 学不动）；v3.1 特化 loop rows 40%/temp 0.6/think_only/
+anchor-free on loop-prone；两阶段采样器（thinking 组采一次、answer 逐条续采，forced token
+advantage=0）；sampler 直接返回 logprobs（不重算）。全部四家 post-train 只编辑 BF16
+attention 矩阵族，expert 字节不动（router 编辑是文档化失败）。Prime 60+20 步即 Tinker
+GRPO——我们 run5 脚手架（tinker-run5/）直接复用 vendor verbatim + math-only 窄化。
+merge 路径：LoRA → fp64 merge BF16 attention → stochastic-rounding 参考 Prime
+merge_adapter.py → SQ10 transcode（merge 与 transcode 解耦）。
+社区无 unbound-q10 级量化产品——我们做就是第一份，SQ10-vs-BF16 paired 对比是独家证据项。
+
+### spec-pipeline 处置（nanoattention 解剖判决）
+
+hidden-injection drafter 不交 repair 税——DFlash2 复训是唯一治本。短期：
+INK_SPEC_DEFER_REPAIR 已落地（mock 70/70 byte-identical，q64 真机 A/B 排队）；
+INK_EARLY_FLUSH 已落地（env-gated 分段提交，MTLCommandQueue enqueue-order 保序，
+q63 byte-identity+速度 A/B 排队）。采纳队列：早 flush → D-cut（dflash2.zig:177-274
+全公式移植，spec 在 dcut-port-spec.md）→ 形状静态化 → GPU 侧 acceptance kernel。
+EMAK 退役：q37 negative + D-cut 信号冲突，两者不叠加。
+
+### D-cut 双门已过
+
+离线重放（723 verrow 行）：+11.3% 效率过 ≥10% 门；trunk margin 判别力 0.79
+（accept 中位 25.9 vs reject 5.4）。深度分布双峰证明在线分辨力真实。c_k 实现
+方案 A：meff_argmax kernel 扩 margin 输出（~10 行 metal，sigmoid 映射 mu=13 s=8.5
+已拟合）。进引擎前最后一道门：q53 真实成本表重跑模拟。
+
+### q43/q33 判决速查
+
+unbound-v3 MMLU 75.3%/noparse 14%（≤15% 门）= sq10-specific 量化终止损伤确认,
+判决参照系换成 unbound。跨 pass expert 重合 ≈ 随机 → training-free dedup 死,
+DuoMI 正则进下轮训练 payload 候选。
