@@ -346,3 +346,12 @@ ctrlgate v11(A800 在轨)用 AdamW,这是**有意为之而非违背"统一 muon"
 LoRA/expert/dense 2D 矩阵的任务(latentmoe、dsa-graft、engram 冷启动适配、dflash2 重训、
 floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-Muon,2611.31513)
 作为候选升级在下次编辑 payload 时评估。bias/scalar/router-logit 类小参数组不受此约束。
+
+## 2026-12-01 12:20 收割与队列更新
+
+- **dspark-distill kaggle 训练完成**(3000 步,最终 step acc 0.5/7,noisy 但收敛),mtp_ft.safetensors 606MB 已回收。repack 进 sq10.strata → **sq10-dsparkft.strata 已生成**(rc=0)。distill_windows.npz 4 分片正从 kaggle 下载(7.9GB,2/4 完成),chain2 自动拼接+跑 after-eval(mtp_ft n=600,CPU/MPS 不占 GPU)。
+- **q57 入队**:dspark-ft live acceptance rerun + speedab(链 q56 后)。**q58 入队**:copyheavy_ab 三配置 byte-identity+吞吐 A/B(链 q57 后),canonical 的 copy 流量缺口补上。
+- **ink_serve.h 已参数化**:INK_COPY_MATCH/INK_COPY_CAP(env-gated,默认 5/8 不变,cap clamp 16 受 props 数组宽度限制),serve 二进制已重建,mock 67/67。
+- **wave38 已入库**(research/survey-wave38.md)。要点修正:M1 甜点浅 verify(M2-4)+D-cut 深度控制,不是深 verify;hazard 熔断三件套(中间 buffer 可见性+spin 上限+自动熔断)成为 fused kernel 验收标准;D-cut 合法性 vLLM #70303 背书;深度/行数在线测量驱动成为行业共识形态。
+- **unembed 量化副本评估**:dspark 复用 target unembed,verify 和 draft 的 topk 都走 fused unembed+topk——量化副本对 verify 是 lossy(禁),对 draft 收益受限于已有 Q8_ROW low-rank M_eff 预计算。字节收益不确定,**不立项,等 q55 TIMELINE 气泡数据出来再定**(若 unembed 在 verify 窗口占比大再议)。
+- ctrlgate A800 step 750/1500,loss 5.44,健康。
