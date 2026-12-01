@@ -624,3 +624,4 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **关键洞察:120/126 attention 矩阵是通用编辑画布**——raspy135/nokeepai/Verre/Tess/我们的 GRPO 五家编辑可共存叠加。Verre 配方(QLoRA r32+BF16-attn merge)证明这一点。
 - **LoopAhead(2611.40037)ADOPT-candidate**:training-free 3.75-7.97× 加速,block wavefront pipeline 与 merged-verify 调度正交,门槛远低于 Floodgates。
 - **diff-extract 实验已启动**(Dalton 继续):hf-unbound vs hf-noloop 同尺寸采样全 IDENTICAL(专家 byte-identical 实锤),提取 attention delta 为可移植 artifact;测量 run5 GRPO merge 是否稀释了 attention 编辑区(parts=attn_experts 有覆盖风险)——决定是否需要重放 delta 修复。
+  - **q73 武装**:INK_SPEC_EMAK=1 adaptive chain depth A/B(链尾)。文献移植已验证机制(wave30:fixed k=7 伤 prose,adaptive {2,3,5,7} 修复)但默认关闭。witness 行存在("EMAK witness: enabled..."),A/B 不会 vacuous。
