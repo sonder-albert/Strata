@@ -47,6 +47,15 @@ capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 - **磁盘现状**：/System/Volumes/Data 163GB 可用。v2 复制 +19GB、engram tables +31.7GB
   后约 110GB 余量。gguf/ 50GB 待审计瘦身。
 
+## 2026-12-02 early-morning delta (04:25)
+
+- **engram fp16 表全量落地**：320/320 段、16 表 finalize 完成（ALL_TABLES.done）。夜里事故链：fetch5/fetch6 双进程并发抓同一目录（segdone 只在完成后写，并发下载同段），叠加 malloc 碎片 memwatch 一晚杀 4 次（00:52/01:21/02:54/03:11）；fetch6 在 finalize 前被杀，重启后秒收尾。教训已沉淀：**并发抓取脚本必须有 in-flight 段锁或者干脆单实例跑；watcher 重启逻辑必须检查同类进程存活**。用户报告"电脑又重启"——实为卡顿假死：swap 11.5/13GB，非真重启（uptime 5h47m、无 panic/shutdown 记录），memwatch 正是挡住真崩溃的哨兵。
+- **engram-probe bugfix**：numpy truthiness bug（`arr or default` 在多元素数组上抛 ValueError）秒崩修复，probe3 重燃，memmap 模式内存健康（0.8GB）。
+- **q58 copyheavy A/B 判 REJECT-invalid 并手动核销**：copyheavy_ab.py BrokenPipeError（serve pipe 早夭，49 秒崩），config-off 26.77 tok/s 但 cur 腿无数。核销理由：下游 q59+ 不依赖 q58 结果只依赖 GPU 槽位；copy-prop 真实流量命中率仅 0.9% decode steps，重跑低优先。**q59 IFEval 链恢复流动**（04:18 点火）。
+- **varloop gguf 完整性验证**：17.6GB 尾部 4MB nonzero 98.7%、20 个随机 1MB chunk 无零洞；`.aria2` 控制文件为残留已改名归档，`dl-varloop.done` 落盘，q68 前置 gate 解除。
+- **run6 tinker 训练在 step 18/20**：reward 转正（+0.049）、think_tok 2537→1714、loop_any 0.42→0.082——信号转正，等 step 20 + merge。
+- **q70 前置提醒**：unbound-run5-sq10.strata pack 是 q70 输入，若缺失判 invalid——run6 完成后 run5/run6 对比择优再定 pack。
+
 ## 2026-12-01 night delta (21:45)
 
 - **SCORE cand-path 静默数据污染修复（引擎级）**：cand+chunk512 的 SCORE 请求在 row 64 之后读的是未初始化 unified memory（runner b_logits 只物化 64 行，dense 路径有 >64 拒绝而 cand 路径没有）——任何历史 cand+大 chunk SCORE 数据的 pos≥64 段不可信。修复双层落地：ink_serve rows_per_step cap 64 + backend fail-closed 拒绝（降级 full-row）。mock 70/70。已推送。q50 KLD 重跑中（teacher cache 复用，torch CPU forward 是小时级路径）。教训沉淀：**行级 vacuity 比行级错误更危险——NaN 保护性拒绝是唯一能看见的哨兵，沉默的垃圾行才是主伤害**。
