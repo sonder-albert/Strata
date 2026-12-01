@@ -4647,3 +4647,41 @@ serve 进程本身稳定性也是问题,值得单独查(崩溃报告在 /Library
   fp16 转换 COMPLETE(50GB);平台级 torch 输出拦截实锤——**必须 PaddlePaddle 3.3.0 路线**
 - 魔搭:实例需用户手动点启动;transformers 版本不认识 Inkling 架构(vigil 日志持续报错)
 - Tinker:用户充值 $10,run5/run6 adapter 已有产物
+
+## Wave 48 — prefill/decode loop 解耦引爆 + DFlash2 生态成熟(2026-12-02,leader;详见 research/wave48-survey.md)
+
+arXiv 扫面:id ≥2611.37000 全覆盖(cs.CL 95 条 + cs.LG 325 条逐标题过滤、命中 20+ 篇 abs 全文),
+最新 id 2611.41906,2612 尚不存在。无任何新论文引用 Inkling/Ouro/Huginn。
+
+1. **LoopBridge(yanghu819/loopbridge,arXiv preprint 未编号,checkpoint+数据已上 ModelScope)——头条**:
+   prefill/decode loop count 解耦(m 深 prefill 折叠进 prompt KV cache,n 浅 decode),
+   **直接在 Inkling-2-Mini 本体实测**:3/2 vs 对称 3/3 掉分有限但 1.37×(403 tok/s),
+   3-Long 62.7 vs 朴素蒸馏 2/2 的 38.0(CI 排零);TF-anchored/Procrustes 零训练对照全灭
+   (GPQA 2.2-11.1 vs LoopBridge 82.8)——**与我们 pass-skip 死刑链一致,增量全部来自
+   训练出的 KV bridge**。varloop 4/2 +5.3*、4/1 +11.1*,**m=4 精确最优 m=5 退化**。
+   关键架构含义:decode n-loop 不变 ⇒ 我们 Metal kernel/verify 零改动,新东西全在 prefill 路径
+   (落 cb-server chunked-prefill/SNAP 基建上);关键工程未知数=loop message gates 与 KV fold 的交互。
+   判决 ADOPT-candidate,**排 write-back 训练之前**(零训练即可复现验证)。
+2. **oMLX #5760 shared-tile verify(12-01,Apple Silicon)**:verify block 内每个 KV tile
+   对全部 position 只 stage 一次,300K keys 下 verify 约 2×;**绝对位置 tiling 保证 verify 行
+   与 decode step 逐 bit 相同**——此正确性不变量无论是否采共享 tile 都应收进 merged-verify 规范。
+   前置测量:我们 workload 长上下文 verify 中 attention KV 侧占比(expert 权重侧是另一本账,
+   两者正交)。#5755 affine8 KV(rotate 空间直读不回 dequant)+ #5761 NAX int8 attention(+5-7%,
+   M5-only)同族参照。
+3. **Arbora(2611.38735)**:DFlash2 frozen drafter + path-scorer 树 verify + mixture-of-speculators
+   重排,**接受长度 +25.5%/吞吐 +21.6% lossless**(GLM-5.3/MiniMax-M3.1 实测)。
+   与 D-cut 乘性叠加(一个砍浪费行一个提行产率);q53 采集附带统计 off-path 命中率即可立项。
+4. **PaPaSpec(2611.37439)**:depth-causal latent conditioning 让 parallel drafter 与 verify 并发,
+   比 DFlash 再快 19-31%(H100);**并入 DFlash2 复训架构候选清单**(与 capture 点位、selector、
+   Arbora tree-verify 一起一次复训拿多项),不按 H100 数字直接折算我们 fusion 架构。
+5. **beyond-reach 审计协议(2611.38097)**:权重编辑能力声称必须先测 decoding reach
+   (8 种解码修复的可达集)——headline 案例中仅关闭 thinking 即恢复 93% 收益。
+   **noloop v2 行为验收协议必须含 decoding-reach 对照,否则验收无效**(零训练成本,立即纳入)。
+6. **社区**:JMNI-Labs FLARE(NVIDIA hyperflare 的 Mini 生产包,RTX 5090 C1 254 tok/s/C16 1528,
+   fused loop gates + batched verify commit + situ_moe CSF 全公开=Blackwell 生产形态参照);
+   PrismCode 执行验证 RLVR HumanEval+ 87.8%+输出 -47%(tinker 配方参照);TFQ-Compact v2
+   2.54bpw KL 0.0043(低 bit 混合量化近无损独立证据);strata-ampere fork 以 17/17 SHA256
+   lossless 为卖点——lossless 承诺已成社区验收标准。nanoattention v0.3.5(语音引擎,无 inference
+   增量)/linger/megakernel-zoo 收敛,降为季度扫描;LoopCD github topic 至今仍为零仓库。
+7. **行动排序更新**:q68 NLL 单调性仍最先 → LoopBridge 复现验证插入 write-back 之前 →
+   DFlash2 复训清单扩项(depth-causal/tree-verify)→ noloop v2 验收协议升级。
