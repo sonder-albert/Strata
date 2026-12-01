@@ -304,6 +304,17 @@ Hub doc: this SKILL.md; personal skill: ~/.codex/skills/loop-model-inference-opt
 - M1 队列 q41 MATH-500 canonical 进行中。
 - Colab T4 容量持续拒绝(supervisor 自动重试),魔搭实例等用户网页手动启动,Kaggle 周配额尽。
 
+## 2026-12-01 15:10 下午收割:MATH-500 canonical 出数 + ctrlgate 训练完成 + 门 B/q61 探针落地
+
+- **MATH-500 canonical FULL:89.0%(428/481),coverage 96.2% 过门**。q21 的 28% 覆盖 artifact 正式作废。分难度 L1 100%/L2 97.8%/L3 93.9%/L4 85.7%/L5 78.4% 单调无异常。canonical 表更新进 research/canonical-evidence.md。
+- **ctrlgate A800 训练完成**(1500 步/174min,loss 6.56→5.29 持续降,|bias|max 1.90)。adapter 已回收+fold 预验证(absmax 匹配,nonzero 0.5 是 kind1/2 kv=on 零梯度的结构特征)。q54 修正了测量框架:byte-identity 是 lossless 传输的 gate,ctrlgate 是质量适配——正确读数是速度中性+发散分布+**新增 GSM8K n150 A/B 质量腿**(决定性证据)。
+- **Floodgates 门 B 探针落地**(--gateb,commit 2529ca5):r1/rR 双臂 deep-cache agreement 测量,q60 入队(链 q59)。测序关键:r1 先跑避免 pass-0 KV 覆写污染。
+- **LoopSkim 探针落地**(INK_EE_PROBE,commit ccf55bf):pass 边界 pre-coda argmax 记录而不触发 exit,q61 入队(链 q60)。
+- **v1 htap 数据集语义修正**(重大):tags {6,18,30} 捕获的都是同一 prelude 输入(pass 边界 b_cur 重置机制),pass-exit 标签错位。gate-A/one-loop/affine 判决全部 VOID 待重审;引擎已修 pass-exit 捕获(tags 4/5/6),q56 扩展自动重审。
+- **wave39 入库**(research/survey-wave39.md,126 篇扫荡):top-3 = one-loop affine(v2 数据一到即答)、ExactLoop rounding-fence(已进 cb-server 设计 update 7)、LoopSkim(q61)。
+- **A800 engram 冷启动**:subagent 编排中(ctrlgate 释放的空档)。
+- GPU 队列:q42(race-clean rerun)进行中 → q43-q61 全自动串行。
+
 ## 2026-12-01 14:00 重大证据修正:v1 htap 数据集语义错位,gate-A/one-loop/affine 判决全部重审
 
 - **根因**:INK_HTAP 的 visit-start 捕获点在 pass 边界捕获的是 `b_cur` 输入,而 `b_cur` 在每个 pass 开头被 bank 机制重置回 prelude——**tags {6,18,30} 捕获的是完全相同的 prelude 输入**(逐位相等,原始 bin 证实)。v1 数据集的 h_pass0_exit/h_pass1_exit/h_pass2_exit 实际是 (prelude输入, prelude输入, 最终态):pass-exit 标签错位。tag2→tag3 的"预测"其实是 input→final,不是 pass1-exit→pass2-exit。
