@@ -597,3 +597,4 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **q53 完成**(verrow 3906 行,899 chains):r\* = **2**(eff 0.0779 tok/ms @ t_draft=8ms)。pos acceptance:i0=0.707, i1=0.571, i2=0.5, i3=0——接受率随深度急剧衰减,dspark 深链无价值。waste-beyond-first-reject 仅 0.6%。校准首次跑挂因 argparse `--costs "-10.2,..."` 首值负号被当 flag,`=` 形式重跑成功;脚本 bug 未修(q53 已 done,留待下次)。注意 cost r=1 = -10.2ms 是 fit 截距伪影,解释需谨慎。
 - **Hooke vsl repack 修复已推送**(523f6e181):in-section pad_4k 膨胀 byte_length 的根因;sec3/4/5 byte-identical 验证。q52redo2 已武装(链 q53 后),q54 re-gate 到 q52redo2 避免 GPU 竞态。
 - **dspark-distill Kaggle 收割中**:mtp_ft.safetensors 606MB 已落地 dspark-distill-harvest/,distill_windows.npz(>2GB)下载中。q57 需要 mtp_ft 才能跑 live acceptance A/B。
+  - **q52redo2 vsl 判决:REJECT**(01:16)。pack 修复后加载正常但 byte divergence 8/8 请求全部分叉——vsl crop/remap 破坏 bit-exactness。且 speedup 仅 1.035(预测 15-25% 完全落空,证明 unembed 流量在 SQ10 不是瓶颈,D-cut 校准的 verify 成本才是)。修复 byte-exactness 收益上限太小,**vsl 方向死亡封存**,不再投入。证据 research/vsl24k-gpu-ab.json。
