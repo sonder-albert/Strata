@@ -304,6 +304,15 @@ Hub doc: this SKILL.md; personal skill: ~/.codex/skills/loop-model-inference-opt
 - M1 队列 q41 MATH-500 canonical 进行中。
 - Colab T4 容量持续拒绝(supervisor 自动重试),魔搭实例等用户网页手动启动,Kaggle 周配额尽。
 
+## 2026-12-01 14:00 重大证据修正:v1 htap 数据集语义错位,gate-A/one-loop/affine 判决全部重审
+
+- **根因**:INK_HTAP 的 visit-start 捕获点在 pass 边界捕获的是 `b_cur` 输入,而 `b_cur` 在每个 pass 开头被 bank 机制重置回 prelude——**tags {6,18,30} 捕获的是完全相同的 prelude 输入**(逐位相等,原始 bin 证实)。v1 数据集的 h_pass0_exit/h_pass1_exit/h_pass2_exit 实际是 (prelude输入, prelude输入, 最终态):pass-exit 标签错位。tag2→tag3 的"预测"其实是 input→final,不是 pass1-exit→pass2-exit。
+- **受影响的判决(状态降为 VOID,待 v2 重测)**:floodgates 门 A(跨 token 线性通道,测的是 prelude 动力学不是 shallow 输出)、one-loop ctx probe(跨 token 上下文负贡献,输入错位但 ctx-vs-MLP 对比内部自洽——参考价值降低)、affine probe 首测(rel_l2 1.95 虚高,目标错位)。
+- **不受影响的判决**:跨 pass 专家预取死亡(测的是路由索引不是 hidden)、dspark 蒸馏(独立的 mtp taps)、crosspass-attn/GLM 复用判决(attn tap 不走 htap)。
+- **修复**(本轮已落地):引擎新增 pass-exit 捕获(tags 4/5/6 = 各 pass 结束时的真实 b_cur,env-gated,mock 67/67);oneloop_dataset_build 自动检测 v2 标签;q56 扩展——v2 采集后自动跑 affine_pass_probe_v2 重审两个判决(affine 通道 + gate-A 跨 token 通道,预注册判决键)。
+- **q60 不受影响**(gate-B 用 KV cache 不是 htap)。
+- wave39 top-1(one-loop affine 预测器)与 floodgates 门 A 是同一数据基础设施的两个问题,v2 落地后一次回答。
+
 ## 2026-12-01 13:20 Floodgates 门 B 探针落地(q60 入队)+ 磁盘回收
 
 - **门 B 探针已实现+入队**(commit 2529ca5dc):`--gateb N` 模式复制 Floodgates 论文 Figure-4 实验——untrained shallow loop 在 r1(pass-0 自写 cache)与 rR(final-pass deep cache,gateb_deep remap)两种条件下的 next-token agreement。测序关键:r1 必须先跑(浅 forward 会重写 pass-0 KV 存储);deep cache 由初始 full-depth TF 写入、浅 pass 从不触碰。agreement 只在生成位置上计(那里 stream[i+1] 是全模型自己的贪心预测=参考)。env-gated(INK_GATEB_OUT),默认零行为变化,mock 67/67 PASS。

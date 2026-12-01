@@ -67,8 +67,13 @@ def segment_sequences(pos, tag):
 
 
 def align(pos, tok, tag, hid, seq):
-    """Join rows on (seq,pos,tok) across tags 1..3; return aligned arrays with seq ids."""
-    need = (1, 2, 3)
+    """Join rows on (seq,pos,tok) across pass-exit tags. v2 streams carry true pass
+    outputs at tags 4/5/6 (end-of-pass b_cur); legacy v1 streams only had the
+    prelude-input tags 1/2/3 (identical by construction — the pass boundary reset
+    makes b_cur at visit-start the same input for every pass). Auto-detect: prefer
+    4/5/6 when present, fall back to 1/2/3 with a warning in the report."""
+    has_v2 = bool(((tag == 4).any() and (tag == 5).any() and (tag == 6).any()))
+    need = (4, 5, 6) if has_v2 else (1, 2, 3)
     by_key = {}
     for t in need:
         m = tag == t

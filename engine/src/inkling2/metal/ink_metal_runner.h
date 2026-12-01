@@ -2883,6 +2883,16 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 // snapshot pure pass-0 hidden h_1 before pass 1 mutates b_cur
                 push_copy(mtl::Arg::B(b_cur), mtl::Arg::B(b_lcd_h1), M_stride);
             }
+            // INK_HTAP pass-exit capture (tags 4+p_idx): b_cur at the END of the pass is the
+            // true pass output — distinct from the visit-start taps {6,18,30} which all capture
+            // the same prelude input (b_cur is reset to prelude at every pass boundary by the
+            // bank mechanism, so visit-start taps at pass boundaries are identical by construction;
+            // the v1 one-loop/floodgates datasets mislabeled these as per-pass exits — wave39 fix).
+            // Slots 4..6 of b_htap are reserved: keep configured visit taps within slots 0..3
+            // when pass-exit capture is wanted together (8 slots total).
+            if (htap_on && p_idx < 3) {
+                push_copy(mtl::Arg::B(b_cur), mtl::Arg::B(b_htap, (size_t)(4 + p_idx) * M_stride * 4), M_stride);
+            }
             if (ee_ok && p_idx + 1 < num_passes_eff) {
                 // early-exit check: RMSNorm(b_cur, llm.norm) -> b_ee_norm, unembed row 0,
                 // deterministic argmax + top-1 softmax prob. Reads pre-coda hidden, same
@@ -3469,6 +3479,19 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     std::fwrite(&tok, sizeof(int32_t), 1, htap_fp);
                     std::fwrite(&ti, sizeof(int), 1, htap_fp);
                     std::fwrite(b_htap.as<float>()+(ti*M+row)*D, sizeof(float), D, htap_fp);
+                }
+                // pass-exit rows: tags 4,5,6 = end-of-pass-0/1/2 b_cur (true pass outputs).
+                // Only rows for passes actually EXECUTED this step are meaningful; steps running
+                // fewer passes (pass_override/ee/prefill-reduced) leave stale data in the slots
+                // of skipped passes. Consumers must filter pe < num_passes_eff (written as the
+                // pass count in effect; fixed-3-pass decode writes all three valid rows).
+                const int pe_valid = num_passes_eff < 3 ? num_passes_eff : 3;
+                for (int pe = 0; pe < pe_valid; ++pe) {
+                    const int petag = 4 + pe;
+                    std::fwrite(&pos, sizeof(int), 1, htap_fp);
+                    std::fwrite(&tok, sizeof(int32_t), 1, htap_fp);
+                    std::fwrite(&petag, sizeof(int), 1, htap_fp);
+                    std::fwrite(b_htap.as<float>()+((4+pe)*M+row)*D, sizeof(float), D, htap_fp);
                 }
             }
             std::fflush(htap_fp);
