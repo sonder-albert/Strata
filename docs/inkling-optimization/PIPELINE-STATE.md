@@ -607,3 +607,5 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **新独立议题记录**:spec decode 垃圾-draft 鲁棒性——正确 greedy spec 输出应与 draft 质量无关,旧 pack 发散说明存在 draft-dependent 污染路径,值得独立探针。
 - **Dalton(wave46)出发**:raspy135 noloop 权重编辑方法复现可行性(keep_kl=0.009 含义、120 attention 矩阵、能否自行复制编辑)+ Verre 配方 + 11-25 后新论文。
 - **q54 ctrlgate fold+gsm8k 在跑**;q55-q68 链排队;q70 run5 canonical 在链尾。
+  - **after-eval 复测确认**(12-02 01:28,npz 重下载后):FINAL n=600 acc_per_pos=[0.498,0.362,0.313,0.303,0.29,0.265,0.255] prefix_run=1.088/7——与 12-01 已记录数字逐位一致,蒸馏判决稳固。剩余生产判决在 q57 live rerun(链 q56 后)。
+  - **q54 假死修复**:我加的 q52redo2 gate 要求 valid done,但 vsl 腿已 REJECT-invalid 永远不会有——又一处死链。已移除 gate(q52redo2 在 q54 前就完成,串行化本已天然成立)+重启。q54 gsm8k n150 baseline 重跑中。ctrlgate speedab 已出数:speedup 1.062,**acceptance_gain +0.238**(divergence 如预期非零——能力适配的正确信号)。
