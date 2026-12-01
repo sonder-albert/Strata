@@ -331,3 +331,9 @@ Hub doc: this SKILL.md; personal skill: ~/.codex/skills/loop-model-inference-opt
 - **ctx 因果注意力预测器 test cos 0.7017,MLP 无上下文对照 0.7129 —— 跨 token 上下文贡献 −0.011(三 seed 复现),短序列判死**。per-position 曲线到 pos 430 全程平行,上下文边际贡献为零。0.70 是数据天花板(18 条 train generation 撑不起 2304 维重构),但天花板恰好卡在不依赖上下文的部分。
 - 终审留给 q56 v2 长序列数据集(positions ~600),同一脚本一分钟复跑;但翻转需要上下文项变号且增 0.2 cosine,现有证据无任何机制支持。
 - **对路线图的含义**:one-loop 方向(单 pass 适配省一半算力)基本出局。省算力的希望全部集中在 ctrlgate/engram(训练式 pass 控制)和 D-cut/verify 工程(推理式)。
+
+## 2026-12-01 11:30 魔搭车道实况(Godel 接管报告)
+
+- 实例凌晨 01:18 启动过但 02:40 被闲置自动关停(AutoShutdown=true),累计只跑 81 分钟,剩余配额 29.2h/36h。**启动 API 有阿里云 captcha,headless 启动设计上不可能 —— 需要用户在控制台手动点一次启动**。
+- vigil(screen ms-vigil)已武装:Running 后 2 分钟内自动经 terminal websocket 接管,跑 torch 版 ctrlgate(NF4 唯一活路,bf16/fp16 全量物理死路;NAS 里有昨天留下的 52.8GB bf16 转换产物可零下载复用)。torch 版价值 = 架构原生 deliverable + 与 paddle v11 的跨框架交叉验证。
+- 第一个生死观察点:NF4 流式加载是否撞 30GB RAM cgroup(未实证)。
