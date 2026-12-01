@@ -632,3 +632,4 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **engram tables 本地重建启动**:donor layer1 shard(model-00004,31.7GB)aria2 -x16 下载中(screen engram-tables,~5MB/s 实际吞吐 eta ~1.5h),extractor engram_local_extract.py 就位(bf16→fp16 语义与训练环境逐字节一致——用 numpy cast 不是位运算,bf16 指数域不同的坑已修)。fp16 tables 产出 31.6GB。磁盘治理后 171GB 可用:x-unbound-trunk-base-exp(反向 trunk-swap,已封盘的负结果 60.7%)入废纸篓+清空。
 - **run6 启动**(screen run6):tinker 免费层 resume run5w31r-step10,attn+mlp(mlp-only 被 tinker 粒度校验拒绝——checkpoint 粒度不匹配),20 步,run5 趋势上行(reward 0.337→0.396)。**注意:attn 训练有稀释 anti-loop 画布的风险——Dalton diff-extract 正在量化这个干扰比,结果决定是否需要 delta 重放修复**。
 - **LoopAhead 集成评估已推送**:价值在 pipeline 调度不在 drafting(我们的蒸馏 dspark pos0 0.707 强于任何 training-free drafter)。automaton 是最便宜的可采部件,等 q55 气泡数据决策。
+  - **q74 武装**:LoopCD hidden-mode canonical omega grid(0.2/0.4/0.8,GSM8K n150,链尾)。baseline 复用 ctrlgate 同协议结果省 1h GPU。这是设计文档验证协议 item 3 的落地——hidden kernel 已在生产但 canonical 证据缺失。
