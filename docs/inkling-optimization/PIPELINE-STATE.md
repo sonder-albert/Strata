@@ -556,6 +556,7 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 ## 2026-12-01 23:55 watchdog reboot incident + recovery
 
 **Incident**: 22:19 系统硬挂起被硬件 watchdog 强拉重启（ResetCounter diag: `Boot faults: wdog,reset_in1`）。根因：q50 KLD 用 52.8GB bf16 hf 转换权重做 torch CPU teacher——在 32GB 统一内存机器上必然内存耗尽+swap thrash 硬挂。不是 GPU wedge，是内存谋杀。**铁律新增：任何超物理 RAM 50% 的 CPU 侧权重加载（torch/llama.cpp）必须先过内存账审查；bf16 全量 teacher 在 32GB Mac 上永久禁止。**
+  - 12-02 00:50 加固:`memwatch`(screen memwatch, tools/memwatch.sh)常驻,任何单进程 RSS 超 18GB 直接 TERM+KILL 并记 memwatch.log。合法峰值参照:引擎 10-12GB、stream teacher 9.5GB、merge 6GB。另:重型 torch 任务串行不并行(stream teacher+merge 合计 15GB 已接近压缩器红线)。
 
 **Recovery actions**:
 1. run5 harvest bug 修复：`sampler_weights` 路径不可下载（tinker 平台限制），正确路径是 `weights/run5w31r-step10`。harvest_run5.sh 已 patch（`path` 优先于 `sampler_path`），harvest 已重启（screen run5-harvest）。
@@ -577,3 +578,11 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 **Status**: BF16X (wave31c, 40.5MB/token DRAM saving) is **NOT shippable** until kernel diff review + fix. Suspect area: `ink_linear_bf16w`/_mm/_exact_mm lane assignment or widening placement in multi-row paths, or ctrl_gf_64_bf16 dispatch in verify rows. Synthetic harness passed because it tests single-row M=1 paths only — exactly the blind spot the queue was designed to catch, and it did.
 
 **Also fixed today**: ink_manifest.h BF16X parse gap (packs with BF16X tensors could not even open — 'unknown trunk tensor format'). This parse bug is what made q46redo's first failures look like 'engine no-ready'; the real load failure surfaced only after manual triage. Lesson: 'no-ready' in drivers must capture engine stderr into the invalid marker — silent aborts cost hours.
+
+## 2026-12-02 01:00 leader session events
+
+- **memwatch 哨兵武装并在 12 分钟内实战一次**:00:52 杀掉一个冲到 20GB RSS 的 python(torch 侧),死亡区前置拦截生效。日志 ~/dageno-modelbench/memwatch.log。
+- **stream-teacher 语义探针负证据**:`nvfp4-torch/SEMANTIC-PROBE-EVIDENCE.md`——tensor 级 dequant bitwise 正确但组装 forward 语义坏(ppl 325,"capital of France" top-8 全是标点)。怀疑 expert routing/gather 映射或 trunk 放置。修复验收:Paris 进 top-3 且 ppl<20。Banach 已接到。
+- **run5 merge 完成**(merged_run5_noloop,18.6GB NVFP4 packed,survival 全负健康,1487s)。pack unbound-run5-sq10.strata 进行中(pack-run5 screen)——完成后是**社区首个 unbound-q10 候选**,canonical paired vs unbound-v3-sq10 待跑。
+- **vsl24k pack 判决:repack 工具系统性 bug**(重跑产出同样 Section 3 byte_length 错误)。q52 链 DEFERRED(/tmp/gpu_queue52_done=done-deferred-vsl-repack-broken),Hooke subagent 修工具中。q53-q68 链已解锁。
+- **q47redo QKVR_FUSE 出数:byte-identical,speedup 1.0016(中性,无回归无收益)**。不开默认,留 env。证据 research/qkvr-fuse-ab2.json。
