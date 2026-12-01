@@ -355,3 +355,18 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **wave38 已入库**(research/survey-wave38.md)。要点修正:M1 甜点浅 verify(M2-4)+D-cut 深度控制,不是深 verify;hazard 熔断三件套(中间 buffer 可见性+spin 上限+自动熔断)成为 fused kernel 验收标准;D-cut 合法性 vLLM #70303 背书;深度/行数在线测量驱动成为行业共识形态。
 - **unembed 量化副本评估**:dspark 复用 target unembed,verify 和 draft 的 topk 都走 fused unembed+topk——量化副本对 verify 是 lossy(禁),对 draft 收益受限于已有 Q8_ROW low-rank M_eff 预计算。字节收益不确定,**不立项,等 q55 TIMELINE 气泡数据出来再定**(若 unembed 在 verify 窗口占比大再议)。
 - ctrlgate A800 step 750/1500,loss 5.44,健康。
+
+## 2026-12-01 12:30 dspark 蒸馏 after-eval 判决(离线 taps,n=600)
+
+| 指标 | before(原生 mtp,bf16 taps 训练) | after(mtp_ft,SQ-10 蒸馏 3000 步) |
+|---|---|---|
+| acc/pos[0] | 0.42 | **0.498** (+7.8pp) |
+| acc/pos[1] | 0.33 | **0.362** |
+| acc/pos[2] | 0.24 | **0.313** |
+| acc/pos[3-6] | ~0.24↓ | 0.30/0.29/0.27/0.26 |
+| prefix_run | 0.77/7 | **1.088/7** (+41%) |
+
+判决:**SQ-10 on-policy 蒸馏有效**,首位置接受率 +7.8pp、连续接受链 +41%。这是离线 tap 评估;
+**生产判决在 q57**(live accept rerun + speedab,byte-identity 是 spec decode 的自带属性无需单独 gate)。
+注意 acc/pos 曲线依然快速衰减(pos6 只有 0.26)——蒸馏修好了 distribution shift,但 drafter 容量/上下文的
+根本限制还在;**首拒绝占比高的 DMTP 方向(首位置仍只有 50% 接受)价值不降反升**。
