@@ -179,7 +179,11 @@ def main() -> int:
         meta = {"name": t["name"], "format": fmt, "shape": shape, "offset": off, "bytes": nbytes}
         (new_trunk if group == "trunk" else new_dspark).append(meta)
 
-    s1.pad_4k()
+    # NOTE: do NOT call s1.pad_4k() here. _StreamingSection.pad_4k() appends zero
+    # padding INTO the section payload — it inflates byte_length (and the sha256),
+    # corrupting fixed-grid sections. Inter-section 4 KiB alignment is already
+    # guaranteed by StrataWriter._pad_4k() at the start of each section, which pads
+    # the FILE position outside the previous section's byte_length.
     s1e = s1.finish()
 
     # copy sections 3/4/5 verbatim, hashing while copying so we can compare with source header
@@ -202,7 +206,6 @@ def main() -> int:
             ss.write(piece)
             data_off += n
             remaining -= n
-        ss.pad_4k()
         ent = ss.finish()
         sec_copy_sha[sid] = (h.hexdigest(), ent)
 
@@ -270,6 +273,13 @@ def main() -> int:
         src_sha = secs[sid]["sha"].hex()
         if sec_copy_sha[sid][0] != src_sha:
             print(f"[FAIL] section {sid} content differs from source", flush=True)
+            return 1
+        # the OUTPUT header sha must match too — guards against in-section padding
+        # corrupting byte_length (the padded payload hashes differently from the
+        # source payload even when the copied bytes themselves were correct)
+        out_len = sec_copy_sha[sid][1].byte_length
+        if sec_copy_sha[sid][1].sha256.hex() != src_sha or out_len != secs[sid]["len"]:
+            print(f"[FAIL] section {sid} output header mismatch: len {out_len} vs src {secs[sid]['len']}", flush=True)
             return 1
     print("[verify] sections 3/4/5 byte-identical to source", flush=True)
 
