@@ -330,3 +330,41 @@ row) is paid on every candidate while almost all survivors are random. The CopyL
 screening works because CopyLoop's target model family trains shallow-exit consistency.
 Do not implement; if a shallow screen is ever wanted it requires the Floodgates adapter
 training line (folded into dflash2 retrain).
+
+## 2026-12-01 update 6: wave38 ecosystem cross-validation — merged-verify is now industry standard
+
+Independent convergent evidence (survey-wave38.md): Splash 1.7.0, oMLX, and MTPLX all
+shipped copy-proposal-merged-into-verify in mid-to-late November 2026. Production
+thresholds measured on agentic traffic (oMLX): **12-token entry match, 32-candidate cap,
+4-miss cooldown of 8 cycles, verbatim-only relaxation to 15 tokens**. The megakernel-zoo
+>=5-token figure is refuted for production: 8-11-token copies accept FEWER tokens than
+the MTP chain they displace. Our env-tunables INK_COPY_MATCH/INK_COPY_CAP now exist
+(ink_serve.h, defaults unchanged at 5/8 pending the copyheavy_ab cell measurement in
+queue58); props buffer width currently caps at 16 — raise with tree-verify width if the
+w38 config wins.
+
+Three acceptance requirements for any future fused-kernel work, converged from three
+independent hazard incidents (our dn-spin wedge, nanoattention f90a5e8 gate spin,
+llama.cpp #33175 TOPK_MOE race):
+1. full intermediate-buffer visibility to concurrency analysis,
+2. bounded spin with a hard iteration ceiling,
+3. runtime auto breaker: redo>=2 or slow-streak>=3 permanently disables the gate and
+   falls back to the non-gated path (per-process, with stderr witness).
+
+D-cut legitimization: vLLM #70303 merged surprise-weighted verification as a
+strict-lossless scorer-only acceptance estimator with online 2x2-Schur-Newton fitting
+and zero user parameters. Splash 1.7.0 fits per-cycle verify row count from a measured
+cost model at startup. Design invariant updated: depth/row-count MUST be measurement-
+driven online quantities in our planner too, never compile-time constants — this is now
+the industry-consensus shape, not a research bet.
+
+MTPLX draft-only quantized unembed copy (4/6/8-bit scoring head vs true unembed for
+verify) is a candidate for the 358MB/token unembed stream — needs a lossless analysis:
+draft-side quantization is quality-neutral for the TARGET distribution (drafts are
+proposals, verify decides), so the gate is acceptance-rate neutrality, not byte-identity.
+Candidate for a queue leg after queue58.
+
+ProofCache-style bit-exactness (per (format,dtype,width) specialization, stock-vs-fused
+bit compare on real call rows, permanent per-specialization fallback on mismatch) is the
+correct industrial form of our byte-identical rule — adopt for strata selfcheck when the
+fused-kernel program resumes.
