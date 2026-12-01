@@ -586,3 +586,8 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **run5 merge 完成**(merged_run5_noloop,18.6GB NVFP4 packed,survival 全负健康,1487s)。pack unbound-run5-sq10.strata 进行中(pack-run5 screen)——完成后是**社区首个 unbound-q10 候选**,canonical paired vs unbound-v3-sq10 待跑。
 - **vsl24k pack 判决:repack 工具系统性 bug**(重跑产出同样 Section 3 byte_length 错误)。q52 链 DEFERRED(/tmp/gpu_queue52_done=done-deferred-vsl-repack-broken),Hooke subagent 修工具中。q53-q68 链已解锁。
 - **q47redo QKVR_FUSE 出数:byte-identical,speedup 1.0016(中性,无回归无收益)**。不开默认,留 env。证据 research/qkvr-fuse-ab2.json。
+
+## 2026-12-02 01:10 chain integrity fixes
+
+- **q67/68/70 死链修复**:q67 gate 原本等 q66(Zeno KLD 腿),但 q66 随 q50 冻结从未实现——noloop canonical 尾巴会永远死等。已 rewire q67 → q65 并重启 screen。q70(run5 canonical, gsm8k_env 变量名同步修正)链 q68 后,不动。
+- **run5 训练数据复盘**(train_run5w31r.log):step0-9 reward 0.32→0.42 趋势上行,cap_hit ~0,loop rows think_tok_mean 262→378,无 runaway。run5w31r = run5w31-step55 resume + 10 步,总计 65 步。run6 是否继续等 q70 canonical paired 判决。
