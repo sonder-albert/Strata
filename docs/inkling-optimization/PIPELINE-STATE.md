@@ -370,3 +370,9 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 **生产判决在 q57**(live accept rerun + speedab,byte-identity 是 spec decode 的自带属性无需单独 gate)。
 注意 acc/pos 曲线依然快速衰减(pos6 只有 0.26)——蒸馏修好了 distribution shift,但 drafter 容量/上下文的
 根本限制还在;**首拒绝占比高的 DMTP 方向(首位置仍只有 50% 接受)价值不降反升**。
+
+## 2026-12-01 12:50 队列扩展与 canonical 缺口盘点
+
+- canonical 现状盘点:ARC-C 90.4%(full 1172 已测)、IFEval strict 20.5%(q18fix 干净 rerun,**异常低**——输出 head 显示 meta-commentary/格式崩坏,与 MMLU noparse 32.8% 同族的 termination-collapse 嫌疑)、GSM8K 68.7/85.7、HumanEval 57.3、MMLU q43 排队判别中、MATH-500 q41 在跑。
+- **q59 入队**:IFEval 异常判别(hybrid + unbound n150 对照,同 q43 的 H1/H2 框架)。若对照模型正常 → sq10-specific 缺陷;若同样崩 → harness/协议问题。
+- **Sparrow 全面落地**(本日上午):latentmoe/dsa-graft/engram/loopgate payload 全部完成 Muon→Sparrow 换装,kernel.py 已重建;ctrlgate 全向量 bias 保持 AdamW(正确选择)。kaggle 周配额重置后自动携带。
