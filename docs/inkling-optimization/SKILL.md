@@ -4685,3 +4685,40 @@ arXiv 扫面:id ≥2611.37000 全覆盖(cs.CL 95 条 + cs.LG 325 条逐标题过
    增量)/linger/megakernel-zoo 收敛,降为季度扫描;LoopCD github topic 至今仍为零仓库。
 7. **行动排序更新**:q68 NLL 单调性仍最先 → LoopBridge 复现验证插入 write-back 之前 →
    DFlash2 复训清单扩项(depth-causal/tree-verify)→ noloop v2 验收协议升级。
+
+## Wave 49 — LoopBridge 数学契约锁定 + 双 checkpoint 哈希验证 + 移植设计落地（2026-12-02 07:40）
+
+**状态：gate 1（结构兼容性核对）PASS，进入 gate 2/3（引擎移植）。**
+
+### 已验证事实（可复现证据）
+
+1. **双 checkpoint SHA256 与官方 provenance 逐位一致**：
+   - `inkling-2-mini/loopbridge-3x2-24m/checkpoint-24m.pt` = 9720a031…354
+   - `inkling-2-mini/loopbridge-3x2-v2-48m/checkpoint-48m.pt` = 64882be3…019（**主用**：48M tokens、rank-128、JSD β=0.5 混合损失，论文表中 Inkling-2-Mini 最强配置）
+2. **CPU 参照 fold 实现与论文 torch 参考在真实权重下一致**：max|Δ|=4.8e-07（fp32 rounding 级），`research/loopbridge-port/xvalidate.py` PASS。Metal 内核 bit 级验收的黄金锚点已固化（`fold_ref.py`，numpy 自包含）。
+3. **适配器已导出引擎友好格式**：`research/loopbridge-port/adapter-3x2-v2-48m/`（372 tensors fp32 safetensors + JSON 元数据）。
+
+### 算法契约（移植必须遵守）
+
+- prefill 用 m=3 原生权重（adapter OFF），decode 用 n=2 merged 权重（base+LoRA+router/attnres delta，推理时零额外 FLOPs）
+- fold 只在 prefill 末尾执行一次：cross-pass 线性融合，`K_bridge[k] = K_pre[j(k)] + Σ_p ΔK[k,p] @ K_pre[p]`，tail pairing（decode pass0←prefill pass1, pass1←pass2）
+- **只 remap full-attention 层**：in-loop L11/L17、post-loop L23；SWA 层与 conv 状态按 tail pairing 直接复制
+- cache slot 布局与 strata runner 的 48-visit per-pass 分配同构（cache_slot(p,l) = l if pass0/非core, 否则 24+(p-1)*12+(l-6)）
+
+### 论文实测锚点（Inkling-2-Mini，5×avg@4，CI 排零）
+
+LoopBridge 3/2 v2-48m：GPQA 82.8 / LCB 66.9 / 3-Long 47.3 / 5-Bench 58.3，decode 1.37×
+vs Orig 2/2 训练自由对照 5-Bench 52.0 —— **+5.7pp / 3-Long +9.4pp（p<1e-4）**；
+TF（不训练）3/2 全崩（GPQA 3.0）——fold 训练不可省略，与我们 pass-skip 死刑链互证。
+与我们 wave20 证据（prefill-1pass garbage-KV 下 gsm8k 不崩 74.7%）同方向——prefill 保真度非一阶变量。
+
+### 移植设计（PORT-DESIGN.md 全文在 research/loopbridge-port/）
+
+工程分解：A 权重 repack（stream_teacher 式逐层流水线）→ B 引擎 cut-0（prefill/decode 权重分离 + KV fold kernel）→ C 验证门（黄金向量单测 + HF 参考贪心一致率 ≥95% + canonical bench vs sq10 基线 + 主流 bench 一轮）→ D 组合实验（noloop v2 trunk、ctrlgate、dspark 重测）。
+**风险登记**：SQ10 量化 KV 与 fp32 map 的数值交互（先 fp16 路径验证）；两套 dense trunk 内存增量（SQ10 下小）；multi-turn KV 复用语义（先 reprefill 正确优先）。
+**收益预期**：1.37× decode × 1.35× dspark ≈ 1.85× 叠乘 + prefill TTFT 降 ~32%（m=3 prefill 恒等，但 decode 从 3pass 减到 2pass 是每 token 省 1/3 循环核）。
+
+### 磁盘清理行动（同 session）
+
+435GB 的 dageno-modelbench 中清理 140GB 冗余产物（全有替代/可再生证据，MANIFEST 在 commit 记录）：
+Prime/gguf 双副本 34GB、noloop v1 全套 36GB（v2 已取代）、prime-step90 17.5GB、stream-expert-cache 46.7GB（可再生）、dsparkdistill 10.5GB（不转正判决）。磁盘可用 61GB→201GB。
