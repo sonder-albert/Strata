@@ -294,3 +294,12 @@ No weight-loading process concurrency. screen -dmS for long tasks. No rm -f
 STRATA_METAL_KEEPALIVE_MS=0 for evals. Greedy byte-identical across paths.
 A gate that can't fail isn't a gate. push: git -c http.proxy=http://127.0.0.1:7897 push.
 Hub doc: this SKILL.md; personal skill: ~/.codex/skills/loop-model-inference-optimization/.
+
+## 2026-12-01 09:50 ctrlgate A800 第十一次发射(在轨)
+
+- pid 6891,log train_v11.log,step0 loss **6.5555**(norm.weight 修复后的正确基线;此前 8.46 是随机 norm 的错误基线)
+- 步速 ~48s/step(seq384/batch2/冻结模型+kv rollout 双前向),1500 步 ≈ 20h,卡点:expert-grouped kernel-launch overhead(480 次小 GEMM/层×72 层应用)。**正确性优先,速度优化挂账**:可选方向=按 token-bucket 大 GEMM 替代按专家小 GEMM(复杂)、或 K 维度合并。训练损失曲线出来之前不动。
+- checkpoint 每 100 步落 .ckpt,--resume 支持。vigil v2 监视(screen train-vigil)。
+- sub agent Bacon 在收割 nanoattention v0.3.4(107→152 tok/s 提升)的 Metal kernel 移植清单。
+- M1 队列 q41 MATH-500 canonical 进行中。
+- Colab T4 容量持续拒绝(supervisor 自动重试),魔搭实例等用户网页手动启动,Kaggle 周配额尽。
