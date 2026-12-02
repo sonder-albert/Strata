@@ -144,6 +144,7 @@ struct InkMetalRunner {
     mtl::Pipeline p_lin_bf16w, p_lin_bf16w_mm, p_lin_bf16w_exact_mm;
     mtl::Pipeline p_lin_sk[9], p_lin_sk5_mm8, p_lin_sk6_mm8, p_unemb_topk_sk6_mm8, p_unemb_topk_merge;
     mtl::Pipeline p_lin_sf4_mv1, p_lin_sf4_mv;
+    mtl::Pipeline p_lin_sf4_tglut_mv1, p_lin_sf4_tglut_mv;
     mtl::Pipeline p_unemb_argmax_q8, p_unemb_argmax_bf16, p_unemb_argmax_sk6, p_argmax_part;
     mtl::Pipeline p_topk_pass1, p_topk_merge;
     mtl::Buffer bd_tk_p1, bd_tk_p2, bd_tk_out, bd_tk_fin;   // top-128 candidate scratch (#6779 metal port)
@@ -1547,12 +1548,20 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         } else if (ti.fmt == FMT_SF4) {
             // NVFP4 dense linear: E2M1 codes + E4M3 block-16 scales. Register GEMV,
             // one 16-weight block per lane iter (8B codes + 1B scale per row).
+            // INK_SF4_TGLUT=1 selects the threadgroup-SRAM fp4-pair LUT variants;
+            // dispatch shape and kernel arguments are unchanged.
+            static const bool sf4_tglut = std::getenv("INK_SF4_TGLUT") != nullptr;
+            if (sf4_tglut && !p_lin_sf4_tglut_mv1.handle) {
+                p_lin_sf4_tglut_mv1 = cx->pipeline(lib_codecs, "ink_linear_sf4_tglut_mv1");
+                p_lin_sf4_tglut_mv  = cx->pipeline(lib_codecs, "ink_linear_sf4_tglut_mv");
+                fprintf(stderr, "[ink_metal] INK_SF4_TGLUT=1: threadgroup-SRAM fp4-pair LUT sf4 GEMV variant active\n");
+            }
             if (M == 1 && (K & 15) == 0) {
-                d.p = &p_lin_sf4_mv1;
+                d.p = sf4_tglut ? &p_lin_sf4_tglut_mv1 : &p_lin_sf4_mv1;
                 d.grid[0] = (uint32_t)((N + 31) / 32);
                 d.tg[0] = 256;
             } else if ((K & 15) == 0) {
-                d.p = &p_lin_sf4_mv;
+                d.p = sf4_tglut ? &p_lin_sf4_tglut_mv : &p_lin_sf4_mv;
                 d.grid[0] = (uint32_t)((N + 15) / 16);
                 d.tg[0] = 256;
             } else {

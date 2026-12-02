@@ -481,6 +481,70 @@ int run_norm_case(mtl::Context& cx, int lib_ops, int lib_codecs, int M, bool swa
     return mismatches;
 }
 
+// ---------------- INK_SF4_TGLUT kernel-level check ----------------
+// Compares ink_linear_sf4_tglut_mv1/_mv against the stock ink_linear_sf4_mv1/_mv
+// at the memcmp level. The contract is stronger than numerical equality: the LUT
+// entries are exact fp16 encodings of the fp32 kE2M1 values, converted back to
+// fp32 before the identical float4/dot/fma sequence, so every output bit must match.
+int run_sf4_tglut_case(mtl::Context& cx, int lib_codecs, int N, int K, int M) {
+    std::mt19937 rng(20261202 + N * 17 + K * 3 + M * 101);
+    std::vector<uint8_t> wt = pack_sf4(N, K, rng);
+    std::vector<float> x((size_t)M * K);
+    std::normal_distribution<float> xd(0.0f, 1.0f);
+    for (auto& v : x) v = xd(rng);
+
+    mtl::Buffer wb = cx.alloc((wt.size() + 4095) & ~(size_t)4095);
+    std::memcpy(wb.ptr, wt.data(), wt.size());
+    mtl::Buffer xb = cx.alloc((size_t)M * K * 4);
+    std::memcpy(xb.ptr, x.data(), x.size() * 4);
+    mtl::Buffer y_ref = cx.alloc((size_t)M * N * 4);
+    mtl::Buffer y_lut = cx.alloc((size_t)M * N * 4);
+    std::memset(y_ref.ptr, 0xCD, (size_t)M * N * 4);
+    std::memset(y_lut.ptr, 0xCD, (size_t)M * N * 4);
+
+    const char* stock_name = (M == 1) ? "ink_linear_sf4_mv1" : "ink_linear_sf4_mv";
+    const char* tglut_name = (M == 1) ? "ink_linear_sf4_tglut_mv1" : "ink_linear_sf4_tglut_mv";
+    mtl::Pipeline p_stock = cx.pipeline(lib_codecs, stock_name);
+    mtl::Pipeline p_tglut = cx.pipeline(lib_codecs, tglut_name);
+
+    for (int pass = 0; pass < 2; ++pass) {
+        mtl::Dispatch d;
+        d.barrier = true;
+        d.p = pass ? &p_tglut : &p_stock;
+        d.tg[0] = 256;
+        if (M == 1) {
+            d.grid[0] = (uint32_t)((N + 31) / 32);
+        } else {
+            d.grid[0] = (uint32_t)((N + 15) / 16);
+        }
+        int Nn = N, Kk = K, Mm = M;
+        d.args = {mtl::Arg::B(wb), mtl::Arg::B(xb), mtl::Arg::B(pass ? y_lut : y_ref),
+                  mtl::Arg::V(Nn), mtl::Arg::V(Kk), mtl::Arg::V(Mm)};
+        std::vector<mtl::Dispatch> ds{d};
+        cx.run_graph(ds);
+    }
+
+    int mismatches = 0;
+    const float* got = (const float*)y_lut.ptr;
+    const float* ref = (const float*)y_ref.ptr;
+    for (size_t e = 0; e < (size_t)M * N; ++e) {
+        uint32_t ga, ra;
+        std::memcpy(&ga, &got[e], 4);
+        std::memcpy(&ra, &ref[e], 4);
+        if (ga != ra) {
+            if (mismatches < 6)
+                printf("  MISMATCH sf4_tglut elem %zu: got %.9g (0x%08x) ref %.9g (0x%08x)\n",
+                       e, got[e], ga, ref[e], ra);
+            ++mismatches;
+        }
+    }
+    printf("[SF4-TGLUT] N=%d K=%d M=%d elems=%zu mismatches=%d %s\n",
+           N, K, M, (size_t)M * N, mismatches, mismatches ? "FAIL" : "BITWISE-EXACT");
+
+    cx.free(wb); cx.free(xb); cx.free(y_ref); cx.free(y_lut);
+    return mismatches;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -508,6 +572,14 @@ int main(int argc, char** argv) {
         bad += run_norm_case(cx, lib_ops, lib, M, false);
         bad += run_norm_case(cx, lib_ops, lib, M, true);
     }
+    // SF4 threadgroup-LUT parity. Shapes cover the production projection rows and
+    // the M=1 / M<=8 / M>8 kernel branches plus non-multiple N tails.
+    bad += run_sf4_tglut_case(cx, lib, 3072, 2304, 1);
+    bad += run_sf4_tglut_case(cx, lib, 1024, 2304, 2);
+    bad += run_sf4_tglut_case(cx, lib, 1024, 2304, 8);
+    bad += run_sf4_tglut_case(cx, lib, 3072, 2304, 12);
+    bad += run_sf4_tglut_case(cx, lib, 33, 256, 1);
+    bad += run_sf4_tglut_case(cx, lib, 17, 512, 9);
     if (bad) {
         fprintf(stderr, "[fuse-check] FAILED: %d mismatched elements\n", bad);
         return 1;

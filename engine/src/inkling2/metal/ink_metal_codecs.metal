@@ -2747,6 +2747,206 @@ kernel void ink_linear_sf4_mv(
 // 4. Inkling-2-Mini MoE Pipeline (Register-Only Decoders + 8-Token Micro-Batching!)
 // ============================================================================
 
+// --- SF4 threadgroup-SRAM fp4-pair LUT variants (env-gated INK_SF4_TGLUT=1) ---
+// The stock sf4 kernels above decode each nibble through constant float kE2M1[16]
+// with per-lane divergent indices. These variants instead stage one 256-entry
+// half2 pair LUT (1 KiB) in threadgroup SRAM once per threadgroup, then decode one
+// byte at a time through four threadgroup loads per uint32.
+//
+// Bitwise parity contract: E2M1 values {0,+-0.5,+-1,+-1.5,+-2,+-3,+-4,+-6} are
+// exactly representable in fp16. The staged entries are constructed directly as
+// fp16 bit patterns (including the negative-zero sign bit), converted back to
+// fp32 before use, and then fed into the identical float4/dot/fma value sequence
+// as ink_linear_sf4_mv1/_mv. fp16->fp32 conversion is exact for every table entry,
+// so the fp32 operands reaching the multiplies are bit-identical to the stock path.
+static inline half sf4_e2m1_hbits(uint c) {
+    const uint mag = c & 7u;
+    // mag 0 -> 0.0, mag 1 -> 0.5; mag >= 2 -> (1 + 0.5*(mag&1)) * 2^((mag>>1)-1).
+    const ushort bits = (mag == 0u) ? ushort(0u)
+                      : (mag == 1u) ? ushort(0x3800u)
+                      : ushort(((14u + (mag >> 1)) << 10) | ((mag & 1u) << 9));
+    return as_type<half>(ushort(bits | ushort((c & 8u) << 12)));
+}
+
+static inline void sf4_stage_pair_lut(threadgroup half2* lut, uint tid) {
+    // One 4B entry per thread covers all 256 entries exactly once before the barrier.
+    // The strided loop also stays correct if a future dispatch changes the tg size.
+    for (uint i = tid; i < 256u; i += 256u) {
+        lut[i] = half2(sf4_e2m1_hbits(i & 15u), sf4_e2m1_hbits(i >> 4));
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+}
+
+// Decode one 16-weight SF4 block through the staged byte-indexed pair LUT.
+// Nibble order and vector order are identical to sf4_block16(): low nibble first,
+// bytes ascending inside bg.x then bg.y.
+static inline void sf4_block16_tglut(uint2 bg, threadgroup const half2* lut,
+                                     thread float4& w0, thread float4& w1,
+                                     thread float4& w2, thread float4& w3) {
+    const float2 b00 = float2(lut[bg.x & 255u]);
+    const float2 b01 = float2(lut[(bg.x >> 8) & 255u]);
+    const float2 b02 = float2(lut[(bg.x >> 16) & 255u]);
+    const float2 b03 = float2(lut[bg.x >> 24]);
+    const float2 b10 = float2(lut[bg.y & 255u]);
+    const float2 b11 = float2(lut[(bg.y >> 8) & 255u]);
+    const float2 b12 = float2(lut[(bg.y >> 16) & 255u]);
+    const float2 b13 = float2(lut[bg.y >> 24]);
+    w0 = float4(b00.x, b00.y, b01.x, b01.y);
+    w1 = float4(b02.x, b02.y, b03.x, b03.y);
+    w2 = float4(b10.x, b10.y, b11.x, b11.y);
+    w3 = float4(b12.x, b12.y, b13.x, b13.y);
+}
+
+// M=1 threadgroup-LUT variant: same dispatch shape, row/lane schedule, and fp32
+// arithmetic sequence as ink_linear_sf4_mv1.
+kernel void ink_linear_sf4_tglut_mv1(
+    device const uchar* W [[buffer(0)]],
+    device const float* X [[buffer(1)]],
+    device float* Y       [[buffer(2)]],
+    constant int& N       [[buffer(3)]],
+    constant int& K       [[buffer(4)]],
+    constant int& M       [[buffer(5)]],
+    uint tg   [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    (void)M;
+    threadgroup half2 lut[256];
+    sf4_stage_pair_lut(lut, tid);
+    const uint sg = tid >> 5, lane = tid & 31;
+    const int row0 = int(tg) * 32 + int(sg) * 4;
+    if (row0 >= N) return;
+    const bool h1 = (row0 + 1) < N, h2 = (row0 + 2) < N, h3 = (row0 + 3) < N;
+    device const float* hdr = (device const float*)W;
+    const float outer = hdr[0] / hdr[1];
+    const int Kc = K >> 1, Ks = K >> 4;
+    device const uchar* p_base = W + 16;
+    device const uchar* s_base = p_base + (size_t)N * Kc;
+    device const uint2* q0p = (device const uint2*)(p_base + (size_t)row0 * Kc);
+    device const uint2* q1p = (device const uint2*)(p_base + (size_t)(row0 + (h1 ? 1 : 0)) * Kc);
+    device const uint2* q2p = (device const uint2*)(p_base + (size_t)(row0 + (h2 ? 2 : 0)) * Kc);
+    device const uint2* q3p = (device const uint2*)(p_base + (size_t)(row0 + (h3 ? 3 : 0)) * Kc);
+    device const uchar* s0p = s_base + (size_t)row0 * Ks;
+    device const uchar* s1p = s_base + (size_t)(row0 + (h1 ? 1 : 0)) * Ks;
+    device const uchar* s2p = s_base + (size_t)(row0 + (h2 ? 2 : 0)) * Ks;
+    device const uchar* s3p = s_base + (size_t)(row0 + (h3 ? 3 : 0)) * Ks;
+    float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+    for (int b = int(lane); b < Ks; b += 32) {
+        device const float4* xp = (device const float4*)(X + b * 16);
+        const float4 x0 = xp[0], x1 = xp[1], x2 = xp[2], x3 = xp[3];
+        {
+            float4 wg0, wg1, wg2, wg3;
+            sf4_block16_tglut(q0p[b], lut, wg0, wg1, wg2, wg3);
+            a0 = fma(e4m3_to_f32(s0p[b]) * outer, dot(wg0, x0) + dot(wg1, x1) + dot(wg2, x2) + dot(wg3, x3), a0);
+        }
+        if (h1) {
+            float4 wg0, wg1, wg2, wg3;
+            sf4_block16_tglut(q1p[b], lut, wg0, wg1, wg2, wg3);
+            a1 = fma(e4m3_to_f32(s1p[b]) * outer, dot(wg0, x0) + dot(wg1, x1) + dot(wg2, x2) + dot(wg3, x3), a1);
+        }
+        if (h2) {
+            float4 wg0, wg1, wg2, wg3;
+            sf4_block16_tglut(q2p[b], lut, wg0, wg1, wg2, wg3);
+            a2 = fma(e4m3_to_f32(s2p[b]) * outer, dot(wg0, x0) + dot(wg1, x1) + dot(wg2, x2) + dot(wg3, x3), a2);
+        }
+        if (h3) {
+            float4 wg0, wg1, wg2, wg3;
+            sf4_block16_tglut(q3p[b], lut, wg0, wg1, wg2, wg3);
+            a3 = fma(e4m3_to_f32(s3p[b]) * outer, dot(wg0, x0) + dot(wg1, x1) + dot(wg2, x2) + dot(wg3, x3), a3);
+        }
+    }
+    const float v0 = simd_sum(a0);
+    const float v1 = simd_sum(a1);
+    const float v2 = simd_sum(a2);
+    const float v3 = simd_sum(a3);
+    if (lane == 0) {
+        Y[row0] = v0;
+        if (h1) Y[row0 + 1] = v1;
+        if (h2) Y[row0 + 2] = v2;
+        if (h3) Y[row0 + 3] = v3;
+    }
+}
+
+// M>=2 threadgroup-LUT variant: same dispatch shape, row/lane schedule, and fp32
+// arithmetic sequence as ink_linear_sf4_mv.
+kernel void ink_linear_sf4_tglut_mv(
+    device const uchar* W [[buffer(0)]],
+    device const float* X [[buffer(1)]],
+    device float* Y       [[buffer(2)]],
+    constant int& N       [[buffer(3)]],
+    constant int& K       [[buffer(4)]],
+    constant int& M       [[buffer(5)]],
+    uint tg   [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    threadgroup half2 lut[256];
+    sf4_stage_pair_lut(lut, tid);
+    const uint sg = tid >> 5, lane = tid & 31;
+    const int row0 = int(tg) * 16 + int(sg) * 2;
+    if (row0 >= N) return;
+    const bool has1 = (row0 + 1) < N;
+    device const float* hdr = (device const float*)W;
+    const float outer = hdr[0] / hdr[1];
+    const int Kc = K >> 1, Ks = K >> 4;
+    device const uchar* p_base = W + 16;
+    device const uchar* s_base = p_base + (size_t)N * Kc;
+    device const uint2* q0p = (device const uint2*)(p_base + (size_t)row0 * Kc);
+    device const uint2* q1p = (device const uint2*)(p_base + (size_t)(row0 + (has1 ? 1 : 0)) * Kc);
+    device const uchar* s0p = s_base + (size_t)row0 * Ks;
+    device const uchar* s1p = s_base + (size_t)(row0 + (has1 ? 1 : 0)) * Ks;
+
+    if (M <= 8) {
+        float a0[8] = {0,0,0,0,0,0,0,0}, a1[8] = {0,0,0,0,0,0,0,0};
+        for (int b = int(lane); b < Ks; b += 32) {
+            float4 w00, w01, w02, w03, w10, w11, w12, w13;
+            sf4_block16_tglut(q0p[b], lut, w00, w01, w02, w03);
+            const float sc0 = e4m3_to_f32(s0p[b]) * outer;
+            float sc1 = 0.0f;
+            if (has1) { sf4_block16_tglut(q1p[b], lut, w10, w11, w12, w13); sc1 = e4m3_to_f32(s1p[b]) * outer; }
+            #pragma unroll 8
+            for (int i = 0; i < M; ++i) {
+                device const float4* xp = (device const float4*)(X + (size_t)i * K + b * 16);
+                const float4 x0 = xp[0], x1 = xp[1], x2 = xp[2], x3 = xp[3];
+                a0[i] = fma(sc0, dot(w00, x0) + dot(w01, x1) + dot(w02, x2) + dot(w03, x3), a0[i]);
+                if (has1) a1[i] = fma(sc1, dot(w10, x0) + dot(w11, x1) + dot(w12, x2) + dot(w13, x3), a1[i]);
+            }
+        }
+        for (int i = 0; i < M; ++i) {
+            const float v0 = simd_sum(a0[i]);
+            const float v1 = simd_sum(a1[i]);
+            if (lane == 0) {
+                Y[(size_t)i * N + row0] = v0;
+                if (has1) Y[(size_t)i * N + row0 + 1] = v1;
+            }
+        }
+        return;
+    }
+
+    for (int m0 = 0; m0 < M; m0 += 4) {
+        const int mm = min(4, M - m0);
+        float a0[4] = {0, 0, 0, 0}, a1[4] = {0, 0, 0, 0};
+        for (int b = int(lane); b < Ks; b += 32) {
+            float4 w00, w01, w02, w03, w10, w11, w12, w13;
+            sf4_block16_tglut(q0p[b], lut, w00, w01, w02, w03);
+            const float sc0 = e4m3_to_f32(s0p[b]) * outer;
+            float sc1 = 0.0f;
+            if (has1) { sf4_block16_tglut(q1p[b], lut, w10, w11, w12, w13); sc1 = e4m3_to_f32(s1p[b]) * outer; }
+            for (int i = 0; i < mm; ++i) {
+                device const float4* xp = (device const float4*)(X + (size_t)(m0 + i) * K + b * 16);
+                const float4 x0 = xp[0], x1 = xp[1], x2 = xp[2], x3 = xp[3];
+                a0[i] = fma(sc0, dot(w00, x0) + dot(w01, x1) + dot(w02, x2) + dot(w03, x3), a0[i]);
+                if (has1) a1[i] = fma(sc1, dot(w10, x0) + dot(w11, x1) + dot(w12, x2) + dot(w13, x3), a1[i]);
+            }
+        }
+        for (int i = 0; i < mm; ++i) {
+            const float v0 = simd_sum(a0[i]);
+            const float v1 = simd_sum(a1[i]);
+            if (lane == 0) {
+                Y[(size_t)(m0 + i) * N + row0] = v0;
+                if (has1) Y[(size_t)(m0 + i) * N + row0 + 1] = v1;
+            }
+        }
+    }
+}
+
+
 struct InkExpertDev {
     ulong body_off;
     uint dn_off;
