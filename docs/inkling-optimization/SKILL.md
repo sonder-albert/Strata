@@ -4835,3 +4835,17 @@ Cloud asset inventory audit (12-02 morning):
 - LoopBridge canonical bench running locally: leg1 lb32 was contaminated by the
   memwatch zombie incident (0/150) and is queued for auto-redo after leg2;
   legs 2-4 (gsm8k base33, mmlu x2) running clean under lbfull-v6.
+
+## Cloud compute line status audit (2026-12-02 09:40)
+
+| lane | state | next action |
+|---|---|---|
+| Colab GPU | DEAD for free tier — create returns "Precondition check failed" on every attempt since 12-01 22:03 (GPU capacity gated, not a bug in our supervisor) | stop supervisor retries; revisit only if user opens Colab Pro |
+| ModelScope V100-16G | instance dsw-kynfsllasvpr7tjxmk exists with 100009s quota but STOPPED; start is captcha-gated | USER ACTION: click 启动 in console; ms-vigil3 auto-takes-over |
+| Baidu AI Studio A800 | torch platform-banned; Paddle proven working (ctrlgate trained there) | paid hours budget 20h; use only for must-GPU batch work per A800-PLAN.md |
+| Baidu V150 32G free | bf16 full-param impossible (>32GB); usable for adapter-scale training only | candidate for loopgate/ctrlgate-class small-adapter jobs |
+| Kaggle | 30h/week quota exhausted as of 12-01 | watchdog retries push on quota reset |
+| Tinker | funded $10, free tier active | no payload built yet — biggest unused lane |
+
+ctrlgate gsm8k canonical numbers are now IN the permanent record (see previous entry):
+this is the first cloud-trained adapter with canonical-scale production evidence.
