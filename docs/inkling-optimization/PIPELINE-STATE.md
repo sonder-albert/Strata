@@ -4,6 +4,39 @@ Updated 2026-11-30 21:50. Standing order: arch mods+adaptation → prompt/trajec
 capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 >20GB train → cloud (Kaggle now, rented platform pending); Muon everywhere.
 
+## 2026-12-02 delta 5 (14:30, afternoon corrections + measurements armed)
+
+- **Acceptance-to-wallclock myth busted and documented** (wave16d/16e): ctrlgate's
+  +23.8pp acceptance does NOT convert to throughput on parallel-4 serving (+7% measured,
+  and even that contradicts TPROF cost decomposition — bucket-escalation hypothesis
+  unresolved, resolution measurement designed). Hub rule: spec throughput claims need
+  per-bucket verify cost decomposition; acceptance claims are batch-1-scoped.
+- **Kaggle lane re-sequenced**: ctrlgate retrain watchdog KILLED (ctrlgate is done +
+  published-ready — retraining would burn quota for nothing). fpsolve-push watchdog
+  armed instead: FP-Solve numeric verdict (wave-10 top item) is first in line when
+  the weekly 30h quota resets. fp-solve CANNOT run on ModelScope free (A10 22.3GB +
+  28GB RAM cgroup — REPORT.md terminal verdict); it needs Kaggle T4x2 or A800.
+- **New measurements armed in the GPU serial chain**:
+  - canon c5: gsm8k canonical INK_LCD_W=0.5 (LoopCD-hidden — implemented since 11-29,
+    never canonically measured; gate vs base33 anchor 65.3/94.0)
+  - run5eval tail: pf2/pf1 gsm8k canonical (INK_PREFILL_PASSES — LoopDuet/RAMP direction,
+    decode passes untouched; never measured)
+  - NEW chain draftalign (screen `draftalign`): sq10 vs sq10-dsparkft speedab gate
+    (byte-identity + acceptance + tok/s). NOTE tension: v1 distill already verdicted
+    DO-NOT-promote at production load (delta 4) — this leg re-measures the SAME pack;
+    if it confirms 39% acceptance, the draft lane moves fully to Draft-OPD retrain design.
+- **Zombie chain copies reaped** (canon x2, run5eval x3) — all were waiting on done
+  markers and would have multiplied GPU contention. Lesson: chain restarts must kill
+  the previous zsh, not just the screen.
+- **zsh incremental-read hazard confirmed live**: editing /tmp/lb_chain_v3.sh while
+  the chain was mid-leg5 risked byte-offset corruption; reverted byte-exact within
+  a minute. Rule restated: never edit a running chain script — write a new file.
+- **ms vigil note**: vigil.py hardcodes ctrlgate-ms bootstrap — now dead weight since
+  ctrlgate is trained. If user starts the instance, the lane needs re-pointing to
+  whatever torch job is next in line (engram-continue or candidate export verification).
+- wave16abc: LoopCD integration design + nanoattention v0.3.4 mine + LoopFill adjudication
+  (4th training-free loop-spec death) + mean_step inversion — all in SKILL.md, pushed.
+
 ## 2026-12-02 delta 4 (07:30, bench chains armed)
 
 - **SEGV fixed + pushed** (3026214d9): INK_SEGPROF static cuts cross-batch-shape
