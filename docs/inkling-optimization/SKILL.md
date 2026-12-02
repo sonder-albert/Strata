@@ -5683,3 +5683,32 @@ gsm8k-pf1（INK_PREFILL_PASSES=1，canonical n=150）vs base33：
    仍乱的警告未解除）
 4. 与 LoopDuet（2611.07211）的关系：训练自由的 prefill 深度削减在 Inkling 上
    已被暴力验证有效，LoopDuet 的精细机制（逐位置深度分配）是进一步收益而非入门门槛
+
+## 2026-12-03 02:10 — route-probe 判决：跨 pass 路由复用确认，verify dedup 判决待定 kernel 带宽
+
+数据：/tmp/route_probe.tkd（2882 decode steps x 48 visits x top8，canonical gsm8k 流量）
+
+**拓扑判定**：pass-major 映射（visit = 6 + pass*12 + layer）下跨 pass 重叠结构性成立
+（p0p1 0.631 / p1p2 0.567 / p0p2 0.460），layer-major 映射下退化为噪声（0.05-0.075）——
+证实 12 loop layers 逐层连续、pass 为外层循环的真实拓扑，且 analyzer 的 dist-12=0.468
+峰值就是跨 pass 复用信号本身。
+
+**三个判决**：
+1. **跨 pass 专家复用真实且强**（0.63/0.57）：同一 token 相邻 pass 共享一半以上路由。
+   这支持 GLM 式跨 pass KV/索引复用方向（wave21 探针 3 的 global 层 excess +0.5 的
+   MoE 镜像），但不直接可用——pass 间复用省不了单次 verify 的成本，除非跨 pass
+   缓存专家输出（需训练适配，入远期）。
+2. **verify 窗口 dedup 空间真实存在**：同 visit 相邻 token 重叠 0.472（vs GLM-5.2
+   的 0.341，且 p90 达 0.75）。M=8 窗口独立路由估算 unique frac ~0.40——叠加正相关
+   后实际更低，dedup 理论节省 ~2.5x 专家流量。
+3. **但 SpecMoE 不等式判决仍缺一半**：dedup kernel 带宽比 r（0.32-0.75x per-slot）
+   在 Metal 上未测——**若我们的 dedup kernel 只达 0.4x，M=8 的 unique 0.40 恰好处于
+   净亏边缘**。kernel 带宽 microbench 是下一个一门课（小，一次 session）。
+
+**抽样边界**：n=10 prompts x parallel1 的探针流量，与生产 batch4 verify 分布不同
+（verify 窗口是同一 prompt 的连续草稿行——相关性应该高于独立 token，估计偏保守）。
+要精确数需要 spec-on 流量的 INK_TRACE_EXPERTS 采集，下一轮排队。
+
+**对 SpecMoE 的修正记录**：wave52 说的"dedup 可能在亏钱"在本数据下**不成立**——
+unique frac 估计 0.40 远低于带宽比区间上界 0.75，dedup 方向活着；判决收窄到
+kernel 实现质量，而非路由统计。
