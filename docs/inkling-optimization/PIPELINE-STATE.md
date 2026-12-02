@@ -844,3 +844,9 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **实测对照**:sq10 pack 10.47GB vs sq10-sf4trunk pack 9.97GB —— 整个 dense SF4 trunk 方向(PR #7458 已合入预备)的 decode 速度上限只有 **~1.05×**。原因:expert 已是 nvfp4,trunk 里 SF4 可压缩的部分占比小。DRAM floor 测算 32.5ms/forward vs 实测 ~32ms —— **我们已经在纯权重流的理论地板上**,剩余量化杠杆基本耗尽。
 - **唯一的大杠杆是 pass 算术**:decode 3→2 pass 若质量可保,纯算术 1.5×;叠加 sf4 1.58×。**pass-reduction repair(FP-Solve 家族)价值约为剩余量化杠杆的 10 倍**——fp-solve kaggle 首推的优先级判断定量确认。lb32 的 mmlu 终审(等 leg6)是"裸 pass 缩减质量代价"的测量,fp-solve 是"修复后能拿回多少"的测量,两者共同决定这条路线的生死。
 - 连带判决:**LSA/DSA 即使到了适用域(batch≥8/长上下文),量化压缩 KV 路线的收益上限也远低于 pass 修复**——资源分配顺序:fp-solve > cb server 扩容 > kv 压缩/稀疏注意力。
+
+## 2026-12-02 15:22 run7 收割链武装 + 磁盘预算修正
+
+- harvest_run7.sh 布防:双臂训练结束即自动下载 step12/16/20/24 适配器 → merge hf-noloop-v2 → pack,串行 pack-then-delete。
+- **磁盘预算修正**:全窗 8 packs(140GB)+进行中 merge(18GB)超 146GB 余量。**run7b 瘦身为单点 step24** —— 它是 lr 欠标定对照臂,训练 reward 轨迹本身已携带判决,canonical 确认只需一个代表点;省 52.5GB。这是"对照臂不需要候选选择"的一般规则实例。
+- 操作纪律执行:杀屏再改文件(等待循环内重启安全),未热编辑运行中脚本。
