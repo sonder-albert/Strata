@@ -865,3 +865,10 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **leg6 base33 撞 90min cap 被杀**(3-pass 比 2-pass 慢 ~50%,n500 超时)。**不重跑 n500 全车**:q31a 存证基线同 harness 同协议可用,重跑意义仅是二次确认 harness 方差——降级为可选。GPU 队列顺位让给更高价值腿。leg7 golden xcheck 自动接上(仍有独立价值:跨协议权重正确性)。
 - **死刑的含义边界(重要)**:死的是"无修复的 pass 缩减"。**fp-solve 路线(KV 修复后再缩减)不受影响反而升值**——裸缩减质量代价 -28.6pp 实锤后,fp-solve 要回答的问题精确化了:"修复能填补这 28.6pp 中的多少?"填回 >20pp 即路线成立(剩余 <9pp 用 ctrlgate/适配器余量覆盖)。fp-solve kaggle 首推的判决框架就位。
 - loopgate adapt(kaggle 排队第二)的定位随之清晰:它不是 pass 缩减的救星(已证救不了),而是**等效 pass 预算下的质量增强**——与 fp-solve 正交,两者都值得跑,但循环门控的训练目标可能需要重新锚定到"修复"而非"替代"。
+
+## 2026-12-02 15:45 杠杆分层**纠错**(15:20 条目部分作废) — MoE 稀疏激活改变了整个地板计算
+
+- **错误**:15:20 条目假设每 token 流全部 9.75GB 权重,得出"已在 DRAM 地板"。真实:128 选 8 的 MoE 路由意味着每 token 只激活 6.25% 的 expert 字节——trunk dense ~1.0GB + routed experts ~0.55GB ≈ **每 token 实际流量 ~1.55GB**,按 32.3ms/forward 推算**有效带宽利用率只有 ~12%(48GB/s / 400GB/s)**。
+- **结论反转:kernel/launch/访问布局的头部空间巨大,不是耗尽**。ExactLoop 的测量(同类 regime 小内核消除 1.11-1.59×)适用于我们。用户原话"bound 应该是卡在不合理的分配操作上"的直觉方向正确——虽然 per-step 分配审计显示前向路径用预分配工作区(无 per-step alloc),瓶颈更可能在**每次 forward 数千个小 kernel 的 launch+dispatch 开销和 strided expert 访问**。
+- **megakernel 判决细化**:megakernel-zoo 那条"整网单 kernel"路线死刑维持(超长编译/寄存器压力),但**定向小内核融合(small-kernel elimination)是独立的、有理论收益的方向**,与 ExactLoop rounding-fence 验收协议绑定。候选排序按 (消除的小内核数)×(每 token 频率),不按调度重叠。
+- pass 修复 1.5× 与 kernel 融合 1.1-1.6× **可乘**——两个杠杆独立,不互斥。
