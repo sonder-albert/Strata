@@ -5566,3 +5566,22 @@ guardian9 launchd 守候自动 resume。50 步样本 bias 移动 absmean 0.0101 
 **traj 分析首批收获**: lb33noloop gsm8k 腿 59 条轨迹 81% 有周期循环结构、41% tight loop
 （周期 16-19 token 的整句复述），即使是最强 fold 配置在 temp 0.6 下仍然退化——run9
 pass-count-aware 训练的量化基线。analyzer 与 csv 在 docs/inkling-optimization/traj-analysis/。
+
+## 2026-12-03 00:45 — fold-ablation 第四腿收束：跨 checkpoint 迁移死亡，证据链闭合
+
+lb33noloop 完整结果（n=150, coverage 1.0, 同 canonical 协议）: **acc 0.14 / strict 0.12,
+tok/s 22.7**。对比：base33 0.94 / lb32(同 ckpt 2-pass+fold) 0.58 / tf32 0.067。
+
+判决链闭合：
+1. fold adapter 是 checkpoint-specific 的——tf32 上训练的 fold 搬到 noloop-v2 直接
+   比裸 base 还烂（0.14 vs noloop 基线），连"部分救援"都谈不上。结合 lb32 的
+   -36pp，**推理时 fold 适应在任何质量门槛下都不成立，pass 削减唯一出路是训练进模型**。
+2. 速度账同样死刑：lb33noloop 22.7 tok/s vs base 40 tok/s——fold 配置陷入退化循环的
+   轨迹长度中位 413 / p90 1959 token，loop 轨迹拖垮有效吞吐。**质量差还会反过来吃速度**，
+   这是"pass 削减提速"叙事的双重破产。
+3. 全量 traj 分解（n=150）: tight loop 41%（周期集中 18-25 token 的整句复述）+
+   spiral 23%，强循环结构合计 64%；clean 仅 22%。run9 pass-count-aware 训练的
+   before-measurement 基线定稿。
+
+run9 设计输入更新：pass-count-aware 训练必须同时优化 (a) 训练 pass 数下的质量保持、
+(b) 退化循环率（traj analyzer 可直接产出在线指标）、(c) 长度分布回归正常。
