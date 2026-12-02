@@ -5847,3 +5847,20 @@ verbose 是 unbound base 的固有行为(mode collapse 到长 chain),不代表�
 数据副产物:base unbound 在 ifeval 流量上 15% 撞 4096 cap、mean gen 1501 tok——
 为 run9 的 think_tok 带 [1500,3500] 提供了分布证据:unbound 的中位 thinking
 就在带的下沿,质量保护带位置合理。
+
+## 2026-12-03 05:50 — 判决级发现:HF transformers 的 Inkling 前向根本是坏的,云端 HF 训练全部作废
+
+**证据链闭合**(今日两轮独立 lane 交叉验证):
+1. wake lane:权重 bit-verified 正确(experts meanrel 0.0019/embed 0.000000 vs bf16 ground truth)的前提下,HF forward 产出 NLL 8.9/hit 0.10 的乱语——残病在 forward 执行语义
+2. engram lane(刚才,亲自验证):同套 load_native_inkling 加载,missing 0,validation gate hit rate **0.000**(四个 shift 全部 0-1/64,top3 与真下一词无关,argmax 产出低质 token 序列)——不是 off-by-one,是噪声级输出
+3. **下午那段 step 0-2 loss 3.13→1.92 的"训练成功"是在噪声前向上做的梯度下降,数字毫无意义**
+
+**推论(颠覆性)**:Kaggle ctrlgate v1/v2、loopgate、engram 全部云端 HF 训练 lane 共享同一个坏前向——它们产出的"有效"adapter(ctrlgate v1  canonical 验证有益)是在错误前向上训练的。**训练前向错但 adapter 仍有益**是可能的(随机方向上的粗糙 shaping),但意味着所有云端训练数字不可复现、不可信、不可作为配方依据。Tinker 是唯一例外:Tinker 用自己的服务侧前向,且 x-base-trunk-unbound-exp hybrid 在 engine canonical eval 真实有效——但这同时说明 **Tinker 的前向有效性需要独立验证**,不能默认。
+
+**路线修正**:
+1. 云端 HF 训练 Inkling 整体冻结,直到有人写出 engine-validated 的独立前向(layer-by-layer 对照 engine tap)——在那之前投进去的每一分算力都是浪费
+2. Tinker lane 升为唯一训练通道,但需要补一个 forward 健全性验证(golden logits 对照)
+3. wake 若还想要,只能 engine 侧手术;engram 训练或迁移到 Tinker,或等独立前向
+4. **开源含义**:transformers 5.25 的 Inkling2Loop 实现很可能有真 bug(或 checkpoint 与其不匹配)——值得一个 upstream issue,但要先二分定位到具体层语义
+
+**方法论终极教训**:任何训练/探测 lane 的第一道闸必须是参考前向健全性(teacher-forced hit rate vs 已知好引擎),且这个闸必须在**训练配方冻结前**通过——我们烧掉了一整天的实例时间在没有这道闸的管线上。
