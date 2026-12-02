@@ -1038,3 +1038,24 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **q74 LoopCD omega 网格确认死链**：依赖的 gpu_queue73 marker 从不存在（旧队列系统已
   退役）。覆盖情况：canon c5 腿有 w0.5 单点（gsm8k n150 canonical）。c5 落地后若 positive，
   补 omega 网格的正确方式是挂新腿进 covrepair 链，不复活 q74。
+
+## 2026-12-02 18:40 内存崩溃 postmortem + 三道永久防线（respawn 风暴根因修复）
+
+- **事件**:09:07-09:16 十分钟内 serve 进程经历 20 次"memwatch 杀→任务链秒级重载 13GiB→再杀"
+  循环（memwatch.log 逐条铁证），wired memory 冲到 15.7GiB，内核 thrashing 整机假死。
+  **机器从未重启**（uptime 20h+，无 panic 文件）——用户体验上的"重启"实为内存耗尽的冻结。
+  凌晨另有 merge/pack torch 进程三次 18-22GiB RSS 被 KILL。
+- **根因（设计级，非操作失误）**：防线只覆盖"杀"的一半——memwatch 能止血，但没有任何机制
+  阻止任务链立刻重新拉起被杀进程。kill/relaunch 循环本身比单次超载更致命。32GiB 机器上
+  serve 单实例常驻 ~13GiB（workSet 25GiB/TotalAlloc 12.95GiB）的设计本就贴天花板。
+- **防线一·gpurun 内存闸门**：所有 GPU 任务启动前检查 free+inactive+purgeable ≥ 6GiB
+  （GPURUN_MIN_FREE_MB 可调），不足则等待最长 300s，仍不足则拒绝启动 rc=6。
+- **防线二·失败退避**：同一任务名 180s 内结束记为 rapid-fail，重复 rapid-fail 触发指数退避
+  （300s→600s→…→1800s 封顶）——崩溃/OOM 的任务不再被秒级重打。
+- **防线三·危机联动旗标**：memwatch v5（冻结线 5%→8%，5% 时内核已在 thrashing）每次介入
+  都写 /tmp/memory_crisis.flag 时间戳，gpurun 在旗标后 60 分钟内拒绝一切 GPU 启动。
+  三者合围：杀→重载循环在机制上不再可能。
+- **遗留权衡**：闸门防死亡循环但不解决"贴天花板"本身。正解候选：评测 parallel 4→2
+  （吞吐 -15~20%，内存余量大增）或引擎侧削减常驻分配（nvfp4/小内核融合顺带改善）。
+  待 canonical bench 批次落地后按数据定。
+- memwatch v5 已重启生效；当前 ifeval c2 腿在跑，内存空闲 46%，全链完好无数据损失。
