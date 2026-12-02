@@ -878,3 +878,10 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **代码实证**:`ink_metal_runner.h:3677` 注释——M=1 decode 的 per-buffer shared-event 计时在此 GPU 家族返回幻影时间戳(30-50s/段),所以 INK_TIMELINE/INK_SEGPROF 都 gate 到 M≥2。**batch-1 纯 decode 的 per-kernel GPU occupancy 无法直接测量**,这不是仪器缺失而是 Metal 驱动层限制。
 - **可测窗口**:投机开启时 verify 前向天然 M=2-8 行/链——正落进可测窗口。verrow 成本链落地时**顺手带 INK_TIMELINE=1**(成本零)即获得 per-kernel 分段归因,直接回答"12% 利用率里多少是 expert matvec strided 访问、多少是 launch 开销"——这是小内核融合立项的第一个测量前置。
 - **推理纪律**:batch-1 纯 decode 的任何 per-kernel 优化收益推断只能经由 verify 行成本外推(M≥2 测量)+ 总量守恒校验,不能拿 M=1 的幻影计时当证据。
+
+## 2026-12-02 15:55 小内核融合候选清单(ExactLoop 方法论的本地映射,静态分析)
+
+- **每 token kernel launch 结构**(runner.h 静态扫描,161 个 pipeline 对象):`ink_rms_norm`(13 引用点)+`ink_add`(10)+`ink_copy_f32`(8)是逐 visit 重复的胶水内核——48-72 次 loop visit × 每 visit 2-4 次 ≈ **每 token 200+ 次纯 glue launch**。这正是"12% 带宽利用率"的最大嫌疑构成:小 kernel 的 launch/tail latency 在 batch-1 下不可摊销。
+- **融合候选排序**((消除数×频率)准则):① rms_norm 溶入下游 matvec prologue(读取侧归一化,ExactLoop 同款)② add/residual 溶入上游 epilogue ③ copy_f32 消除(多为布局转换——应改为原地布局或重算,正是用户"该原地重建或者重算"的直觉)。dspark_* 家族是 verify 路径专属,频率低一档。
+- **验收绑定**:wave39 rounding-fence 协议——融合候选必须对 unfused reference 全路径逐位一致,per (format,dtype,width),实调用行;近似融合不接受。
+- **前置测量**:verrow 成本链落地时的 INK_TIMELINE 分段归因——用 per-kernel ms 验证 glue 占比再排融合顺序。megakernel-zoo 整网单 kernel 死刑维持不变(编译/寄存器),本条目只针对定向小内核消除。
