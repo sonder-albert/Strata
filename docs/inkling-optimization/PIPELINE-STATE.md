@@ -894,3 +894,11 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **已落地的硬规则**(harvest_run7.sh 热补丁):merge/pack 前必须等 GPU 评测完全空闲;评测链(canonchain/run5eval/sf4chain/verrowchain/math500/mc_eval/loopstress)活着即视为 GPU 忙——包括腿间服务器重启的几秒窗口(防止 merge 溜进缝隙撞上条腿)。下载类轻活不受影响可与评测并行。语法校验通过,链已重启。
 - **衍生纪律**:任何要活过整机假死的长进程必须 screen -dmS——colab_supervisor 昨晚 22:14 随假死消失正是没进 screen 的教训(已重启进 screen colab-sup)。
 - **代价透明**:run7 merge/pack 推迟到评测队列排空之后。这只是 checkpoint 数据收集,不阻塞 run8 设计(reward+lr 判决已有 28/28 训练曲线证据);canonical 评测一条腿不受影响。
+
+## 2026-12-02 16:25 run8 reward 改造证据链 + softband 实现落地(离线验证完成)
+
+- **塌缩轨迹实锤**(run7a 逐轨迹统计,每步 n=256):think_tok mean 2887(step0) → 875(step16) → 854(step27),**-70%**;<200 token 占比在塌缩后维持 10-26%。run7b-dimuon 全程平在 ~2500——28 步内 lr 欠标定实锤(无学习信号)。
+- **甜点区实测**(step16 质量×思考长度):q(<200)=0.576 vs q(400-1500)=**0.719** vs q(≥1500)=0.532。400-1500 是质量甜点区;过压缩在质量上已经亏,但原 reward 结构中 brevity 持续奖励更短——这就是塌缩梯度。
+- **softband 实现**:rewards.py 新增 `underthink_term`(线性惩罚,floor=400 处 -0.3,1500 处归零,镜像 overlong 的两侧形状),`RewardConfig(use_underthink=True)` 开启,**默认关闭不影响 run7 复现**。inline checks 全过(含边界数学+开关验证)。
+- **反事实验证**(真实 run7a 轨迹重放):step16 塌缩起点,softband 把甜点区对<400 区的组内奖励优势从 **0.052 拉大到 0.178**(3.4×)——GRPO 组内相对优势系统性反对过压缩,正是缺失的刹车。step27 优势同样保持(0.038 vs 0.140)。同时全量均值下移(-0.18)确认惩罚不在质量样本上加税(甜点区上部不受影响)。
+- **run8 待决项**:floor/top 参数(400/1500 当前取自 step16 甜点区边界,可考虑以 step0 分布的 p25/p75 重新标定)、anchor 权重递增方案(第二处方)、dimuon lr 扫描 {3e-4,1e-3,3e-3}——等 Mendel wave47 文献对照后定稿发射。
