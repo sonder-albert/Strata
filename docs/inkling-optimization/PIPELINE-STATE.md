@@ -1148,3 +1148,18 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
   验收链 tglutaccept 已武装(rmsfuse 后自动:bitwise 6 形状 + 双 A/B tok/s + 逐位输出)。
 - **run9 设计草案**:`tinker-run8/RUN9-DESIGN-DRAFT.md`——pass-count reward(首创空车道)、
   L1-vs-Prime 长度控制矛盾裁决实验、fold-training 数据采集复用 RL rollout 基础设施。
+
+## 2026-12-02 20:05 dimuon 续训收官在望 + harvest r2 兼容修复 + run7 下载重启
+
+- **dimuon-lo 全程完成 28 步**:reward 轨迹 -0.47→-0.10(step24 全训练最佳),末期在
+  -0.1~-0.4 区间振荡未归零——按预写判读标准:muon lr 未到 hacking 区,think_tok 2453 健康。
+  **dimuon-mid r2 收尾中,step26 reward -0.11 同样高位**——lr 1e-3 的 mid 臂收敛快于 3e-4,
+  符合 muon lr 上限更高的预测。最终判决待 adam-control 对照(step12 续训串联中)。
+- **quota-poisoning 的次生 bug 修复**:续训 checkpoint 以 `run8-*-r2-stepN` 命名写入
+  独立日志,原 harvest 脚本只 grep 主日志会丢失 step24-28。已按铁律杀屏-编辑-重启,
+  harvest 现在 cat 原始+r2 两份日志做 checkpoint 发现与 reward 提取。run8harvest 已重启。
+- **run7 adapter 下载**:首跑超时死亡(1.4GB 下 15min cap 不够),已重写为 3 次尝试 ×
+  45min cap 的 screen 版本(dlrun7 在跑);run7gc 链在下载全完成后自动清远端 ~30GiB。
+- **LoopBridge writeup 修订**:长度分层证据推翻粗糙的"adapter 不可零样本迁移"归因——
+  新归因=fold 保鲜度随 decode 长度衰减(SWA ring 逐出),修复路线变为 fold 训练混入
+  长链/周期 re-fold/长度感知混合解码。三个可发表发现成型。
