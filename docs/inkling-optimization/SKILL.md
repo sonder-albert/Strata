@@ -4849,3 +4849,18 @@ Cloud asset inventory audit (12-02 morning):
 
 ctrlgate gsm8k canonical numbers are now IN the permanent record (see previous entry):
 this is the first cloud-trained adapter with canonical-scale production evidence.
+
+## PR #7458 status audit + duplicate-work prevention (2026-12-02 10:00)
+
+Verified live via gh api:
+- PR #7458 (Niko1221/Strata): OPEN, all checks PASS, no review activity since our
+  evidence comments. Nothing blocking on our side — waiting on maintainer.
+- The "PR run failed" emails the user sees are STALE (Nov 30 and earlier — the
+  docs dead-link failure batch, fixed and since passing). Recent inkling-metal-opt
+  pushes (12-01/12-02) do not trigger fork-side Actions because the workflow is
+  pull_request-scoped to the upstream PR, and the upstream PR head has not moved.
+  No action needed; do not chase ghost failures.
+- megakernel line remains CLOSED (11-29 verdict: correctness race + perf -50%,
+  DRAM-bound structural argument). Do not reopen; CB server batching is the
+  sanctioned direction. Any future "megakernel" mention refers only to the
+  megakernel-zoo reference engine for cross-validation, not to fusion work.
