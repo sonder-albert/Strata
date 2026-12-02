@@ -41,6 +41,7 @@ def main():
     env['STRATA_METAL_KEEPALIVE_MS'] = '0'
     env['STRATA_INK_NO_AMAX'] = '1'
     env['INK_VERROW_DUMP'] = VP
+    env['INK_TIMELINE'] = '1'  # per-kernel segment attribution — verify rows are M=2-8, inside the measurable window (M=1 returns phantom timestamps)
     cli = [EXE, '--serve', '--native', MODEL, '--draft', 'on',
            '--parallel', '4', '--max-context', '4096']
     extra = os.environ.get('PROBE_EXTRA_FLAGS', '')
