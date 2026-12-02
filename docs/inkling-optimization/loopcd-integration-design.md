@@ -3,7 +3,15 @@
 Source survey: nanoattention v0.3.4 (justrach/nanoattention, Apache/MIT — Zig+Metal),
 `apple-loopcd-off-the-shelf` replication (tchayintr), LoopCD paper arXiv:2610.02185,
 linger blog numbers. Purpose: decide what to port into strata's Metal backend, in what
-order, with what measurement gates. NOT yet implemented anywhere in strata.
+order, with what measurement gates.
+
+CORRECTION (written 2026-12-02 13:40, same day as the rest of this doc): LoopCD-hidden
+is ALREADY implemented in strata's Metal runner — `INK_LCD_W` env (pass-0 hidden snapshot
+into b_lcd_h1 + elementwise `h += w*(h - h1)` after final pass, before coda), validated
+2026-11-29 for determinism and speed-neutrality on micro prompts. What was missing is the
+CANONICAL quality measurement. That gate (gsm8k strict n150 vs base33 anchor) is now
+queued as canon chain leg c5 with INK_LCD_W=0.5. Phase A below is therefore done except
+for measurement; Phase B (logits-adaptive) remains open.
 
 ## 1. LoopCD — mechanism recap
 
