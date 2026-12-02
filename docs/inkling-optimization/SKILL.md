@@ -5273,3 +5273,25 @@ Meta: the training-free loop-spec family is now quadruply adjudicated dead for I
 (LoopAhead-trained, LoopAhead-free, Floodgates, LoopFill). One-Loop Inference
 (2611.37142, learned state-prediction) remains the only live paper direction in the
 pass-reduction space, and it is a TRAINING lane.
+
+## Wave 16d — CORRECTION to 16b: acceptance≠throughput on our serving path; measured wall-clock is +7% not 1.9× (2026-12-02 14:05)
+
+The wave16b framing "speculative throughput nearly doubled" is contradicted by the
+ctrlgate evidence pack itself: the 8-request speedab measured **+7% tok/s** (62.7→86.5%
+acceptance on the same runs). Corrected interpretation:
+
+1. mean_step arithmetic (2.62→5.09) is the **verify-batch-level** upper bound. It does
+   not convert to wall-clock because on M1 Max decode cost is dominated by WEIGHT
+   STREAMING per forward pass, not by the number of verify batches: at parallel-4
+   serving the trunk weights are already amortized across slots and rows, so reducing
+   the NUMBER of verify passes saves much less than the naive tokens-per-batch ratio
+   implies. The verify batch is cheap precisely because the weights were going to be
+   streamed anyway.
+2. Where acceptance DOES pay: (a) single-stream interactive decode (batch=1, no
+   amortization — acceptance is the whole game); (b) correction/rollback work avoided;
+   (c) energy per token. The publish frame must scope the claim: "+23.8pp acceptance,
+   worth up to ~1.9× in batch-1 decode; measured +7% on our parallel-4 gsm8k traffic."
+3. Methodological note for the hub: **verify arithmetic predictions must always be
+   discounted by the weight-streaming amortization factor of the actual serving
+   configuration**. This is the second time a tokens-per-batch style metric overstated
+   a wall-clock outcome (first: probe-protocol gsm8k 80% vs canonical 45.3%).
