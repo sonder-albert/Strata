@@ -41,8 +41,12 @@ def main():
     env['STRATA_METAL_KEEPALIVE_MS'] = '0'
     env['STRATA_INK_NO_AMAX'] = '1'
     env['INK_VERROW_DUMP'] = VP
-    p = subprocess.Popen([EXE, '--serve', '--native', MODEL, '--draft', 'on',
-                          '--parallel', '4', '--max-context', '4096'],
+    cli = [EXE, '--serve', '--native', MODEL, '--draft', 'on',
+           '--parallel', '4', '--max-context', '4096']
+    extra = os.environ.get('PROBE_EXTRA_FLAGS', '')
+    if extra:
+        cli += extra.split()
+    p = subprocess.Popen(cli,
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=open(VP + '.stderr.log', 'w'), text=True, env=env)
     t0 = time.time()
