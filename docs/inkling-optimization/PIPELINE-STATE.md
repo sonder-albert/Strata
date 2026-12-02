@@ -942,3 +942,27 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **train_run8.py + run8_launch.sh 完成**(~/dageno-modelbench/tinker-run8/,自包含:vendor/prompts/anchors 全套拷贝)。dry-run 全过(196 anchors 校验 OK,估算 53min/臂,~10M rollout tokens);dimuon 臂 dry-run-init 验证 SDK 接线正确(learning_rate 字段、optimizer_params wire key)。
 - **发射矩阵**:`bash run8_launch.sh dimuon-lo`(lr 3e-4)/`dimuon-mid`(1e-3)/`adam-control`(1e-4)。三臂默认全开 --use-underthink/--use-eos-reward/--acoer;重复发射有 screen 重名拒绝保护;screen -dmS 而非 nohup(防 exec 收割)。
 - **不自动发射的原因**:三臂合计估算 $4-6(占 $10 充值的大头),DESIGN 预注册"发射前需用户预算确认"。用户一句话即点火。
+
+## 2026-12-02 17:50 run8 三臂发射 + kaggle dspark 完成重复确认 + Colab 改派 engram
+
+- **run8 发射**（用户充值 $10 + 追问"tinker利用起来了吗"= 预算确认）：三臂并行在轨——
+  dimuon-lo lr3e-4 / dimuon-mid lr1e-3 / adam-control lr1e-4，全部 free tier
+  （thinkingmachines/Inkling-2-Mini:peft:65536:free，与 run7 同口径保证 parity 对照）。
+  reward 三件套（underthink correct-only + acoer α0=0.3 + eos +0.05）三臂全开，
+  28 步封顶，save-every 4。runs.log 已记录。成功标准预注册在 DESIGN.md。
+- **kaggle dspark-distill "完成"核实为重复运行**：今天 complete 的 kernel 日志与 12-01
+  已收割的运行逐字节一致（step20/3000 数字完全相同），产物 md5 相同。**无新信息**，
+  重复下载已中止。真正的 dspark 短板未变：离线 acc/pos0 0.498 但 live speedup 0.96×
+  为负（q42/q57），欠训练 + HSM/HSGD 训练路线是唯一杠杆（draft 对齐按用户指令排最后）。
+- **Kaggle 配额确认未重置**（13:37 仍拒，30h 滚动周配额）；loopgate/dsagraft/latentmoe
+  payload（Sparrow 换装完毕）排队等重置。
+- **Colab 改派 engram**：ctrlgate-v1 训练已被 A800 的 ctrlgate-v2 完全取代（冗余），
+  已派 Ramanujan subagent 把 Colab T4 流水线改造为 engram 冷启动适配
+  （kaggle-engram-graft payload 自包含可移植；T4 15GB 显存可行性由专员核实，
+  不可行则降级为 tables 构建+数据准备）。
+- **百度 A800**：ctrlgate-v2 部署中（Gibbs），hf-orig 19.5GB 完整性已验证
+  （19526019168/19526019168 bytes），GPU 目前 0MiB 空闲待训练启动。
+- **ifeval canonical c2 腿健康在跑**（服务器 CPU 22%+，gen4096 x 541 prompts，
+  预计 ~2.5-3h；math500 实测速率校准）。c3-c5/math500full/run5eval/sf4/verrow 链
+  全部串行排队中。
+- **内存互斥纪律运行正常**：memwatch 无新 KILL 记录，系统 free 49%。
