@@ -800,3 +800,13 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **verrow 历史 dump 全空的根因找到**:vf 成本目击行只在 **merged-verify 路径**发射,而该路径需要 ≥2 个并发 drafted slot——solo 流量走 fast path 永远不到达。冒烟实证:单请求 DONE 显示 drafts 54/54 全接受但 dump 0 字节。二进制无罪(vf witness 字符串在,sync 时间正确)。**这是"A/B 必须能失败"原则的又一次兑现:dspark_verrow_ab 两次跑都是 parallel-1 solo,从设计上就不可能产出 vf 行**。
 - **verrow_chain 已武装**(screen verrowchain,等 sf4_chain_done):parallel-4 混合流量探针(重复+自然交错,greedy+NO_AMAX 保 cand margin),落地后自动跑 dcut_costfit 产生 verify_ms[r] 测量表。判决键:vf 行数 ≥30 且 rows 分布有 spread,不足即测量失败如实上报。这解开 wave16e 未决矛盾(ctrlgate +23.8pp 接受率 vs +7% 墙钟 vs TPROF 分解不符),同时是 q73 EMAK 和 copy-prop 激活决策的成本前提。
 - **sf4_chain 已武装**(screen sf4chain,等 run5_eval_done):PR #7458 证据升级——mmlu n500(sq10-sf4trunk vs 已有 lb32/base33 同协议对照)+ niah 长上下文网格。补齐"只测短上下文"缺口,符合上游提交规则。
+
+## 2026-12-02 14:50 DSA/LSA 投资门槛定量判决(数字先于设计)
+
+- **KV 流量占比测算**(实测参数:fp16 KV=92KB/token 全应用层,权重流 sq10 9.75GB/forward,有效带宽 ~300GB/s):
+  batch-1 ctx4k KV 占比仅 **3.8%**;ctx16k 13.7%;ctx32k 24%。CB server batch-8×ctx4k 即 24%,batch-16 38.8%。
+- **判决:DSA/LSA 稀疏注意力在 batch-1 交互解码全线不值得投**——收益上限 4% 还被 indexer 压缩扫描吃掉大半。
+  真正的生效域是 **CB server 批量服务(batch≥8)或长上下文(≥16k)**,两者都是用户 CB-server 优先方向的自然终态。
+  LSA 适配设计(nanoattention Q4 latent sparse 参照)的正确立项时机 = CB server 扩容到 8 槽位之后,与
+  nvfp4/连续性优化同批。在此之前任何 swa→dsa 工作都是负收益投入——既往 negative 判决的定量解释闭环。
+- 连带结论:prefill 压缩(yoco/CED)的收益域同样偏长上下文,但 pass-skip 的收益域在**任何上下文**(省的是整层计算不是 KV)——prefill pass-skip 优先级不变,高于 DSA。
