@@ -5864,3 +5864,33 @@ verbose 是 unbound base 的固有行为(mode collapse 到长 chain),不代表�
 4. **开源含义**:transformers 5.25 的 Inkling2Loop 实现很可能有真 bug(或 checkpoint 与其不匹配)——值得一个 upstream issue,但要先二分定位到具体层语义
 
 **方法论终极教训**:任何训练/探测 lane 的第一道闸必须是参考前向健全性(teacher-forced hit rate vs 已知好引擎),且这个闸必须在**训练配方冻结前**通过——我们烧掉了一整天的实例时间在没有这道闸的管线上。
+
+## 2026-12-03 06:10 — 判决反转:w13 expert interleave 根因定位,HF 前向修复,此前"作废"判决部分回滚
+
+**本日最重要的修正**。05:50 的"HF 前向根本坏/云端训练全废"判决**过度宽泛,部分回滚**。
+Dewey 逐层二分(报告 /mnt/workspace/wake-verify/FORWARD-BISECT.md)定位:
+
+1. **真正根因**:量化 ckpt 的 expert w13 行是奇偶交错存储,官方管线用
+   `Interleave(dim=1)` 重排为连续两半供 chunk(2) 切分。wake v5 probe 和
+   fp-solve convert_stream_fp16.py 都漏了这一步。**更阴的是 v5 的
+   "bit-verified meanrel 0.0000" 是循环验证**——它对比的 ckpt-bf16 本身就漏
+   interleave,两个错误互相印证。**又一个"验证基准本身坏"案例**:bitwise
+   对照只有基准可信时才有意义。
+2. **修复后 HF 前向成立**:regex backbone + interleave → fineweb hit 0.544,
+   tf-NLL 2.56,engine tap 对照 w2 0.565/w3 0.383(采样噪声内一致)。sliding
+   norm/gate 顺序和 sink 语义与 llama.cpp 有差异,但都不是噪声原因。
+3. **engram lane 回滚**:下午 v3 训练用的一直是正确的 interleave 路径——
+   loss 3.13→1.92 的前向不是噪声,"数字毫无意义"判决撤销。真正待审计的是
+   loss 计算本身:pad_token_id=None 把 padding 当 token 0 计入损失(虚高)、
+   liger-FLCE vs manual softcap CE 同输入差 0.7 nats(未审计)
+4. **依然作废的部分**:wake lane v1-v3 全部 probe 数字(no-interleave 模型);
+   fp-solve 的 ckpt-bf16(NAS 52GB)漏 interleave,不可用于 HF 兼容消费——
+   **所有用过这个 bf16 ckpt 做参考的实验要重审**;Kaggle 训练的 ctrlgate/loopgate
+   若用了同源加载路径同样需要验证其 loss 曲线含义
+5. **v4 engram 脚本已重启**(OOM 修复版,21GB→7.3GB 稳态,12-17s/step——
+   若成立,500 步可在实例生命周期内完成)。05:35 我自己验证 hit 0.000 的矛盾
+   未解:同脚本同加载,可能差异在 regex-vs-native 加载路径或 hy4 tokenizer
+   对齐,validation gate 的绝对 hit 数仍需谨慎解读
+
+**run9 影响**:Tinker 不再是"唯一幸存 lane"——HF 云端训练可以复活,但所有
+lane 重启前必须先确认其加载路径含 interleave 且 validation gate 通过。
