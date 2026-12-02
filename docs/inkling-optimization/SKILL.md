@@ -5639,3 +5639,47 @@ local_layer_ids 枚举），每第 6 层（5/11/17/23）global full attention—
 infra 改造序列**。触发重估的条件：(a) NIAH/长文档成为目标用例且有实测底数；
 (b) cb-server v2 + nvfp4 落地后 kernel 带宽空余；(c) 训练管线（run9+）成熟时
 作为架构改造候选与 loop 结构改造同批评估。
+
+## 2026-12-03 01:40 — wave52 入库 + ctrlgate bias 结构证实 GLM-5.4 分工先验
+
+wave52-survey.md 入库（research/，全文带源）。影响路线的判决：
+
+1. **SpecMoE dedup 不等式修正 verify 经济学**：dedup kernel 只有 per-slot kernel
+   0.32-0.75x 带宽，expert dedup 只在 unique-fraction < 带宽比时净赚——**小 verify
+   窗口下我们的 counting-sort dedup 可能已经在亏钱**。route-probe 腿（排队中）现在
+   升级为生杀判决：测的不只是路由统计，还要配 kernel 带宽 microbench。
+2. **ctrlgate v1 bias 结构证实工业先验**：pass-slot1 修正幅度约 2x pass-slot0
+   （forget 0.128 vs 0.059 / message 0.115 vs 0.055 absmean），q/mlp 承载全部训练
+   权重——与 GLM-5.4 的 pass-1-conservative → final-pass-aggressive 分工方向一致。
+   750B 工业实践和我们 442k 参数的独立训练收敛到同一结构，ctrlgate 方向的可信度
+   跨数量级互证。下一代 ctrlgate 应该直接以分工形状为目标。
+3. **Floodgates 数学提取完成**：结构性事实——所有被测模型都是全深度监督训练的，
+   单 loop 读深 cache 未训练时崩（88→33%）；Inkling 上预期 1.3-1.8x 不是 7.5x。
+   训练成本小（3.8-14.7h 单 H100）且数据管线与 INK_TAPDUMP 相同，A/B vs DFlash2
+   排队在 engram 之后，不重排。
+4. **regime map 写入 skill 顶层**：fixed-pass（我们+GLM-5.4）vs all-depth-supervised
+   （Ouro 系）的机制可迁移性分流——采纳任何文献结果前先分类源模型训练体制。
+5. nanoattention d2_gate：~800us/token 的 commit/wake 间隙是融合之外的独立目标，
+   但在我们 10x 长的 token 上可能摊薄——先量自己的 commit/wake 占比再决定。
+
+**NeMo-RL pass-audit gate 加入 run9**：任何 RL 后的 loop 模型必须审计 pass 结构漂移
+（gate 激活/message 范数/pass-skipping），NeMo AIME 29→65 无人测过这个——traj
+采集默认带这些字段。
+
+## 2026-12-03 01:55 — pf1 canonical: prefill-1-pass 近似无损定案，价值场景划界
+
+gsm8k-pf1（INK_PREFILL_PASSES=1，canonical n=150）vs base33：
+- acc 0.913 vs 0.94（-2.7pp，噪声边缘），strict 0.633 vs 0.653（-2.0pp）
+- tok/s 37.3 vs 40.0（-6.8%——注意 decode 不变，差异来自长度分布噪声）
+- prompt_ms 中位 743 vs 814（短 prompt 只省 ~9%）
+- traj 循环结构：clean 98% vs 99%——**无退化引入**
+
+判决：prefill-1-pass 在数学题分布上**近似无损且零退化**，wave20 的初步发现
+（74.7 vs 68.7 gen768 口径）在 canonical 协议下定稿。但价值场景必须划界：
+1. gsm8k 的 prompt 只有 ~85 token——TTFT 占比太小，省的绝对值可忽略
+2. 真实价值在长 prompt（2913-token 档 wave20 实测 ttft -32%）——agent/长文档场景
+3. **待补判决**：pf2 腿（在跑）若与 pf1 相当，prefill-passes=2 应该成为长上下文
+   场景的默认；长文档 NIAH 对照仍是部署前的硬门槛（wave20 注记的长 prompt 输出
+   仍乱的警告未解除）
+4. 与 LoopDuet（2611.07211）的关系：训练自由的 prefill 深度削减在 Inkling 上
+   已被暴力验证有效，LoopDuet 的精细机制（逐位置深度分配）是进一步收益而非入门门槛
