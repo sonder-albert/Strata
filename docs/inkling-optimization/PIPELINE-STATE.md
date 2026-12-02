@@ -1059,3 +1059,29 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
   （吞吐 -15~20%，内存余量大增）或引擎侧削减常驻分配（nvfp4/小内核融合顺带改善）。
   待 canonical bench 批次落地后按数据定。
 - memwatch v5 已重启生效；当前 ifeval c2 腿在跑，内存空闲 46%，全链完好无数据损失。
+
+## 2026-12-02 18:55 LoopBridge canonical 判决解剖（gsm8k n150 失败分类学）
+
+- **表面数字**:lb32 lenient 58.0% vs base33 94.0%(-36pp,判决 QUALITY-REGRESSED);
+  速度 x1.24(40.0→49.3 tok/s)。ctrlgate 存在与否不改变结论(lb32cg 54.0% vs base33cg 94.0%)。
+- **解剖发现(长度分层,决定性)**:按输出长度分桶——
+  - <400 tok:lb32 acc 80%(n=60) vs base33 100%(n=108)
+  - 400-800 tok:lb32 acc 91%(n=33) vs base33 96%(n=27)——**几乎无损!**
+  - 800-2000 tok:lb32 acc 16%(n=57) vs base33 47%(n=15)——**崩解**
+  - 失败形态:lb32 63 个失败中 49 个无 boxed(漫游/跑题),仅 14 个算错;
+    base33 仅 9 个失败。lb32 mean ntok 899 vs base33 411——长链思维占比翻倍。
+- **排除的假说**:① 移植错误——xvalidate 4.8e-07 PASS + 短中长度 91% 证明注入数学正确;
+  ② 槽位复用污染——wave 分析无梯度(第 2-12 波 acc 0.5-0.75 平坦,无单调衰减),
+  且波内差异恰由长度分布解释;③ ctrlgate 干扰——leg3/leg4 对照阴性。
+- **收斂诊断**:KV fold 的保鲜度随 decode 长度衰减。SWA ring=1536,长生成中 folded KV
+  被逐出窗口后,2-pass 模型失去 fold 补偿的承载面——**fold 是"prefill 边界的单程票"**。
+  这与论文报告分布一致(论文测试分布偏短链;长链 gsm8k-hard 风格超出适配覆盖)。
+- **含义(方向级)**:
+  1. training-free fold 路线已死(probe tf32=5%),adapter fold 在短中链有效但长链崩——
+     **fold 训练时没见过长 decode 分布,或架构上需要周期性 re-fold/anchor refresh**;
+  2. 工程出路候选:decode-length-aware 混合策略(短生成 2-pass+fold,长生成回退 3-pass)
+     ——纯收益场景=agentic 短应答;或 fold + attn-res 锚点重注入(需新实验);
+  3. 训练出路:fold 训练数据混入长链 rollout(>800 tok)——A800 ctrlgate-v2 之后的
+     自然候选,**这就是"采 prompt 和轨迹数据"优先级的直接兑现**。
+- **待定判决输入**:lbbench phase1 排队中的 tf32(anti-vacuity 崩盘对照)与 lb33noloop
+  (3-pass+adapter 消融)将最终区分"pass 减少的固有代价"vs"fold 特有代价"。
