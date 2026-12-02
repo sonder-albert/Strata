@@ -4864,3 +4864,28 @@ Verified live via gh api:
   DRAM-bound structural argument). Do not reopen; CB server batching is the
   sanctioned direction. Any future "megakernel" mention refers only to the
   megakernel-zoo reference engine for cross-validation, not to fusion work.
+
+## LoopBridge injection economics — CORRECTED (2026-12-02 first-principles audit)
+
+Earlier note claimed runtime injection costs "~120-210MB extra weight traffic per
+token" and framed merged repack as the cure. Both halves of that framing are wrong:
+
+Tensor inventory of loopbridge_adapter.safetensors (251MB fp32):
+- LoRA families (lora_a+lora_b pairs across q/k/v/o/gate projections, 18 layers)
+  dominate at ~216MB fp32. kv_maps are only 13MB. delta_query tensors are tiny.
+- Structural fact: these are LOW-RANK additions (rank-16/128), not full-rank
+  replacements. Offline-merging them into SQ10-quantized trunk weights loses the
+  signal entirely (SQ10 quantization noise rms ~4e-3 vs LoRA rms ~4e-4). Merged
+  repack is therefore DEAD for the dominant cost families — no fp16 path exists
+  that doesn't double total trunk traffic (a strict loss).
+
+Traffic accounting per decode token (DRAM-bound model):
+- native 3-pass: 29.25GB weight traffic; lb 2-pass: 19.5GB + injection
+- injection total: 2 passes x 216MB fp32 = 0.43GB/token = **only 2% overhead**
+- validated against measurement: pure-traffic prediction 1.47x speedup vs
+  measured 1.37x — the small gap is kernel-launch/sync overhead, not weight traffic.
+
+Verdict: runtime injection is the CORRECT design on quantized hardware, and its
+cost is minor. The one cheap improvement available: store injection tensors fp16
+(0.43→0.22GB/token, ~1% further gain). Priority: LOW — polish, not bottleneck.
+The pass reduction itself is the entire win and it is already captured.
