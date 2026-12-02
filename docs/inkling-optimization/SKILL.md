@@ -5454,3 +5454,20 @@ first collected 10:46 and re-run by the orchestrator 21:20-22:06; both runs
 per-row correctness agreement**. The serve path is deterministic under
 temp0.6/seed42 and the fold damage is a stable property of the checkpoint,
 not sampling noise.
+
+## Copy-prop byte-identity FAILURE — defect reopened (2026-12-02 22:20)
+
+The cp_ab_driver A/B inside release/ctrlgate-v1/speedab.json (non-vacuous, parse_failures=0)
+shows **byte_identity=false**: 2/8 requests identical, divergences at token 0-5 on the
+other 6. Acceptance gain +23.8pp and speedup 1.07x are therefore VOID — the mechanism
+is changing outputs, not accelerating them. INK_COPY_PROP is opt-in (default off) so
+production is unaffected, but the feature must be treated as broken-until-proven:
+candidates: (1) copy proposals bypass the draft/verify accept semantics on boundary
+rows, (2) the host matcher proposes tokens the verify path scores at different
+positions than sequential decode would, (3) interaction with vsl truncation.
+Do NOT enable for any quality-critical measurement. The neartie-verrow leg now in
+the eval queue will produce merged-verify row evidence that bears on (2).
+
+Corollary archival note: gsm8k acc comparisons ctrlgate 0.967 vs base 0.953 in the
+release bundle are unaffected — both legs ran with copy-prop off; the speedab cell
+is the only contaminated artifact.
