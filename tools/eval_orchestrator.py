@@ -123,7 +123,8 @@ def run_leg(leg, st):
 def main():
     manifest = json.load(open(MANIFEST))
     st = load_state()
-    groups = manifest['groups']
+    groups = list(manifest['groups'])
+    dropdir = manifest.get('dropdir')
     # flatten in group order; legs inside each group sorted by env fingerprint
     # so identical-env legs run contiguously and share one resident engine
     # (an env change forces a pool reload — the fingerprint IS the engine key)
@@ -134,7 +135,33 @@ def main():
             leg['_group'] = g['group']
             queue.append(leg)
     log(f'orchestrator start: {len(queue)} legs in {len(groups)} groups')
-    for leg in queue:
+
+    def scan_dropdir():
+        """Late-arriving work (run8 packs produced by harvest while the queue
+        is running) lands as one JSON file per group in the dropdir; consumed
+        once (renamed .done) and appended to the live queue. State verdicts
+        still gate the individual legs."""
+        if not dropdir or not os.path.isdir(dropdir):
+            return
+        for fn in sorted(os.listdir(dropdir)):
+            if not fn.endswith('.json'):
+                continue
+            p = os.path.join(dropdir, fn)
+            try:
+                grp = json.load(open(p))
+                for leg in sorted(grp['legs'], key=lambda l: json.dumps(l.get('env', {}), sort_keys=True)):
+                    leg['_group'] = grp['group']
+                    queue.append(leg)
+                os.rename(p, p + '.done')
+                log(f'dropdir: queued {len(grp["legs"])} legs from {fn} (group {grp["group"]})')
+            except Exception as e:
+                log(f'dropdir: skipping {fn}: {e}')
+
+    scan_dropdir()
+    idx = 0
+    while idx < len(queue):
+        leg = queue[idx]
+        idx += 1
         name = leg['name']
         cur = st['legs'].get(name, {})
         if cur.get('verdict') == 'ok':
@@ -157,6 +184,7 @@ def main():
             leg2['cap_min'] = int(leg.get('cap_min', 90) * leg['retry_scale'])
             leg2['name'] = name  # same state slot
             run_leg(leg2, st)
+        scan_dropdir()
     log('ALL-GROUPS-DONE')
     st['done'] = time.time()
     save_state(st)
