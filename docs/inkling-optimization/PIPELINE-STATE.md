@@ -816,3 +816,8 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **5 个候选 checkpoint packs 全部就位**(step30/35/40/45/50 各 17.5GB,merged 目录逐出即删,磁盘纪律保持)。run5eval 的候选 gsm8k+loopstress 网格只欠 GPU 队列顺位。
 - **throttle v2 首个边界案例**:merge 收尾阶段写磁盘等内存回收,RSS 只剩 15MB 但 memory_pressure 卡在 20-24% —— 按阈值永不 resume,形成事实死锁(不是真死锁:等 mmlu 腿结束内存回落自然解锁,但浪费 30min)。**手动 resume 规则:worker RSS < 100MB 且输出接近完成(日志进度 >90%)时,内存压力的主要来源不是该 worker 的活页而是它已写出的 page cache —— 继续暂停它反而延长沙场,直接 SIGCONT 并在 throttle.log 记 MANUAL-RESUME**。执行后 50 秒内 merge+pack 完工,内存反而回升到 44%(文件句柄关闭触发 cache 回收)。
 - **内存结构认知更新**:M1 Max 32GB 里 wired 14.6GB 大头是 GPU 驱动+活跃 Metal 工作集,压缩器 644k 页(~10GB)是 file-backed page cache 被压缩的结果——eval 进行中这部分基本不可回收,memory_pressure 的"地板"在 eval 期间天然偏低,阈值标定要按"eval 进行中"为基线而不是空闲桌面为基线。
+
+## 2026-12-02 14:55 stale-output 陷阱备案(读取纪律)
+
+- **险发错误判决**:`/tmp/mmlu_base33_n500.json` 在 leg6 仍在运行时已存在且内容灾难性(acc 0.8%,196/200 空响应)—— 查明为**今早 09:13 一次崩溃腿的残留文件**,当前 leg(运行 53min)从未写出。规则补记:**canonical 输出文件必须先验 mtime 对 chain log 时间戳再读数;发现早退型输出(elapsed 6s、大面积空响应)先问是不是旧文件,不是先悲报**。这在 q21 已有先例(math500_canonical_sq10 INVALID leg:server 139/500 死亡)——同一陷阱的第二种形态,输出文件应带 pid/时间戳后缀或先写 tmp 再原子 rename。
+- run7 双臂分化观察(未判决):step15-16,run7a(adam) reward 0.621 上行健康,run7b(dimmuon) -0.326 —— 但 anchor_loss 都稳定在 0.43-0.49,单步噪声大,判决等 28 步全程。
