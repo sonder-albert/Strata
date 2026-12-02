@@ -5542,3 +5542,27 @@ quantization — irrelevant to memory-bound weight streaming. Roadmap consequenc
 unembed compression is CLOSED below ~6 bits lossless; the -33% loop-traffic prize
 (wake verification) is now unambiguously the top structural item. The q30-killing
 naive SF4 requant failure is explained as representation floor, not missing rotation.
+
+## 2026-12-03 00:30 — wake-probe 部署 + ctrlgate-v2-partial 上链 + TGLUT bitwise PASS
+
+**wake-verification 经济学修正（Wegener probe-design.md 关键判决）**: wake 方案省的是
+**串行深度**（每 token 3→2 pass，1.5x 上限），不是权重流量——补全 pass 藏在共享权重流里，
+每 token 总计算量不变，经济学与投机解码同类。wave51 早期"-33% loop 权重流量"的表述作废。
+训练自由版本在 Ouro 上 raw agreement 仅 .552-.751；探针测的正是 Inkling 的 pre-loop restart
+精确入口优势能否压过更丰富的 message 依赖。探针因 48.6GB bf16 超过本地 32GB 物理内存，
+已派往魔搭 A10 实例执行（fp16 转换 + device_map 分流 + NAS checkpointing）。
+判决线：r0≥0.85 GO 引擎项目 / 0.70-0.85 线性代理臂条件判决 / <0.70 REJECT 训练自由路径
+（1.5x 上限不值一次微调）。
+
+**INK_SF4_TGLUT bitwise-exact PASS**: 6 shapes（含生产尺寸 3072x2304 M=1/2/8/12 + 尾行）
+全部 memcmp 0 mismatch，独立复核确认。threadgroup-SRAM fp4-pair LUT 变体进入性能 A/B
+资格——预期收益：每 uint32 的 8 次发散常量内存 nibble 查找换成 4 次 threadgroup 字节对加载。
+
+**ctrlgate-v2-partial(step1550) 上链**: pdparams→safetensors 侧车已折叠
+（ctrlgate_pdparams_fold.py，abs_max 1.944 与训练直读一致），gsm8k n150 canonical 评测腿
+已入 dropdir（对照 v1 69.3% / base 65.3% strict）。v2 训练本身仍停（A币耗尽），
+guardian9 launchd 守候自动 resume。50 步样本 bias 移动 absmean 0.0101 方向延续 v1 收敛。
+
+**traj 分析首批收获**: lb33noloop gsm8k 腿 59 条轨迹 81% 有周期循环结构、41% tight loop
+（周期 16-19 token 的整句复述），即使是最强 fold 配置在 temp 0.6 下仍然退化——run9
+pass-count-aware 训练的量化基线。analyzer 与 csv 在 docs/inkling-optimization/traj-analysis/。
