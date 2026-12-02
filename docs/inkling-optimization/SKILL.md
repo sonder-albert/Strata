@@ -5076,3 +5076,35 @@ Consequence for the free card: useful ONLY for data prep, tokenization, trajecto
 conversion/validation jobs — NOT training. Recorded so nobody re-litigates it.
 A800 continuation queue (next boot): (1) engram continuation with forced-recompute fix,
 (2) dflash2 accept-len northstar re-measurement, (3) expert-rank latentmoe final measurement.
+
+## Wave 15b — system-freeze postmortem + memwatch v4 verification (2026-12-02 12:15)
+
+### What happened overnight 12-01 → morning 12-02
+- 00:52–03:11: python processes (transformers bf16 52.8GB golden-reference generation)
+  ballooned to 18-22GB RSS on the 32GB machine. memwatch killed 4×; each respawned.
+- 09:07–09:16: LEGACY memwatch v3 FREEZE-GUARD killed strata-inkling 19 times in 10 minutes.
+  Root cause chain: eval harness auto-restart logic respawned the engine after every kill;
+  each respawn reloaded the 10GB weights; free memory hit 54MB, wired hit 16GB, cumulative
+  swapouts reached 370GB. The machine's GUI froze solid — the user experienced it as a
+  crash/reboot (uptime confirms NO actual reboot occurred).
+- strata-inkling also SIGSEGV'd 4× around 02:37-02:42 (KERN_INVALID_ADDRESS null deref)
+  — separate engine bug, crash-only, not a system threat.
+
+### Fixes in force (memwatch v4, verified 2.5h zero-false-positive under full bench load)
+1. Trigger signal: memory_pressure free-percentage ONLY (vm_stat "Pages free" is
+   permanently ~90MB on macOS due to file cache — false positives; v2 lesson).
+   Threshold: <5% for 3 consecutive 5s samples before acting.
+2. Kill scope: freeze-guard kills the harness PARENT chain together with the engine
+   leaf (gsm8k_eval/mc_eval/gpurun) — a leaf-only kill against an auto-restarting
+   harness is a kill-respawn storm amplifier, strictly worse than no watchdog.
+3. RSS ceiling 18GB for python/strata-inkling processes (the transformers-bf16
+   golden-reference generation pattern is now structurally banned locally — golden
+   xcheck leg7 uses the Metal engine for both arms instead).
+
+### Operational rules reaffirmed
+- 32GB RAM budget: one 10GB wired GPU model + harness + desktop ≈ 24GB peak. Parallel-4
+  gsm8k canonical legs fit (verified legs 1-3 clean). Anything loading bf16 HF weights
+  locally does NOT fit — that class of job is cloud-only by definition.
+- When the user reports a "reboot", check `uptime` FIRST — macOS memory-death freezes
+  mimic reboots exactly, and the correct response differs (freeze = fix memory discipline;
+  reboot = investigate panic logs).
