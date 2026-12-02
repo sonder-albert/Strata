@@ -838,3 +838,9 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 ## 2026-12-02 15:20 kaggle payload lr 审计结论:无需修正
 
 - latentmoe/dsagraft/loopgate 三个 payload 的 Sparrow lr 默认全部 **3e-3**(args.lr 直接进 spectral 组),vec/小参数组走 AdamW lr×0.1=3e-4。与官方"muon 需 10-100× adamw"的标定关系自洽(以 adamw 典型 3e-5~3e-4 为基,3e-3 落在正确区间)。**云端换装无欠训练风险,15:15 的警报解除**。唯一欠标定的是 run7b 的 Tinker Dimuon 1e-4 单点——run8 lr 扫描处方不变。
+
+## 2026-12-02 15:20 杠杆定量分层(下一轮资金分配依据)
+
+- **实测对照**:sq10 pack 10.47GB vs sq10-sf4trunk pack 9.97GB —— 整个 dense SF4 trunk 方向(PR #7458 已合入预备)的 decode 速度上限只有 **~1.05×**。原因:expert 已是 nvfp4,trunk 里 SF4 可压缩的部分占比小。DRAM floor 测算 32.5ms/forward vs 实测 ~32ms —— **我们已经在纯权重流的理论地板上**,剩余量化杠杆基本耗尽。
+- **唯一的大杠杆是 pass 算术**:decode 3→2 pass 若质量可保,纯算术 1.5×;叠加 sf4 1.58×。**pass-reduction repair(FP-Solve 家族)价值约为剩余量化杠杆的 10 倍**——fp-solve kaggle 首推的优先级判断定量确认。lb32 的 mmlu 终审(等 leg6)是"裸 pass 缩减质量代价"的测量,fp-solve 是"修复后能拿回多少"的测量,两者共同决定这条路线的生死。
+- 连带判决:**LSA/DSA 即使到了适用域(batch≥8/长上下文),量化压缩 KV 路线的收益上限也远低于 pass 修复**——资源分配顺序:fp-solve > cb server 扩容 > kv 压缩/稀疏注意力。
