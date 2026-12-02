@@ -5036,3 +5036,43 @@ first-class experiment, defaulting to Dimuon per the user's standing directive.
 Muon-family on LoRA adapters is well-supported in the literature (orthogonalized
 updates suit low-rank factor geometry); Sparrow (2611.31513, constrained-Muon for
 recurrent-depth) remains the candidate upgrade documented in wave5.
+
+## Wave 15 — lb32×ctrlgate interaction null result + engram/A800 compute audit (2026-12-02 12:10)
+
+### leg3 interaction verdict: ctrlgate does NOT rescue lb32 (and vice versa)
+Canonical same-chain gsm8k n150 (chat0.9/boxed/gen4096/temp0.6/seed42/parallel4):
+- lb32:            strict 45.3% / number 58.0% / mean ntok 898 / wall 2732s
+- base33:          strict 65.3% / number 94.0% / mean ntok 411 / wall 1544s
+- lb32+ctrlgate:   strict 45.3% / number 54.0% / mean ntok 973 / wall 2958s
+
+ctrlgate on top of lb32 = zero delta on strict, -4pp on number. The two interventions are
+orthogonal in mechanism (decode-pass reduction vs gate-bias quality shaping) and the null
+interaction confirms lb32's failure is structural (missing pass-3 computation), not a
+distribution shift ctrlgate can correct. leg4 (base33+ctrlgate canonical) will confirm
+whether ctrlgate's +4pp on the STANDARD 3-pass stack replicates — that is the number that
+decides ctrlgate default-on, independent of LoopBridge.
+
+### engram cloud training audit: why it stalled at step 1220
+- A800 train log: loss plateaued ~5.6 (5.66@1080 → 5.60@1220, still slowly descending),
+  13.4s/step. run stopped at step 1220 on 12-01 ~22:24 — instance termination, NOT OOM kill.
+- OOM errors DO appear early in the log (79.2/80GB at batchsize 4) but were recovered by
+  batchsize reduction; training then ran fine. Memory margin on A800-80G is thin even after
+  reduction: bf16 weights 51GB + fp16 tables ~13GB + activations. Recompute warnings
+  (4960× "None of the inputs need grad → NO need to recompute") mean the frozen-trunk
+  activations are FULLY RETAINED — recompute is effectively off for the memory-dominant path.
+  A forced-recompute or manual trunk checkpointing fix would free tens of GB; worth doing
+  before any continuation.
+- Training进度 vs target: step-1180 checkpoint (27MB adapter) is the newest artifact. Probe
+  at step1180: PPL 8.965→8.924 proportional (-0.46%), exact -0.31%, noise -0.01%, n=6 texts
+  — direction correct but sample too small for a verdict; continuation training is justified
+  IF compute appears, NOT because current evidence is strong.
+
+### Baidu BI-V150 32GB free card: verdict — CANNOT host this model's training lanes
+Memory math is hard physics: fp16 weights 51GB > 32GB total VRAM before any activation.
+The paddle ctrlgate/engram trainers both load full fp16/bf16 backbones. Weight-only int4/int8
+dequant runtime + offload engineering would be a multi-day port with novel-numerics risk —
+NOT worth it when A800 paid hours exist (user-approved 20h budget, ~used only a few).
+Consequence for the free card: useful ONLY for data prep, tokenization, trajectory filtering,
+conversion/validation jobs — NOT training. Recorded so nobody re-litigates it.
+A800 continuation queue (next boot): (1) engram continuation with forced-recompute fix,
+(2) dflash2 accept-len northstar re-measurement, (3) expert-rank latentmoe final measurement.
