@@ -4951,6 +4951,16 @@ global layers would cut that family's KV DRAM traffic by 10-30x at long ctx.
 Remaining gaps before any DSA commitment:
 1. Long-ctx validation: this measurement is at 308 tokens; must re-run probe at
    ctx >= 2048 (INK_ATTN_TAP supports it — ring 4096 for global layers).
+
+RECONCILIATION with the 11-30 death verdict (attn-bench: naive gather 1.99-3.95x
+SLOWER than masked full attention on Apple Silicon; Inkling is 4K-ctx weight-
+streaming-bound): the concentration measurement does NOT reopen the speed case —
+even if top-K selection were free, the gather memory pattern itself loses to the
+contiguous SWA window at 4K ctx. What this measurement DOES settle: the sparsity
+structure exists and is strong, so IF a future long-context (>=32K) product need
+appears, the quality-side prerequisite (concentration + cross-pass reuse) is
+empirically in place and the work becomes an indexer-training problem. Until then
+DSA stays in the capacity-only parking lot, per the standing verdict.
 2. Predictability: concentration says sparsity EXISTS, not that a cheap indexer
    can FIND the right keys. DeepSeek trains the lightning indexer; our zero-training
    option is reusing pass-0 attention as the index for passes 1-2 (cross-pass mass
