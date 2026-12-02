@@ -926,3 +926,13 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **复现评估三 gap(重要)**: ① 我们只有 2 pass,浅/深成本差只有 2×(论文受益模型 4-32 loop)——**可能直接决定复现价值** ② MoE per-expert LoRA 参数量爆炸,paper 无答案 ③ Metal 引擎需 depth 静态 KV buffer + mask-slot attention 隔离三件套。**行动: 不急训练,先做零成本探针——pass-1 hidden 读 pass-2 KV 的 reader accuracy(looped-lens/nnsight 工具链现成),不过线则整套方法对 2-pass 不成立**。探针已入队。
 - **社区扫描**: TensorFold 已内建 `inkling2_speculative`+`inkling2_loopcd`——读源码对标排入队;looped-lens 官方 interpretability 挑战赛在产 pass 分工数据(免费证据源);Rust sidecar memory adapter(outerreaches)与 engram 同方向可借鉴;HF 访问确认走 127.0.0.1:7897 代理可用。
 - **run8 DESIGN 成稿**(`~/dageno-modelbench/tinker-run8/DESIGN.md`): 3 臂矩阵——dimuon lr {3e-4,1e-3} 两臂 + adam 对照臂(分离 reward 改造 vs 优化器两个变量),判读标准预写死(Muon-RLVR 塌缩归零=lr 上限而非 reward hacking);reward 改造五件套(underthink correct-only 已实装,EMA 动态预算+accuracy 控制环+EOS 微奖励待实装,熵只监控)。成本估算 $4-6,发射前需用户预算确认。
+
+## 2026-12-02 17:20 run8 reward 三件套实装完成(附一次严重插入事故的教训)
+
+- **已实装并通过冒烟**(vendor/rewards.py + train_rl.py,tinker-run7 目录,run7 parity 由默认关闭保证):
+  1. underthink softband correct-only(16:55 已落地)
+  2. **AcoerController**:EMA 动态预算(β=0.3,B=max(400, 0.85×EMA_correct_len),top 保持 ×3.75 比例)+accuracy 控制环(升2%/降5%不对称,钳位 [0.05,0.6]),`--acoer` 开启,per-step 改写 RewardConfig 软带几何
+  3. EOS 微奖励(+0.05 clean termination,`use_eos_reward`),DAPO-Seven 唯一稳定正项
+- **α 标定修正**:ACOER 原文 0.02 是其 reward 尺度;本体系 quality 0/1+brevity 0.1,α0=**0.3**(反事实验证量级),冒烟确认 accuracy 崩塌时 α 收缩至 0.061 附近(松开刹车=安全阀生效)。
+- **事故记录(教训:文本插入补丁必须事后读回结构,不能只看 ast.parse)**:AcoerController 首次插入时落在 AnchorSentinel 的 __init__ 与 observe 之间——ast 解析合法但 observe 归属错误类,且同名 observe 互相覆盖,run7 哨兵会被静悄悄破坏。另有一次 CLI flag 插进 --judge 参数中段。两处均已修复并冒烟验证:AnchorSentinel observe 签名/行为与 run7 一致(1.0→1.1→1.15→1.25 三连升破 1.2 触发 True)。
+- run8 DESIGN.md 三件套状态同步更新,发射前仅剩:用户预算确认 + train_run8.py 驱动拷贝(train_run7 薄封装改默认)。
