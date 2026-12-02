@@ -786,3 +786,11 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **重大发现:我们的整个生产栈跑的是 v1 不是 v2**——v2(ba67af6b57)在下载完成后 6 小时才发布。v2 的跨轮工具循环抑制/多语言/GPQA+5.6% 全部缺失。**v2 升级下载已启动**(screen noloop-v2-dl),最便宜路径 = v2−v1 增量 delta 叠加到 merged_run5_noloop(正交几何已证,~30min CPU)。
 - **GRPO 独占编辑面 wr_du**(v1 没碰):L16-23 relG 0.0044-0.0052 与 Loop Core 区间重合——q70 若出位置/相对注意力回退,首查此族。
 - 便携工件就位:edit_deltas_fp32.npz(120 张量,bf16 往返重建一致率 0.99999996+ 实际无损)。120/126 attention 编辑画布验证成立。
+
+## 2026-12-02 14:30 整机冻结复盘 — throttle v1 阈值失误 + v2 部署
+
+- **事故**:13:10 与 ~14:00 两次整机假死(用户感知为"重启",`uptime` 证实无 reboot、无 kernel panic)。现场:step50 merge(520% CPU / 6.4GB RSS,持续读 19.5GB 底模)+ mmlu canonical 评测(serve 1.7GB + parallel-4)+ swap 8.3/9.2GB 三头挤压 32GB → 压缩器饱和 → 全机 beachball。
+- **根因(防护层)**:throttle v1 的 PAUSE_PCT=18 严重过晚——压缩器在 ~30% free 时已经开始劣化,到 18% 系统早已救不回来。日志证实**两次事故期间 v1 一次 PAUSE 都没触发过**,防护形同虚设。这是阈值标定错误,不是守护进程缺席。
+- **修复(v2 已部署生效)**:`tools/throttle2.sh` — PAUSE<40% / RESUME>55%×3样本 / 2s 采样 / 单 worker 8GB RSS 硬顶;仍然只 SIGSTOP 不杀,零进度损失。阈值反推原则:**必须在压缩器饱和点之前介入**,而不是在内存耗尽点附近介入。
+- **结构性缓解**:step50 是候选链最后一个 merge,此后无 19.5GB 级 CPU 重活,merge×eval 撞车场景自然消失。若 v2 仍出现冻住迹象,下一步把 merge/pack 类任务硬调度到评测空窗期(读 canon/run5eval done marker 才放行)。
+- **链状态(14:25)**:leg5 mmlu lb32 落地 acc 29.6% / noparse 60.4% / term 0.61(第二次验证 termination collapse 签名);leg6 mmlu base33 运行中(壁钟 88min/腿);leg7 golden xcheck 在后。step30-45 packs 已齐,step50 merge 在 layer9(~20min 完工)。run7 双臂 step4  checkpoint 已存,loop_any 0.32-0.43 高位,anchor_loss 0.44-0.50,paid_spent=$0.00 确认免费层。
