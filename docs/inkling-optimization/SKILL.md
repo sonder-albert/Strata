@@ -5770,3 +5770,12 @@ experts int4 级量化(frozen backbone 不影哬梯度正确性)。已派 Leibni
 
 **教训**:云端 lane 启动时必须先用最小 forward 验证模型能加载,再排队长任务——
 crash-loop 在无人值守时烧掉的是最稀缺的资源(实例时间)。
+
+## 2026-12-03 03:00 — run9 loop-reward 模块落地:在线检测器与 census 逐点一致
+
+run9/run9_loop_rewards.py:trailing-window period-coverage 稀疏/稠密奖励 + pass-count
+压力项,7 项单元测试全过。**真实性校验**(决定性):在 canonical 捕获轨迹上复现
+census 分布——lb33noloop 腿 n=150:tight 41% spiral 23% clean 22%,与 census 逐点
+一致;lcdw05 腿(健康 base):clean 99%。检测器对退化/健康流量有真实区分度,
+不是纸面实现。防 hack 设计:min-len 40 地板(短回答不可能被判循环,无截断激励)、
+只测 trailing 200(长推导早期的合法重复不罚)、dense 臂默认关(run7 长度塌缩教训)。
