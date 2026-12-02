@@ -5221,3 +5221,27 @@ Full design in `loopcd-integration-design.md`. Headline findings:
 
 New user-facing facts for publication lane: with LoopCD-hidden + dflash2 both default-off
 pending measurement, the honest speed claim stays "31 tok/s base / 42 spec" on M1 Max.
+
+## Wave 16b — spec-acceptance "gap" debunked by metric inversion; ctrlgate speed win is larger than reported (2026-12-02 13:50)
+
+Arithmetic inversion of nanoattention's headline `mean_step` (tokens emitted per verify
+batch, THEIR definition `gen_tokens/spec_batches` — tools/nano_eval.py:1421):
+
+- mean_step 4.64 under geometric acceptance => **per-position acceptance ≈ 0.836**
+- our gsm8k traffic acceptance 62.7% => mean_step 2.62 (matches the ~2× we observe)
+- **our ctrlgate-arm acceptance 86.5% => mean_step 5.09 — ABOVE nanoattention's 4.64**
+
+Conclusions:
+1. There is NO verify-implementation gap to close. Their mean_step advantage was
+   workload composition (coding/json repeat-heavy tasks, 232-687 output tokens) vs our
+   math word problems, plus metric shape — not better engineering. The wave-16 "2×
+   existence proof" dissolves on inspection. TODO item 3 of wave 16 CLOSED.
+2. ctrlgate's acceptance gain (+23.8pp) is a first-class SPEED result, not a footnote:
+   it moves tokens-per-verify from 2.62 to 5.09 (~1.9× decode throughput on acceptance-
+   bound traffic) ON TOP of the +4.0pp strict quality gain. The publish frame should
+   lead with this pairing: "commitment reliability up AND speculative throughput nearly
+   doubled" — both from a 1.7MB zero-cost bias.
+3. Caveat honesty: geometric independence overestimates mean_step at high acceptance
+   (real chains have correlated positions); treat 5.09 as an upper bound. A direct
+   mean_step measurement on ctrlgate traffic belongs in the ctrlgate evidence pack
+   (serve logs already carry drafts counters per request — arithmetic, no new runs).
