@@ -5373,3 +5373,13 @@ preserved), full trajectory harvesting to trajectories/. ETA ~53min/arm concurre
 Readout: collapse depth/timing comparison decides whether run5's step24-30 collapse
 was optimizer-amplified (muon family becomes default) or reward-structural (run8
 redesigns the length penalty).
+
+## Wave 16h-fix — nohup does NOT survive harness reaping; run7 relaunched in screen (2026-12-02 14:15)
+
+The first run7 launch used `nohup ... &` inside exec_command and both arms died within
+~60s with no traceback — the harness kills the whole process group when the exec
+session closes, and nohup only shields SIGHUP. **Iron rule restated with sharper teeth:
+any process that must outlive the tool call goes in `screen -dmS` (or tty), no
+exceptions — nohup is not a middle option.** Both arms relaunched in screens
+`run7a`/`run7b` at 14:29, training clients re-created, logging normally. The dead
+first attempt consumed one cheap training-client creation each, no training tokens.
