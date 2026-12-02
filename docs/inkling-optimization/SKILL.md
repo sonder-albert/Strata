@@ -5447,3 +5447,10 @@ Readings:
    (where base is 100% correct in 215 avg tokens) says inference-time fold without
    pass-aligned training is dead on arrival for this checkpoint. Fold must be a
    training-time adaptation target (run9 design input), not a serving trick.
+
+Corrigendum + reproducibility note (same evening): the lb32 numbers above were
+first collected 10:46 and re-run by the orchestrator 21:20-22:06; both runs
+(bit-disparate wall clocks, same seed/temp) produce acc 0.58 with **150/150
+per-row correctness agreement**. The serve path is deterministic under
+temp0.6/seed42 and the fold damage is a stable property of the checkpoint,
+not sampling noise.
