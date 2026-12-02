@@ -4734,3 +4734,15 @@ Prime/gguf 双副本 34GB、noloop v1 全套 36GB（v2 已取代）、prime-step
 组合图景：LoopBridge（省计算）+ loopgate（省内存）+ ctrlgate（提质量/接受率）三层正交。
 训练线裁决：loopgate 训练不被 LoopBridge 吸收，但优先级降一级——先把零训练的 LoopBridge
 复现验证吃完，再决定 loopgate 的训练投入。
+
+### Wave 49 进展：LoopBridge Metal Cut-0+1 落地（c1ad756）
+
+- INK_DECODE_PASSES env：decode 相位 loop 深度独立于 prefill（m/n 非对称推理开关）
+- ink_kfold_loop/post 两个 Metal kernel：cross-pass KV 融合在 prefill→decode 边界一次性执行，
+  数学契约经 numpy 逐 kernel 索引重放验证（worst 4.8e-07）；in-place 安全（threadgroup staging）
+- coda visit 锚定修复：物理 18-23 层锚定到分配期编号，默认 3-pass 路径 bit-identical；
+  顺带修复 INK_PREFILL_PASSES 的同类隐患
+- INK_LOOPBRIDGE sidecar 加载（fp32 转置 [k][off][p][h][i][o]），未设置时零额外 dispatch
+- 验证：inkling-mac ninja 零警告、mock 70/70 PASS、xcrun metal shader 编译通过
+- 待 GPU：loopbridge_bench.sh 三腿（base33/tf32/lb32，含 gsm8k+mmlu+arc-c+humaneval 主流 bench）
+- Cut-2（decode LoRA/router/attnres/gate 注入）进行中
