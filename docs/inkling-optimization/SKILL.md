@@ -4746,3 +4746,20 @@ Prime/gguf 双副本 34GB、noloop v1 全套 36GB（v2 已取代）、prime-step
 - 验证：inkling-mac ninja 零警告、mock 70/70 PASS、xcrun metal shader 编译通过
 - 待 GPU：loopbridge_bench.sh 三腿（base33/tf32/lb32，含 gsm8k+mmlu+arc-c+humaneval 主流 bench）
 - Cut-2（decode LoRA/router/attnres/gate 注入）进行中
+
+### Wave 49 决战：LoopBridge 端到端首次实测（2026-12-02 08:50，M1 Max 真机）
+
+**Cut-0/1/2 全部落地（c1ad756 + 2dfd13a），gsm8k n=20 探针结果**：
+
+| 臂 | acc | 说明 |
+|---|---|---|
+| tf32（decode-2pass 训练自由对照） | **5%**（1/20） | 预期崩盘，对照臂有效——anti-vacuity 成立 |
+| **lb32（完整 LoopBridge：fold + decode LoRA 全套）** | **80%**（16/20） | 首次实测正向 |
+| base33 基线参照（既有 canonical） | 95.3%/strict 67.3%（n150） | n20 小样本不可直接比 |
+
+关键观察：fold 逐题触发（`fold emitted` 每题一次），输出连贯无退化；ntok 均值 1170（correct 1297 vs wrong 663——错题反而更短，不是复读型失败）。
+速度：decode 2-pass 40.0 tok/s vs 3-pass 29.2 = **+37%**（bench 冒烟实测）。
+
+待验证（已排队串行）：gsm8k lb32/base33 n150 canonical 对照 + mmlu n500 双臂。
+证据边界：Cut-2 的 LoRA 注入是 runtime 版（每 token ~120-210MB 额外权重流量），
+论文"零开销"需 merged repack——当前净收益仍为正但非理论上限。
