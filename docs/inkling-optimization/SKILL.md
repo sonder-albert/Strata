@@ -5797,3 +5797,38 @@ push failed,排查时要先 diff origin 找异常大文件。**通道设计规�
  Inkling 的 nvfp4 布局有非显而易见的交错语义,任何手写加载路径必须以 engine
  SQ10 greedy tap 为 golden reference 做 teacher-forced 校验(hit rate > 0.6)
  才准上线,这是新的强制门禁。
+
+## 2026-12-03 04:00 — wake lane 判决:HF-transformers counterfactual probe 路线判死,wake 假设未证未否
+
+Boole 死线取证完成,证据链干净:
+1. **dequant 数学最终修对**:官方 Inkling2LoopDequantizeExperts 接入后对照 NAS
+   ckpt-bf16 ground truth meanrel 0.00000;embed/sconv 同样 0.000000。**但 forward
+   依然坏**(hit 0.10, NLL 8.9)——权重全对产出仍乱语,残病在 forward 执行语义
+   (loop/KV/conv/gate runtime),不在权重。20 分钟级取证无法覆盖这个层级
+2. **interleave 结论被推翻**:bf16 ckpt 并无 interleave(interleave ON meanrel
+   1.42)——此前"interleave 修复 hit 0.36"是另一个 bug 的掩盖假象。**教训:
+   单指标(hit rate)的局部改善不能作为修复正确的证据,必须 bitwise/rel-error
+   对照 ground truth**
+3. **原生加载死路确认**:transformers 5.25 硬拒 pre-quantized nvfp4;ckpt-bf16
+   52GB 塞不进 23+28GB
+
+**对 run9 的影响(重要)**:wake 假设既未被证实也未被证伪——lane 死在 harness
+正确性上。HF-transformers probe 路线整体判死(三次手工装载尝试全失败,每次
+都死在不同的非显而易见语义上)。**wake 若仍值得追,唯一可行路径是 engine 侧
+手术**(SQ10 逐字节验证过的生产栈里加 message-zero/bypass hook)——这从"云端
+免费实验"变成"本地 engine 改造",成本结构完全不同。run9/DESIGN 的 wake 判决带
+应视为**无限期挂起**:pass-count 训练是当前唯一可信的 pass 削减路径,无前提条件。
+
+**资产归档**(下次不重踩):NAS wake-verify/code/ 有 bit-verified dequant
+(wake_probe_v5.py,meanrel 0.0 版本)+ golden_nonexpert_sd.pt;Mac 侧
+research/wake-verify/PROBE-RESULTS.md 含完整无效化声明。
+
+## 2026-12-03 04:00 — engram 训练在 A10 上首次跑出真 step,但 NAS memmap lookup 卡死吞吐
+
+Leibniz 修通加载链后 engram step 0 真实落地(loss 3.1271,mem 6.5GB——23GB
+装得下的事实首次证实)。但 8 分钟无 step 1:py-spy 现场显示主线程卡在 numpy
+memmap __getitem__(train_engram_cloud.py:575 lookup)——**31.7GB fp16 表放在
+NAS 上,训练循环每 step 随机读表走的是网络存储随机 IO,单 step 分钟级**。
+2000 步按这个速度要 3-6 天,配方不可行。修复方向已派回 Leibniz:表行 preload
+或本地 SSD 副本(vda3 有 364GB)。**教训:云端训练管线的数据面板必须测算
+每 step IO 字节数 x 存储延迟,memmap over NAS 对随机读是毒药**。
