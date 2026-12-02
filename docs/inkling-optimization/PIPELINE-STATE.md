@@ -885,3 +885,12 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **融合候选排序**((消除数×频率)准则):① rms_norm 溶入下游 matvec prologue(读取侧归一化,ExactLoop 同款)② add/residual 溶入上游 epilogue ③ copy_f32 消除(多为布局转换——应改为原地布局或重算,正是用户"该原地重建或者重算"的直觉)。dspark_* 家族是 verify 路径专属,频率低一档。
 - **验收绑定**:wave39 rounding-fence 协议——融合候选必须对 unfused reference 全路径逐位一致,per (format,dtype,width),实调用行;近似融合不接受。
 - **前置测量**:verrow 成本链落地时的 INK_TIMELINE 分段归因——用 per-kernel ms 验证 glue 占比再排融合顺序。megakernel-zoo 整网单 kernel 死刑维持不变(编译/寄存器),本条目只针对定向小内核消除。
+
+## 2026-12-02 16:05 整机假死根因实锤 + 内存互斥纪律升级为硬规则
+
+- **现象**:用户两次报告"电脑重启"(今天 14:00-14:40 窗口),`uptime`/`last reboot` 证实机器从未重启——是**内存耗尽导致的整机假死**(界面全卡,状似重启)。throttle.log 危险轨迹:14:37:24 free 38% → 14:37:39 free 20%,**15 秒崩塌**。
+- **根因**:32GB 机器上两条重线并发——GPU 评测服务器权重加载后 Metal 驱动锁死 10-15GB **wired 内存**(不可压缩不可交换),同时 Tinker run7 收获链 merge/pack 单进程 RSS 4-6GB+。两者叠加顶穿物理内存,压缩器崩溃、swap 雪崩(单日 swapout 2500 万页),WindowServer 失去响应。
+- **教训**:throttle v2(free<40% 时 SIGSTOP merge/pack)反应速度赶不上内存下跌速度,概率油门治标不治本。**wired 内存(固定成本)与重型 CPU 活(可变成本)在同一台 32GB 机器上不可共存——互斥是底线,不是靠阈值赌博**。
+- **已落地的硬规则**(harvest_run7.sh 热补丁):merge/pack 前必须等 GPU 评测完全空闲;评测链(canonchain/run5eval/sf4chain/verrowchain/math500/mc_eval/loopstress)活着即视为 GPU 忙——包括腿间服务器重启的几秒窗口(防止 merge 溜进缝隙撞上条腿)。下载类轻活不受影响可与评测并行。语法校验通过,链已重启。
+- **衍生纪律**:任何要活过整机假死的长进程必须 screen -dmS——colab_supervisor 昨晚 22:14 随假死消失正是没进 screen 的教训(已重启进 screen colab-sup)。
+- **代价透明**:run7 merge/pack 推迟到评测队列排空之后。这只是 checkpoint 数据收集,不阻塞 run8 设计(reward+lr 判决已有 28/28 训练曲线证据);canonical 评测一条腿不受影响。
