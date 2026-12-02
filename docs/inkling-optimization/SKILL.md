@@ -4982,3 +4982,39 @@ reads 90MB (v2 would have killed the engine), while memory_pressure reads 47%
 false positives across 75 minutes of continuous heavy GPU serving since the
 zombie cleanup, while the bench chain runs uninterrupted. The vm_stat-free-pages
 metric is now formally retired as a trigger anywhere in this project's tooling.
+
+## LoopBridge canonical verdict — QUALITY FAIL at n150 (2026-12-02 11:20, same-chain A/B)
+
+Canonical protocol (chat0.9 boxed gen4096 temp0.6 seed42 parallel4, same binary, same day):
+
+| arm | coverage | strict | number | acc | wall time | agg tok/s | mean ntok |
+|---|---|---|---|---|---|---|---|
+| lb32 (INK_DECODE_PASSES=2 + adapter) | 1.0 | 45.3% | 58.0% | 58.0% | 2732s | 49.3 | 899 |
+| base33 (no adapter, 3-pass) | 1.0 | 65.3% | 94.0% | 94.0% | 1544s | 40.0 | 456 |
+
+**Verdict: FAIL — strict -20.0pp / number -36.0pp vs the -2pp tolerance.** 58 base-correct
+questions flipped wrong under lb32. Failure morphology is REASONING degradation, not format:
+missed problem details (r102 water-glass counting), repetition loops (r106 verbatim sentence
+x8), reasoning disintegration (r108 "problem is unsolvable"). lb32 also generates 2x the
+tokens per question (899 vs 456 mean), erasing its per-token speed advantage in wall time.
+
+**Probe contradiction explained**: the 11-29 probe that showed lb32 80% vs tf32 5% ran
+chat_effort=0.0/no-boxed/non-canonical parallel-1 — under that (easier, non-canonical)
+protocol LoopBridge looked fine. Canonical effort-0.9 exposes the degradation. This is
+the second instance of the same lesson as wave20-23: non-canonical probes systematically
+overstate quality of loop interventions. Probe protocols are now evidence-tier-3.
+
+Next diagnostics (queued):
+1. golden xcheck (leg7) — where exactly Metal-vs-transformers diverges on lb32 decode
+2. adapter-pass interaction: is the KV fold itself corrupting pass-2 global attention
+   (attn-res window physics), or is the LoRA injection miscalibrated at decode-time
+   batching? The fold invariant test exists in xvalidate.py
+3. ctrlgate interaction legs 3/4 still informative (does ctrlgate rescue lb32?)
+
+Open hypothesis ranking:
+a. adapter trained on HF full-precision passes; SQ10 quantization shifts the residual
+   stream distribution enough that the fold directions land wrong (needs bf16 arm)
+b. fold correct, LoRA injection correct, but pass-2-only decode removes the
+   self-correction pass the model relies on for arithmetic verification
+c. implementation bug in injection scaling (CPU-verified 5e-08, but golden xcheck
+   pos5 divergence suggests decode-time drift — leg7 will adjudicate)
