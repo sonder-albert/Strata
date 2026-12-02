@@ -5585,3 +5585,28 @@ tok/s 22.7**。对比：base33 0.94 / lb32(同 ckpt 2-pass+fold) 0.58 / tf32 0.0
 
 run9 设计输入更新：pass-count-aware 训练必须同时优化 (a) 训练 pass 数下的质量保持、
 (b) 退化循环率（traj analyzer 可直接产出在线指标）、(c) 长度分布回归正常。
+
+## 2026-12-03 01:10 — lcdw05 canonical 结果 + 循环归因修正：病灶在 fold 不在 base
+
+**gsm8k-lcdw05（LoopCD-hidden w=0.5 全深度，canonical n=150）**: acc 0.94 / strict 0.653 /
+number 0.94 / tok/s 35.9, coverage 1.0。与 base33（0.94/0.653/0.94/40.0）逐位对比：
+质量完全一致（相同 strict/number），速度慢 10%（LCD h1 snapshot + axpby 计算的固定开销）。
+
+判决：**LoopCD-hidden 全深度在 base33 上是质量中性、速度小负的配置——不启用**。
+这与 wave16 的初步结论（"speed-neutral but quality-neutral-to-noise"）一致，现在有了
+canonical 协议的定量确认。LoopCD 的价值场景仍然是量化退化模型（linger 报告的 Q2/Q3
+场景），对 SQ-10 健康 checkpoint 没有增益。**INK_LCD_W 默认关闭的结论定稿**。
+
+**循环病灶归因修正（重要）**：traj census 对比揭示之前对"复读病灶"的理解需要修正——
+- base33（lcdw05 腿，无 fold 无 noloop）：n=150 轨迹 **tight 0 / spiral 0 / clean 99%**
+- lb33noloop（fold 配置）：n=150 轨迹 tight 41% / spiral 23% / clean 22%
+
+**base33 在 canonical gsm8k 分布上根本没有循环病灶**（temp 0.6）。64% 的循环率是 fold
+适配引入的退化，不是模型本身的病。含义：
+1. run9 的 pass-count-aware 训练目标修正：不是"治疗模型的循环病"，而是"训练模型在
+   减 pass 配置下不引入 fold 式退化"。noloop 权重编辑路线（raspy135 式）因此重新获得
+   意义——它治的可能是真实存在于长链/高 effort 场景的循环，gsm8k n150 短链分布测不出来
+2. loopstress 评测腿（各 run5/run7/run8 pack 排队中）是区分"无病配置引入的病"和
+   "训练真正消灭的病"的关键——base33 的 loopstress 底数必须先测
+3. traj analyzer 的 before-baseline 重定：base33 clean 99% 是基线，任何训练或适配
+   造成的循环率上升都直接可见。这比之前以为的"41% tight 基线"严格得多
