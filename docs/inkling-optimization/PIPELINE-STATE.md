@@ -919,3 +919,10 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **修正后反事实复核**(run7a 真实轨迹):sweet-minus-short 组内奖励差 step8 -0.091→+0.008,step16 +0.052→**+0.125**,step27 -0.009→+0.030——方向全部翻转或增强,软带刹车的证据链在 correct-only 下保持成立。
 - **run8 reward 定稿新增三个待实装项**(ACOER 抄作业): ① EMA 动态预算归一化 B_t=max(B_min, 0.85·EMA_correct_len) ② accuracy 控制环(α 升 2%/降 5% 不对称,100 步窗,δ=0.02)——**最有性价比的单点防塌缩改动** ③ EOS/格式微奖励(DAPO-Seven: soft punish/overlong filter 无增益,格式+EOS 稳定有效)。熵方向:监控不加 Ent-Adv(已证伪),塌缩优先 KL-Cov token 级。
 - 全链纪律: lr 扫描三臂 rollout 温度严格固定(温度影响长度,arXiv 2602.20178)。
+
+## 2026-12-02 17:00 wave47 四子题全部落地 — Floodgates 勘误 + run8 DESIGN 成稿
+
+- **Floodgates(arXiv 2611.33896)定性勘误**: 此前"KV eviction"描述是搜索串扰错误。**它是我们这个细分的正面竞争论文**《Looped Models are Fast Multi-Token Predictors》: shallow loop 当 drafter、full-depth verify、lossless、最高 7.5×。核心机制: drafting 时浅 loop 直接 attend 上一轮 verify 算出的 final-loop KV(白嫖深算),可行前提是 all-depth training。训练配置齐全: rank-64 LoRA 零初始化 draft-only 激活、22k 自生成序列、单卡 4-15h。
+- **复现评估三 gap(重要)**: ① 我们只有 2 pass,浅/深成本差只有 2×(论文受益模型 4-32 loop)——**可能直接决定复现价值** ② MoE per-expert LoRA 参数量爆炸,paper 无答案 ③ Metal 引擎需 depth 静态 KV buffer + mask-slot attention 隔离三件套。**行动: 不急训练,先做零成本探针——pass-1 hidden 读 pass-2 KV 的 reader accuracy(looped-lens/nnsight 工具链现成),不过线则整套方法对 2-pass 不成立**。探针已入队。
+- **社区扫描**: TensorFold 已内建 `inkling2_speculative`+`inkling2_loopcd`——读源码对标排入队;looped-lens 官方 interpretability 挑战赛在产 pass 分工数据(免费证据源);Rust sidecar memory adapter(outerreaches)与 engram 同方向可借鉴;HF 访问确认走 127.0.0.1:7897 代理可用。
+- **run8 DESIGN 成稿**(`~/dageno-modelbench/tinker-run8/DESIGN.md`): 3 臂矩阵——dimuon lr {3e-4,1e-3} 两臂 + adam 对照臂(分离 reward 改造 vs 优化器两个变量),判读标准预写死(Muon-RLVR 塌缩归零=lr 上限而非 reward hacking);reward 改造五件套(underthink correct-only 已实装,EMA 动态预算+accuracy 控制环+EOS 微奖励待实装,熵只监控)。成本估算 $4-6,发射前需用户预算确认。
