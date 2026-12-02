@@ -4889,3 +4889,24 @@ Verdict: runtime injection is the CORRECT design on quantized hardware, and its
 cost is minor. The one cheap improvement available: store injection tensors fp16
 (0.43→0.22GB/token, ~1% further gain). Priority: LOW — polish, not bottleneck.
 The pass reduction itself is the entire win and it is already captured.
+
+## DSA measurement prerequisite gap (2026-12-02 audit)
+
+The sanctioned zero-cost first step toward DSA/sparse-attention adaptation is:
+"measure whether pass-2 attention concentrates on positions pass-1 already wrote/
+attended" (determines whether GLM-5.4-style shared-index sparse attention can be
+adaptation-trained, vs prefill pass-skip being the better direction).
+
+Audit finding: the required instrumentation DOES NOT EXIST. INK_TRACE_EXPERTS only
+captures expert routing (topk ids); attention weights are computed inside fused
+Metal kernels and never exported. Measuring pass-overlap of attention mass needs
+a new debug path:
+- per-position softmax weights for a few probe rows (global-attn layers suffice:
+  L11/L17 in-loop + L23 post — 3 layers x 2 passes x ~ctx positions x 8 heads fp16)
+- or cheaper: top-K attention positions per pass per row (K=32), overlap counted
+  on CPU. At decode this is tiny data.
+Design constraint: must not disturb the production kernel path — a compile-time
+debug kernel writing to a side buffer, gated behind INK_ATTN_TRACE=<file>.
+Estimated work: half a day of Metal kernel work. Sequencing: AFTER the current
+bench chain verdicts land (LoopBridge canonical + interaction), since it is a
+research measurement not a production change.
