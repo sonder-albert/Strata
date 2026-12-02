@@ -4763,3 +4763,47 @@ Prime/gguf 双副本 34GB、noloop v1 全套 36GB（v2 已取代）、prime-step
 待验证（已排队串行）：gsm8k lb32/base33 n150 canonical 对照 + mmlu n500 双臂。
 证据边界：Cut-2 的 LoRA 注入是 runtime 版（每 token ~120-210MB 额外权重流量），
 论文"零开销"需 merged repack——当前净收益仍为正但非理论上限。
+
+## memwatch v4 freeze-guard calibration incident (2026-12-02 09:00-09:30)
+
+Context: user machine appeared to "reboot" at ~09:02 (actually a memory-freeze, not a
+real reboot — uptime was continuous). While adding protection, memwatch v2/v3
+produced a worse failure: the FREEZE-GUARD false-positive-killed benchmark
+engines repeatedly, wasting two hours and contaminating gsm8k lb32 leg1.
+
+Failure chain and exact root causes:
+
+1. v2 triggered on `vm_stat` "Pages free" < 1200MB or wired > 14GB. This is wrong:
+   macOS treats file-cache-backed pages as NOT free, so any big model load drives
+   "Pages free" to ~50-130MB even on a perfectly healthy system. Wired 14GB is
+   also normal for a single loaded serve instance (~12-13GB model + ~1-2GB base).
+2. Worse: multiple stale memwatch screen processes accumulated across restarts
+   (6 copies running simultaneously). `screen -S memwatch -X quit` only kills one
+   matching session; each restart attempt added another copy. The stale copies
+   ran the OLD v2 script from memory (runtime edits to the .sh file do not affect
+   already-running interpreters) and kept killing engines after v3/v4 was written.
+3. Consequence: gsm8k lb32 leg1 ran 0/150 coverage twice before the zombie
+   memwatch processes were found and killed.
+
+v4 design (now single instance, verified exactly-one-copy):
+- guard 1 (unchanged): kill any single python/strata-inkling/torch process with
+  RSS > 18GB — catches runaway weight loaders.
+- guard 2: use memory_pressure "System-wide free percentage" as the ONLY freeze
+  signal; trigger requires pct < 5% sustained for 3 consecutive 5s samples.
+  Calibrated readings: idle 71-83%, one model loaded 44-47%, real freeze <5%.
+- NEVER use vm_stat "Pages free" as a trigger on macOS.
+
+Operational rules added:
+- Exactly one memwatch: before starting, `pgrep -f memwatch.sh` must return
+  empty; never trust `screen -ls` alone because orphaned login/zsh children
+  survive screen death.
+- Exactly one bench screen: use unique screen names per launch (lbfull-vN),
+  and after killing a screen ALSO pgrep the script name — orphaned script
+  processes outlive their screen and keep launching legs (this is how four
+  benchmark legs ended up racing concurrently at 09:11).
+- Never sed-edit a runner script that may still be executing: zsh reads scripts
+  lazily by byte offset, so edits corrupt in-flight execution.
+
+Verification: exactly one memwatch (pid chain), exactly one lbfull-v6 screen,
+leg2 gsm8k base33 running cleanly with engine uptime > 3min and zero
+freeze-guard events since the zombies were cleared.
