@@ -1381,6 +1381,116 @@ kernel void ink_relpos_gqa_splitk(
     }
 }
 
+// ============================================================================
+// LoopBridge KV fold (research/loopbridge-port/fold_ref.py mathematical contract)
+//
+// Fires once per slot at the prefill -> decode boundary (see ink_metal_runner.h).
+// For the two in-loop GLOBAL layers (physical L11/L17) the decode-pass-k KV rows of
+// the prompt range are rebuilt from all three prefill passes:
+//     out_k = in[j(k)] + sum_p in[p] @ delta[k][off][slot(p)]
+// with tail pairing j(k) = k + 1 for m=3/n=2 and slot(p) = max_m - m_cur + p (= p here).
+// Every output row depends ONLY on the same row of the three input passes, so the fold
+// is row-local: inputs are staged into threadgroup memory BEFORE any write, which makes
+// the in-place overwrite of the pass-0/pass-1 slots race-free. Buffers are pre-offset on
+// the host to the [slot] slice; row r is at (r * INK_NKV + h) * INK_HD.
+//
+// Weight tensors are transposed at load time to [k][off][p][h][i][o] (innermost = output
+// channel), so each thread streams its own contiguous weight column. fp16 cache storage,
+// fp32 accumulation, fp16 store (tolerances per golden_meta.json).
+//
+// grid.x = ceil(fold_rows / rows_per_tg)  grid.y = INK_NKV (one head per TG row)  128 threads
+// ============================================================================
+kernel void ink_kfold_loop(
+    device half* kc0   [[buffer(0)]],   // K cache pass-0 slice [rows, INK_NKV, INK_HD]
+    device half* kc1   [[buffer(1)]],   // K cache pass-1 slice
+    device half* kc2   [[buffer(2)]],   // K cache pass-2 slice
+    device half* vc0   [[buffer(3)]],
+    device half* vc1   [[buffer(4)]],
+    device half* vc2   [[buffer(5)]],
+    device const float* wkT  [[buffer(6)]],   // [2][2][3][INK_NKV][INK_HD in][INK_HD out] transposed
+    device const float* wvT  [[buffer(7)]],   // same layout
+    constant int& rows_total [[buffer(8)]],
+    constant int& rows_per_tg [[buffer(9)]],
+    constant int& off_idx    [[buffer(10)]],  // 0 = L11, 1 = L17
+    threadgroup float* tgm   [[threadgroup(0)]],
+    uint2 tgp [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    const int h = int(tgp.y);
+    // staging layout: [kv 0/1][pass 0..2][i 0..127]
+    threadgroup float* xk = tgm;                        // 3 * INK_HD
+    threadgroup float* xv = tgm + 3 * INK_HD;           // 3 * INK_HD
+    const int r0 = int(tgp.x) * rows_per_tg;
+    const int r1 = min(rows_total, r0 + rows_per_tg);
+    for (int rr = r0; rr < r1; ++rr) {
+        const size_t row_off = ((size_t)rr * INK_NKV + h) * INK_HD;
+        for (int p = 0; p < 3; ++p) {
+            device half* kb = (p == 0) ? kc0 : ((p == 1) ? kc1 : kc2);
+            device half* vb = (p == 0) ? vc0 : ((p == 1) ? vc1 : vc2);
+            xk[p * INK_HD + tid] = float(kb[row_off + tid]);
+            xv[p * INK_HD + tid] = float(vb[row_off + tid]);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (int k = 0; k < 2; ++k) {
+            // wkT index: (((k*2 + off_idx)*3 + p)*INK_NKV + h)*INK_HD*INK_HD + i*INK_HD + o(=tid)
+            const size_t wk0 = (((size_t)(k * 2 + off_idx) * 3) * INK_NKV + h) * (INK_HD * INK_HD) + tid;
+            const size_t wv0 = wk0;
+            float ak = 0.0f, av = 0.0f;
+            for (int p = 0; p < 3; ++p) {
+                const size_t wp = wk0 + (size_t)p * INK_NKV * INK_HD * INK_HD;
+                const size_t wpv = wv0 + (size_t)p * INK_NKV * INK_HD * INK_HD;
+                for (int i = 0; i < INK_HD; ++i) {
+                    ak += xk[p * INK_HD + i] * wkT[wp + (size_t)i * INK_HD];
+                    av += xv[p * INK_HD + i] * wvT[wpv + (size_t)i * INK_HD];
+                }
+            }
+            const int j = k + 1;   // tail pairing j(k) = m - n + k = 3 - 2 + k
+            const half ok = half(xk[j * INK_HD + tid] + ak);
+            const half ov = half(xv[j * INK_HD + tid] + av);
+            device half* kdst = (k == 0) ? kc0 : kc1;
+            device half* vdst = (k == 0) ? vc0 : vc1;
+            kdst[row_off + tid] = ok;
+            vdst[row_off + tid] = ov;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+}
+
+// Post-loop coda global (physical L23): ONE shared KV copy across passes (the coda layers
+// run once per step). The fold applies the k_post map in place; row-local dependency +
+// threadgroup staging makes the in-place update race-free, same as ink_kfold_loop.
+// k_post/v_post are transposed at load time to [h][i][o].
+kernel void ink_kfold_post(
+    device half* kc         [[buffer(0)]],   // K cache slice [rows, INK_NKV, INK_HD]
+    device half* vc         [[buffer(1)]],
+    device const float* wkT [[buffer(2)]],   // [INK_NKV][INK_HD in][INK_HD out] transposed
+    device const float* wvT [[buffer(3)]],
+    constant int& rows_total [[buffer(4)]],
+    constant int& rows_per_tg [[buffer(5)]],
+    threadgroup float* tgm  [[threadgroup(0)]],
+    uint2 tgp [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    const int h = int(tgp.y);
+    threadgroup float* xk = tgm;              // INK_HD
+    threadgroup float* xv = tgm + INK_HD;     // INK_HD
+    const int r0 = int(tgp.x) * rows_per_tg;
+    const int r1 = min(rows_total, r0 + rows_per_tg);
+    for (int rr = r0; rr < r1; ++rr) {
+        const size_t row_off = ((size_t)rr * INK_NKV + h) * INK_HD;
+        xk[tid] = float(kc[row_off + tid]);
+        xv[tid] = float(vc[row_off + tid]);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        const size_t w0 = (size_t)h * INK_HD * INK_HD + tid;
+        float ak = 0.0f, av = 0.0f;
+        for (int i = 0; i < INK_HD; ++i) {
+            ak += xk[i] * wkT[w0 + (size_t)i * INK_HD];
+            av += xv[i] * wvT[w0 + (size_t)i * INK_HD];
+        }
+        kc[row_off + tid] = half(xk[tid] + ak);
+        vc[row_off + tid] = half(xv[tid] + av);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+}
+
 // Merge S_PARTS=8 splits + exact deferred attention sink + sigmoid(gate)
 // grid (M, 24, 1), 128 threads
 kernel void ink_relpos_gqa_splitk_reduce(

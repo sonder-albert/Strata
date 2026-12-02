@@ -170,6 +170,8 @@ struct InkMetalRunner {
     mtl::Pipeline p_relpos_gqa, p_relpos_gqa_splitk, p_relpos_gqa_splitk_red, p_relpos_tree_gqa_splitk;
     mtl::Pipeline p_attn_tap_ref;  // INK_ATTN_TAP: debug-only attention-probability tap
     mtl::Pipeline p_router_topk8, p_router_topk8_plan_m1, p_softcap, p_argmax_rows, p_argmax_prob;
+    // LoopBridge KV fold (Cut-1): in-loop global remap (L11/L17) + post-loop coda remap (L23).
+    mtl::Pipeline p_kfold_loop, p_kfold_post;
 
     mtl::Pipeline p_dsp_mix, p_dsp_ctx_kv, p_dsp_ctx_kv_tree, p_dsp_ctx_kv_tree_commit, p_dsp_init_bf16, p_dsp_init_q8;
     mtl::Pipeline p_dsp_qk_rope, p_dsp_attn, p_dsp_swiglu;
@@ -264,6 +266,18 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
     size_t ctrlgate_pair_bytes(int kind, int ll, int pass_slot) const {
         return ((size_t)((kind * 12 + ll) * 2 + pass_slot) * 2) * 2304 * 4;
     }
+    // LoopBridge (opt-in, INK_LOOPBRIDGE=<adapter.safetensors>): cross-pass KV fold maps,
+    // loaded fp32 and transposed at load time to [k][off][p][h][i][o] (loop) / [h][i][o]
+    // (post) so the fold kernels stream contiguous weight columns. Allocated only when the
+    // adapter loads; with INK_LOOPBRIDGE unset there are zero extra dispatches and zero
+    // extra state traffic (same bit-identity pattern as ctrlgate).
+    mtl::Buffer b_lb_kloop, b_lb_vloop, b_lb_kpost, b_lb_vpost;
+    int has_loopbridge = 0;
+    std::string lb_adapter_path;
+    // per-slot fold lifecycle: seen_prefill = the slot has contributed >1 token in a
+    // non-tree step (i.e. a real prompt prefill happened); folded = the one-shot
+    // prefill->decode KV fold already ran. Both reset in reset_slot().
+    std::vector<uint8_t> lb_seen_prefill, lb_folded;
     mtl::Buffer b_q, b_k_raw, b_v_raw, b_k, b_v, b_r, b_kd_taps, b_vd_taps;
     mtl::Buffer b_sinks, b_gate_attn, b_attn_out, b_attn_part_o, b_attn_part_ml, b_wo_raw, b_wo;
     mtl::Buffer b_attn_tap, b_attn_tap_sink;   // INK_ATTN_TAP: [8 slots, 8 rows, 24 heads, swa_ring] fp32 probs
@@ -446,6 +460,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         p_add                 = cx->pipeline(lib_ops, "ink_add");
         p_axpby_lcd           = cx->pipeline(lib_ops, "ink_axpby_lcd");
         p_copy_f32            = cx->pipeline(lib_ops, "ink_copy_f32");
+        p_kfold_loop          = cx->pipeline(lib_ops, "ink_kfold_loop");
+        p_kfold_post          = cx->pipeline(lib_ops, "ink_kfold_post");
         p_sconv4_multi        = cx->pipeline(lib_ops, "ink_sconv4_multi");
         p_sconv4_attn_res     = cx->pipeline(lib_ops, "ink_sconv4_attn_res");
         p_moe_red8_sconv_add  = cx->pipeline(lib_ops, "ink_moe_red8_sconv_add");
@@ -694,6 +710,53 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 if (!load_ctrlgate_bias(bias_path, berr)) {
                     err = "ctrlgate-bias: " + berr;
                     return false;
+                }
+            }
+        }
+
+        // LoopBridge KV fold sidecar (opt-in): INK_LOOPBRIDGE=<safetensors> with the four
+        // kv_maps tensors of the LoopBridge adapter (kv_maps.k_loop.2 [2,2,3,8,128,128],
+        // kv_maps.v_loop.2, kv_maps.k_post.2 [1,8,128,128], kv_maps.v_post.2, all F32).
+        // Once loaded, every prefill->decode transition of a slot triggers the one-shot
+        // cross-pass KV fold + SWA/ShortConv tail-pairing copy (see emit_loopbridge_fold).
+        // fp16 KV only: fp8 stores would lose the fp32-accumulate contract, so fp8 + an
+        // explicit adapter is a hard error instead of a silent quality regression.
+        lb_seen_prefill.assign((size_t)max_slots, 0);
+        lb_folded.assign((size_t)max_slots, 0);
+        {
+            std::string lb_path;
+            if (const char* e = std::getenv("INK_LOOPBRIDGE")) lb_path = e;
+            if (!lb_path.empty()) {
+                if (kv_fp8) {
+                    err = "loopbridge: INK_LOOPBRIDGE requires fp16 KV cache (kv_fp8 mode unsupported)";
+                    return false;
+                }
+                if (c.num_passes != 3 || c.n_kv != 8 || c.head_dim != 128 ||
+                    (c.core_end - c.core_start) != 12) {
+                    err = "loopbridge: adapter contract is fixed-3-pass, 12-layer loop core, n_kv=8, head_dim=128";
+                    return false;
+                }
+                {
+                    // The adapter's k_loop off dimension is sized for exactly TWO in-loop
+                    // globals (L11->0, L17->1) and the post map for coda globals (L23).
+                    int inloop_g = 0, post_g = 0;
+                    for (int ip = c.core_start; ip < c.core_end; ++ip) if (!c.is_swa[ip]) ++inloop_g;
+                    for (int ip = c.core_end; ip < c.n_phys; ++ip) if (!c.is_swa[ip]) ++post_g;
+                    if (inloop_g != 2 || post_g != 1) {
+                        err = "loopbridge: layer pattern mismatch (want exactly 2 in-loop + 1 post-loop global; got " +
+                              std::to_string(inloop_g) + "/" + std::to_string(post_g) + ")";
+                        return false;
+                    }
+                }
+                std::string lberr;
+                if (!load_loopbridge_adapter(lb_path, lberr)) {
+                    err = "loopbridge: " + lberr;
+                    return false;
+                }
+                if (!std::getenv("INK_DECODE_PASSES") || std::atoi(std::getenv("INK_DECODE_PASSES")) != 2) {
+                    std::fprintf(stderr, "[ink loopbridge] WARNING: INK_DECODE_PASSES is not 2 - the fold rebuilds pass-0/1 KV "
+                                 "but decode still runs %d passes; pass-2 decode reads unfolded prefill rows. "
+                                 "Set INK_DECODE_PASSES=2 for the trained m=3/n=2 contract.\n", c.num_passes);
                 }
             }
         }
@@ -1093,6 +1156,124 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             std::memset(sc_hist_attn[v].as<uint8_t>() + (size_t)s * sc_d, 0, sc_d);
             std::memset(sc_hist_mlp[v].as<uint8_t>() + (size_t)s * sc_d, 0, sc_d);
         }
+        // A fresh sequence re-prefills from scratch: the fold must fire again at the new
+        // prefill->decode boundary.
+        if ((int)lb_seen_prefill.size() > s) lb_seen_prefill[s] = 0;
+        if ((int)lb_folded.size() > s) lb_folded[s] = 0;
+    }
+
+    // LoopBridge one-shot fold emit (Cut-1). Pushed at the head of the first decode-phase
+    // step's dispatch stream for the slot; the math contract is fold_ref.py exactly:
+    //   - in-loop globals (phys L11/L17 -> off 0/1): pass-k rows of the prompt range become
+    //     in[j(k)] + sum_p in[p] @ delta[k][off][p], tail pairing j(k) = k+1 (m=3, n=2);
+    //     row-local in-place, inputs staged in threadgroup memory before writes.
+    //   - post-loop global (phys L23): shared KV remapped in place with k_post[0]/v_post[0].
+    //   - SWA loop layers + ALL loop-core ShortConv histories: plain copy pass-1 -> pass-0,
+    //     then pass-2 -> pass-1 (never clobbering a not-yet-read source, since dst < src).
+    // Prelude/coda states are pass-independent and untouched.
+    // fold_rows = number of prefilled positions for this slot (= pos of the triggering
+    // step's first token of the slot).
+    void emit_loopbridge_fold(std::vector<mtl::Dispatch>& ds, int slot, int fold_rows) {
+        const auto& c = mod->man.c;
+        const int clen = c.core_end - c.core_start;
+        const int nkv_hd = c.n_kv * c.head_dim;   // 1024 elements per KV row
+        const int rows_per_tg = 8;
+        const uint32_t gx = (uint32_t)((fold_rows + rows_per_tg - 1) / rows_per_tg);
+
+        auto slice_off = [&](const mtl::Buffer& buf, int stride_rows, int elem_bytes) -> size_t {
+            return (size_t)slot * (size_t)stride_rows * (size_t)nkv_hd * (size_t)elem_bytes;
+        };
+        // SWA KV slot slices are contiguous [stride, n_kv*head_dim] fp16.
+        auto push_copy_bytes = [&](const mtl::Buffer& src, size_t soff, const mtl::Buffer& dst, size_t doff, size_t nbytes) {
+            mtl::Dispatch d;
+            d.p = &p_copy_f32;
+            const int n_floats = (int)(nbytes / 4);
+            d.grid[0] = (uint32_t)((n_floats + 255) / 256);
+            d.tg[0] = 256;
+            d.args = {mtl::Arg::B(src, soff), mtl::Arg::B(dst, doff), mtl::Arg::V(n_floats)};
+            ds.push_back(std::move(d));
+        };
+
+        int g_idx = 0;   // running index over in-loop global layers (0 = L11, 1 = L17)
+        for (int li = 0; li < clen; ++li) {
+            const int ip = c.core_start + li;
+            const int v0 = c.core_start + li;             // pass-0 visit
+            const int v1 = v0 + clen;                     // pass-1 visit
+            const int v2 = v1 + clen;                     // pass-2 visit
+            if (!c.is_swa[ip]) {
+                // Global in-loop layer: cross-pass linear fold for K and V.
+                const int stride = visit_kv_stride[v0];
+                const size_t so0 = slice_off(kv_k[v0], stride, 2);
+                const size_t so1 = slice_off(kv_k[v1], stride, 2);
+                const size_t so2 = slice_off(kv_k[v2], stride, 2);
+                const size_t vo0 = slice_off(kv_v[v0], stride, 2);
+                const size_t vo1 = slice_off(kv_v[v1], stride, 2);
+                const size_t vo2 = slice_off(kv_v[v2], stride, 2);
+                mtl::Dispatch d;
+                d.p = &p_kfold_loop;
+                d.grid[0] = gx; d.grid[1] = (uint32_t)c.n_kv;
+                d.tg[0] = 128;
+                d.tg_mem = (uint32_t)(2 * 3 * 128 * sizeof(float));
+                int rt = fold_rows;
+                int rpt = rows_per_tg;
+                int oi = g_idx;
+                d.args = {mtl::Arg::B(kv_k[v0], so0), mtl::Arg::B(kv_k[v1], so1), mtl::Arg::B(kv_k[v2], so2),
+                          mtl::Arg::B(kv_v[v0], vo0), mtl::Arg::B(kv_v[v1], vo1), mtl::Arg::B(kv_v[v2], vo2),
+                          mtl::Arg::B(b_lb_kloop), mtl::Arg::B(b_lb_vloop),
+                          mtl::Arg::V(rt), mtl::Arg::V(rpt), mtl::Arg::V(oi)};
+                ds.push_back(std::move(d));
+                ++g_idx;
+            } else {
+                // SWA loop layer: tail-pairing copy of the ring rows.
+                const int stride = visit_kv_stride[v0];   // swa_ring
+                const size_t ring_bytes = (size_t)stride * (size_t)nkv_hd * 2;
+                const size_t o0 = slice_off(kv_k[v0], stride, 2);
+                const size_t o1 = slice_off(kv_k[v1], stride, 2);
+                const size_t o2 = slice_off(kv_k[v2], stride, 2);
+                push_copy_bytes(kv_k[v1], o1, kv_k[v0], o0, ring_bytes);
+                push_copy_bytes(kv_k[v2], o2, kv_k[v1], o1, ring_bytes);
+                const size_t u0 = slice_off(kv_v[v0], stride, 2);
+                const size_t u1 = slice_off(kv_v[v1], stride, 2);
+                const size_t u2 = slice_off(kv_v[v2], stride, 2);
+                push_copy_bytes(kv_v[v1], u1, kv_v[v0], u0, ring_bytes);
+                push_copy_bytes(kv_v[v2], u2, kv_v[v1], u1, ring_bytes);
+            }
+            // ShortConv 3-lag history of every loop-core visit: tail-pairing copy.
+            const size_t sc_kv_floats = 3ull * (size_t)nkv_hd;
+            const size_t sc_d_floats  = 3ull * (size_t)c.hidden;
+            const size_t sc_kv_bytes = sc_kv_floats * 4;
+            const size_t sc_d_bytes  = sc_d_floats * 4;
+            push_copy_bytes(sc_hist_k[v1], (size_t)slot * sc_kv_bytes, sc_hist_k[v0], (size_t)slot * sc_kv_bytes, sc_kv_bytes);
+            push_copy_bytes(sc_hist_k[v2], (size_t)slot * sc_kv_bytes, sc_hist_k[v1], (size_t)slot * sc_kv_bytes, sc_kv_bytes);
+            push_copy_bytes(sc_hist_v[v1], (size_t)slot * sc_kv_bytes, sc_hist_v[v0], (size_t)slot * sc_kv_bytes, sc_kv_bytes);
+            push_copy_bytes(sc_hist_v[v2], (size_t)slot * sc_kv_bytes, sc_hist_v[v1], (size_t)slot * sc_kv_bytes, sc_kv_bytes);
+            push_copy_bytes(sc_hist_attn[v1], (size_t)slot * sc_d_bytes, sc_hist_attn[v0], (size_t)slot * sc_d_bytes, sc_d_bytes);
+            push_copy_bytes(sc_hist_attn[v2], (size_t)slot * sc_d_bytes, sc_hist_attn[v1], (size_t)slot * sc_d_bytes, sc_d_bytes);
+            push_copy_bytes(sc_hist_mlp[v1], (size_t)slot * sc_d_bytes, sc_hist_mlp[v0], (size_t)slot * sc_d_bytes, sc_d_bytes);
+            push_copy_bytes(sc_hist_mlp[v2], (size_t)slot * sc_d_bytes, sc_hist_mlp[v1], (size_t)slot * sc_d_bytes, sc_d_bytes);
+        }
+
+        // Post-loop coda globals (phys L23 for this model): one shared KV copy, in-place remap.
+        for (int ip = c.core_end; ip < c.n_phys; ++ip) {
+            if (c.is_swa[ip]) continue;
+            const int v = c.core_start + clen * c.alloc_passes + (ip - c.core_end);
+            const int stride = visit_kv_stride[v];
+            const size_t so0 = slice_off(kv_k[v], stride, 2);
+            const size_t vo0 = slice_off(kv_v[v], stride, 2);
+            mtl::Dispatch d;
+            d.p = &p_kfold_post;
+            d.grid[0] = gx; d.grid[1] = (uint32_t)c.n_kv;
+            d.tg[0] = 128;
+            d.tg_mem = (uint32_t)(2 * 128 * sizeof(float));
+            int rt = fold_rows;
+            int rpt = rows_per_tg;
+            d.args = {mtl::Arg::B(kv_k[v], so0), mtl::Arg::B(kv_v[v], vo0),
+                      mtl::Arg::B(b_lb_kpost), mtl::Arg::B(b_lb_vpost),
+                      mtl::Arg::V(rt), mtl::Arg::V(rpt)};
+            ds.push_back(std::move(d));
+        }
+        std::fprintf(stderr, "[ink loopbridge] fold emitted: slot=%d rows=%d (in-loop globals=%d, one-shot)\n",
+                     slot, fold_rows, g_idx);
     }
 
     // Snapshot / restore ShortConv states for a slot (needed for lossless speculative rollback!)
@@ -1461,6 +1642,41 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         const double tp_t0 = tprof ? mtl::now_s() : 0.0;
         std::vector<mtl::Dispatch> ds;
         ds.reserve(2400);
+
+        // LoopBridge one-shot prefill->decode fold (Cut-1): at the first decode-phase step
+        // a prefilled-but-not-yet-folded slot contributes to, prepend the KV fold + tail-copy
+        // dispatches so they complete before any attention of this step reads the rebuilt
+        // cache (default barrier=true serializes every dispatch in order).
+        //
+        // Trigger definition (spec: "cnt_p >1 -> 1 boundary", extended for speculative decode):
+        //   decodeish  = the slot contributes exactly one token in this non-tree step
+        //                (M==1 decode), OR this is a tree-verify step (verify rows are decode
+        //                work even though one slot contributes several rows);
+        //   seen_prefill = the slot contributed >1 tokens in some earlier non-tree step
+        //                (a real prompt prefill happened);
+        //   fold_rows  = step.pos of the slot's first token = the number of positions that
+        //                were fully written by prefill; rows beyond that are decode territory.
+        // A slot whose entire prompt fits one step never folds (len-1 prompts have no
+        // prefill rows). Multi-turn KV-reuse semantics are out of scope by design: any
+        // interleaved decode rows written before the fold would be transformed by the
+        // linear remap - the supported flow is prompt-prefill -> fold -> decode, which is
+        // what the serving stack produces per slot.
+        if (has_loopbridge) {
+            for (int si = 0; si < n_active_slots; ++si) {
+                const int s = as_p[si];
+                if (s < 0 || s >= max_slots) continue;
+                const bool decodeish = is_tree || cnt_p[si] == 1;
+                if (decodeish && lb_seen_prefill[s] && !lb_folded[s]) {
+                    int fold_rows = step.pos[off_p[si]];
+                    if (fold_rows > 0) {
+                        if (fold_rows > max_ctx) fold_rows = max_ctx;
+                        emit_loopbridge_fold(ds, s, fold_rows);
+                    }
+                    lb_folded[s] = 1;
+                }
+                if (!is_tree && cnt_p[si] > 1) lb_seen_prefill[s] = 1;
+            }
+        }
 
         auto copy_buf = [&](const mtl::Buffer& src, size_t src_off, const mtl::Buffer& dst, size_t dst_off, int n_floats) {
             // Simple copy via ink_add or direct? Use a tiny zero-overhead kernel or copy through ink_rms?
@@ -2802,19 +3018,44 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             const char* e = std::getenv("INK_PREFILL_PASSES");
             return e ? std::atoi(e) : 0;
         }();
-        if (prefill_passes_cfg >= 1 && prefill_passes_cfg < num_passes_eff && n_active_slots > 0) {
-            bool pure_prefill = true;
+        // A step is pure-prefill when every active slot contributes >1 NEW tokens. Tree
+        // verify steps never qualify: their rows are speculative decode work even when one
+        // slot contributes several tokens. This definition is shared by INK_PREFILL_PASSES
+        // and INK_DECODE_PASSES so the two directions never overlap on the same step.
+        bool pure_prefill_step = false;
+        if (!is_tree && n_active_slots > 0) {
+            pure_prefill_step = true;
             for (int si = 0; si < n_active_slots; ++si) {
-                if (cnt_p[si] <= 1) { pure_prefill = false; break; }
+                if (cnt_p[si] <= 1) { pure_prefill_step = false; break; }
             }
-            if (pure_prefill) num_passes_eff = prefill_passes_cfg;
-            if (pure_prefill) {
+        }
+        if (prefill_passes_cfg >= 1 && prefill_passes_cfg < num_passes_eff && pure_prefill_step) {
+            num_passes_eff = prefill_passes_cfg;
+            {
                 static bool pp_witness = [] {
                     std::fprintf(stderr, "[ink PREFILL-PASSES] reduced prefill passes active cfg=%d\n", prefill_passes_cfg);
                     return true;
                 }();
                 (void)pp_witness;
             }
+        }
+        // INK_DECODE_PASSES (Cut-0): independent loop-count for decode-phase steps (any
+        // step that is not pure prefill, including tree verify). This is the direction
+        // LoopBridge needs: prefill keeps the full trained m passes while decode runs n.
+        // Attention reads/writes stay inside the pass-0/1 core visits, so pass-2 slots
+        // simply retain their prefill rows - readable as the fold's inputs, never clobbered
+        // by decode. Default 0 = unchanged behavior.
+        static const int decode_passes_cfg = [] {
+            const char* e = std::getenv("INK_DECODE_PASSES");
+            return e ? std::atoi(e) : 0;
+        }();
+        if (!pure_prefill_step && decode_passes_cfg >= 1 && decode_passes_cfg < num_passes_eff) {
+            num_passes_eff = decode_passes_cfg;
+            static bool dp_witness = [] {
+                std::fprintf(stderr, "[ink DECODE-PASSES] reduced decode passes active cfg=%d\n", decode_passes_cfg);
+                return true;
+            }();
+            (void)dp_witness;
         }
 
         static const float lcd_w_cfg = [] {
@@ -2944,6 +3185,15 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         }
 
         // 4. Coda: physical layers 18..23 (visits 42..47)
+        // The coda layers run ONCE per step regardless of how many loop passes executed,
+        // and their KV/ShortConv state lives at the FIXED allocation-time visit numbering
+        // (core_start + alloc_passes*12 ..). The continuous `visit` counter only reaches
+        // those slots when num_passes_eff == num_passes == alloc_passes; with a reduced
+        // pass count (INK_DECODE_PASSES/INK_PREFILL_PASSES/INK_PASSES) the counter would
+        // drift into the unused high-pass core slots and the coda KV would land in the
+        // wrong per-pass storage. Anchor the numbering explicitly. At the default
+        // num_passes_eff == 3 this computes exactly the same 42..47 as before (bit-identical).
+        visit = c.core_start + c.alloc_passes * (c.core_end - c.core_start);
         for (int ip = c.core_end; ip < c.n_phys; ++ip) {
             run_visit(ip, visit++, 0, false);
         }
@@ -4798,6 +5048,131 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                          "(identity adapter) - output identical to baseline\n");
         }
         has_ctrlgate_bias = 1;
+        return true;
+    }
+
+    // Load the LoopBridge KV fold maps from the adapter sidecar safetensors. Expected keys
+    // (v2-48m export, fp32): kv_maps.k_loop.2 [2,2,3,8,128,128], kv_maps.v_loop.2 same,
+    // kv_maps.k_post.2 [1,8,128,128], kv_maps.v_post.2 same — see fold_ref.py for the math
+    // contract. Loop maps are transposed at load time from the training layout [k][off][p]
+    // [h][o][i] (out = in @ W, output row o) into [k][off][p][h][i][o] so each output-channel
+    // thread of the fold kernel streams one contiguous weight column; post maps likewise
+    // [h][o][i] -> [h][i][o]. Any schema deviation is fatal to init (explicit opt-in).
+    bool load_loopbridge_adapter(const std::string& path, std::string& err) {
+        std::ifstream f(path, std::ios::binary);
+        if (!f) { err = "cannot open " + path; return false; }
+        uint64_t hlen = 0;
+        if (!f.read(reinterpret_cast<char*>(&hlen), 8) || hlen == 0 || hlen > (1u << 24)) {
+            err = path + ": bad safetensors header length";
+            return false;
+        }
+        std::string hjson((size_t)hlen, '\0');
+        if (!f.read(hjson.data(), (std::streamsize)hlen)) {
+            err = path + ": short header read";
+            return false;
+        }
+        hy4::JVal root;
+        try {
+            root = hy4::JsonParser(hjson.data(), hjson.size()).parse();
+        } catch (const std::exception& e) {
+            err = path + std::string(": header JSON parse failed: ") + e.what();
+            return false;
+        }
+        // fetch one tensor payload into a host fp32 vector after strict schema validation
+        auto fetch = [&](const char* key, const std::vector<int64_t>& want_shape,
+                         std::vector<float>& out) -> bool {
+            const hy4::JVal* info = root.get(key);
+            if (!info) { err = std::string(path) + ": missing tensor '" + key + "'"; return false; }
+            const hy4::JVal* dt = info->get("dtype");
+            if (!dt || dt->str() != "F32") {
+                err = std::string(path) + ": " + key + " dtype must be F32";
+                return false;
+            }
+            const hy4::JVal* sh = info->get("shape");
+            if (!sh || sh->size() != (int)want_shape.size()) {
+                err = std::string(path) + ": " + key + " rank mismatch";
+                return false;
+            }
+            size_t numel = 1;
+            for (size_t i = 0; i < want_shape.size(); ++i) {
+                if ((*sh)[(int)i].i() != want_shape[i]) {
+                    err = std::string(path) + ": " + key + " shape mismatch";
+                    return false;
+                }
+                numel *= (size_t)want_shape[i];
+            }
+            const hy4::JVal* offs = info->get("data_offsets");
+            if (!offs || offs->size() != 2 || (uint64_t)((*offs)[1].i() - (*offs)[0].i()) != numel * 4) {
+                err = std::string(path) + ": " + key + " data size mismatch";
+                return false;
+            }
+            const uint64_t begin = (uint64_t)(*offs)[0].i();
+            out.resize(numel);
+            f.seekg((std::streamoff)(8 + hlen + begin), std::ios::beg);
+            if (!f.read(reinterpret_cast<char*>(out.data()), (std::streamsize)(numel * 4))) {
+                err = std::string(path) + ": short data read for " + key;
+                return false;
+            }
+            return true;
+        };
+
+        constexpr int H = 8, DD = 128;
+        constexpr size_t kLoopNumel = (size_t)2 * 2 * 3 * H * DD * DD;   // 6,291,456
+        constexpr size_t kPostNumel = (size_t)1 * H * DD * DD;           // 131,072
+        std::vector<float> kl, vl, kp, vp;
+        if (!fetch("kv_maps.k_loop.2", {2, 2, 3, 8, 128, 128}, kl)) return false;
+        if (!fetch("kv_maps.v_loop.2", {2, 2, 3, 8, 128, 128}, vl)) return false;
+        if (!fetch("kv_maps.k_post.2", {1, 8, 128, 128}, kp)) return false;
+        if (!fetch("kv_maps.v_post.2", {1, 8, 128, 128}, vp)) return false;
+
+        b_lb_kloop = cx->alloc(kLoopNumel * 4);
+        b_lb_vloop = cx->alloc(kLoopNumel * 4);
+        b_lb_kpost = cx->alloc(kPostNumel * 4);
+        b_lb_vpost = cx->alloc(kPostNumel * 4);
+        // transpose loop maps: src [k][off][p][h][o][i] -> dst [k][off][p][h][i][o]
+        auto transpose_loop = [&](const std::vector<float>& src, mtl::Buffer& dst) {
+            float* d = dst.as<float>();
+            for (int k = 0; k < 2; ++k)
+                for (int off = 0; off < 2; ++off)
+                    for (int p = 0; p < 3; ++p)
+                        for (int h = 0; h < H; ++h)
+                            for (int o = 0; o < DD; ++o)
+                                for (int i = 0; i < DD; ++i) {
+                                    const size_t sidx = ((((size_t)(k * 2 + off) * 3 + p) * H + h) * DD + o) * DD + i;
+                                    const size_t didx = ((((size_t)(k * 2 + off) * 3 + p) * H + h) * DD + i) * DD + o;
+                                    d[didx] = src[sidx];
+                                }
+        };
+        transpose_loop(kl, b_lb_kloop);
+        transpose_loop(vl, b_lb_vloop);
+        // transpose post maps: src [1][h][o][i] -> dst [h][i][o]
+        auto transpose_post = [&](const std::vector<float>& src, mtl::Buffer& dst) {
+            float* d = dst.as<float>();
+            for (int h = 0; h < H; ++h)
+                for (int o = 0; o < DD; ++o)
+                    for (int i = 0; i < DD; ++i) {
+                        const size_t sidx = ((size_t)h * DD + o) * DD + i;
+                        const size_t didx = ((size_t)h * DD + i) * DD + o;
+                        d[didx] = src[sidx];
+                    }
+        };
+        transpose_post(kp, b_lb_kpost);
+        transpose_post(vp, b_lb_vpost);
+
+        float amax = 0.0f;
+        size_t nonzero = 0;
+        for (float x : kl) { amax = std::max(amax, std::fabs(x)); if (x != 0.0f) ++nonzero; }
+        std::fprintf(stderr, "[ink loopbridge] adapter loaded: %s "
+                     "(kv_maps k/v loop [2,2,3,8,128,128] + k/v post [1,8,128,128] fp32, %.1f MiB, "
+                     "k_loop |w|max=%.6f nonzero=%zu/%zu)\n",
+                     path.c_str(), 2.0 * (kLoopNumel + kPostNumel) * 4 / (1024.0 * 1024.0),
+                     (double)amax, nonzero, kLoopNumel);
+        if (nonzero == 0) {
+            std::fprintf(stderr, "[ink loopbridge] WARNING: all-zero k_loop table "
+                         "(identity fold) - decode output equals the training-free control\n");
+        }
+        has_loopbridge = 1;
+        lb_adapter_path = path;
         return true;
     }
 
