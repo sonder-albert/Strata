@@ -794,3 +794,9 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **修复(v2 已部署生效)**:`tools/throttle2.sh` — PAUSE<40% / RESUME>55%×3样本 / 2s 采样 / 单 worker 8GB RSS 硬顶;仍然只 SIGSTOP 不杀,零进度损失。阈值反推原则:**必须在压缩器饱和点之前介入**,而不是在内存耗尽点附近介入。
 - **结构性缓解**:step50 是候选链最后一个 merge,此后无 19.5GB 级 CPU 重活,merge×eval 撞车场景自然消失。若 v2 仍出现冻住迹象,下一步把 merge/pack 类任务硬调度到评测空窗期(读 canon/run5eval done marker 才放行)。
 - **链状态(14:25)**:leg5 mmlu lb32 落地 acc 29.6% / noparse 60.4% / term 0.61(第二次验证 termination collapse 签名);leg6 mmlu base33 运行中(壁钟 88min/腿);leg7 golden xcheck 在后。step30-45 packs 已齐,step50 merge 在 layer9(~20min 完工)。run7 双臂 step4  checkpoint 已存,loop_any 0.32-0.43 高位,anchor_loss 0.44-0.50,paid_spent=$0.00 确认免费层。
+
+## 2026-12-02 14:40 verrow 真空根因 + 成本表补测链武装
+
+- **verrow 历史 dump 全空的根因找到**:vf 成本目击行只在 **merged-verify 路径**发射,而该路径需要 ≥2 个并发 drafted slot——solo 流量走 fast path 永远不到达。冒烟实证:单请求 DONE 显示 drafts 54/54 全接受但 dump 0 字节。二进制无罪(vf witness 字符串在,sync 时间正确)。**这是"A/B 必须能失败"原则的又一次兑现:dspark_verrow_ab 两次跑都是 parallel-1 solo,从设计上就不可能产出 vf 行**。
+- **verrow_chain 已武装**(screen verrowchain,等 sf4_chain_done):parallel-4 混合流量探针(重复+自然交错,greedy+NO_AMAX 保 cand margin),落地后自动跑 dcut_costfit 产生 verify_ms[r] 测量表。判决键:vf 行数 ≥30 且 rows 分布有 spread,不足即测量失败如实上报。这解开 wave16e 未决矛盾(ctrlgate +23.8pp 接受率 vs +7% 墙钟 vs TPROF 分解不符),同时是 q73 EMAK 和 copy-prop 激活决策的成本前提。
+- **sf4_chain 已武装**(screen sf4chain,等 run5_eval_done):PR #7458 证据升级——mmlu n500(sq10-sf4trunk vs 已有 lb32/base33 同协议对照)+ niah 长上下文网格。补齐"只测短上下文"缺口,符合上游提交规则。
