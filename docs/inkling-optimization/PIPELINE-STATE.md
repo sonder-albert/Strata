@@ -810,3 +810,9 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
   LSA 适配设计(nanoattention Q4 latent sparse 参照)的正确立项时机 = CB server 扩容到 8 槽位之后,与
   nvfp4/连续性优化同批。在此之前任何 swa→dsa 工作都是负收益投入——既往 negative 判决的定量解释闭环。
 - 连带结论:prefill 压缩(yoco/CED)的收益域同样偏长上下文,但 pass-skip 的收益域在**任何上下文**(省的是整层计算不是 KV)——prefill pass-skip 优先级不变,高于 DSA。
+
+## 2026-12-02 14:52 候选链完工 + throttle 边界案例(手动 resume 规则)
+
+- **5 个候选 checkpoint packs 全部就位**(step30/35/40/45/50 各 17.5GB,merged 目录逐出即删,磁盘纪律保持)。run5eval 的候选 gsm8k+loopstress 网格只欠 GPU 队列顺位。
+- **throttle v2 首个边界案例**:merge 收尾阶段写磁盘等内存回收,RSS 只剩 15MB 但 memory_pressure 卡在 20-24% —— 按阈值永不 resume,形成事实死锁(不是真死锁:等 mmlu 腿结束内存回落自然解锁,但浪费 30min)。**手动 resume 规则:worker RSS < 100MB 且输出接近完成(日志进度 >90%)时,内存压力的主要来源不是该 worker 的活页而是它已写出的 page cache —— 继续暂停它反而延长沙场,直接 SIGCONT 并在 throttle.log 记 MANUAL-RESUME**。执行后 50 秒内 merge+pack 完工,内存反而回升到 44%(文件句柄关闭触发 cache 回收)。
+- **内存结构认知更新**:M1 Max 32GB 里 wired 14.6GB 大头是 GPU 驱动+活跃 Metal 工作集,压缩器 644k 页(~10GB)是 file-backed page cache 被压缩的结果——eval 进行中这部分基本不可回收,memory_pressure 的"地板"在 eval 期间天然偏低,阈值标定要按"eval 进行中"为基线而不是空闲桌面为基线。
