@@ -850,3 +850,11 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - harvest_run7.sh 布防:双臂训练结束即自动下载 step12/16/20/24 适配器 → merge hf-noloop-v2 → pack,串行 pack-then-delete。
 - **磁盘预算修正**:全窗 8 packs(140GB)+进行中 merge(18GB)超 146GB 余量。**run7b 瘦身为单点 step24** —— 它是 lr 欠标定对照臂,训练 reward 轨迹本身已携带判决,canonical 确认只需一个代表点;省 52.5GB。这是"对照臂不需要候选选择"的一般规则实例。
 - 操作纪律执行:杀屏再改文件(等待循环内重启安全),未热编辑运行中脚本。
+
+## 2026-12-02 15:27 run7 全程判决(双臂 28/28,$0.00,收割链已自动启动)
+
+- **run7a adam**:最佳 reward +0.621@step16,think_tok 875-1400 黄金区抵达;但 step16 后 reward 缓降(0.62→0.29)且 anchor_loss 0.38→0.76 持续爬升——**run5 塌缩的弱化版在同一 reward 结构下复现**:方向对、但结构本身在 step16+ 持续侵蚀基座。28 步内没到 run5 的 0.11 深度,只因为步数砍半。
+- **run7b dimuon**:28 步全程未转正(最佳 -0.029@step14),think_tok 始终 2500+ 压不动。结合官方文档(dimuon 需 10-100× adam lr),归因为 lr 欠标定非方法失败。
+- **塌缩归因终审**:adam 臂在相同 reward 结构下同样呈现 step16+ 的 reward 衰减+anchor 漂移 → **塌缩主因是 reward 结构(过压缩无下限惩罚),不是优化器**。优化器维度只影响学习速率。run8 双重处方确认:(1) dimuon lr 扫描 {3e-4,1e-3,3e-3};(2) reward 结构修改升级回第一批——think_tok 软带下限(防止压穿)或 anchor 权重随步数递增。
+- **anchor 哨兵验证**:run7a 全程最高 0.761,远低于 1.2 哨兵线——28 步预算内哨兵不会误触发,参数合理。
+- 收割链已自动启动(step12 下载中)。**zsh 单词分割坑被捉**:`for STEP in $STEPS` 在 zsh 下不分割变量,run7a checkpoint 全跳过;shell 链脚本一律用 bash 跑,已在脚本头修正。
