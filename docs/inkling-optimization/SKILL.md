@@ -5245,3 +5245,31 @@ Conclusions:
    (real chains have correlated positions); treat 5.09 as an upper bound. A direct
    mean_step measurement on ctrlgate traffic belongs in the ctrlgate evidence pack
    (serve logs already carry drafts counters per request — arithmetic, no new runs).
+
+## Wave 16c — LoopFill (2611.19649) adjudicated: training-free loop-spec death confirmed a FOURTH time (2026-12-02 14:00)
+
+LoopFill (Zhu/Huang/Zhao/You, UIUC): combines multi-token suffix drafts + shallow-loop
+predictions in ONE draft tree, training-free, claims 5.85× on Ouro-2.6B / 5.13× on
+Huginn-3.5B over greedy, beating LoopAhead. Surveyed because both halves exist in our
+tree (copy-prop suffix matcher + shallow readout probes).
+
+Two independent kill shots, either sufficient alone:
+1. **Shallow-loop half**: presupposes all-depth supervision. Inkling shallow readout
+   measured 2.13% agreement with final output (wave record) — the paper's own carrier
+   models (Ouro/Huginn) are exactly the all-depth-supervised family the whole literature
+   depends on. Same structural gate that killed LoopAhead/LoopSkim/Floodgates for us.
+2. **Suffix-draft half**: this is copy-prop with extra steps. Our measured traffic:
+   26% of requests have ANY live proposal, covering 0.9% of decode steps; nanoattention's
+   independent real-workload fixture hit 22.8 tok/s with the same technique. Tree-merging
+   a dead draft source with a dead draft source does not resurrect either.
+
+The ONE transferable idea: their **pipeline admission rule** — a token can enter the
+shared-block batch as soon as ANY draft source extends it, rather than waiting for the
+pipeline depth. Architecture-neutral scheduling logic, relevant only inside the
+dflash2-retrain lane (trained drafter). Filed under draft-alignment design references,
+same as LoopAhead before it. No implementation action.
+
+Meta: the training-free loop-spec family is now quadruply adjudicated dead for Inkling
+(LoopAhead-trained, LoopAhead-free, Floodgates, LoopFill). One-Loop Inference
+(2611.37142, learned state-prediction) remains the only live paper direction in the
+pass-reduction space, and it is a TRAINING lane.
