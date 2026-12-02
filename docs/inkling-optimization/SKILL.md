@@ -5356,3 +5356,20 @@ is running now and is the only fair control. Even before it lands, the direction
 is consistent with the gsm8k verdict: pass-reduction damage on mmlu is at least as
 severe as on math, and it manifests as termination collapse (rambling past the
 answer extraction window) — same starvation signature, second bench family.
+
+## Wave 16h — run7 arms LAUNCHED: dimuon server-accepted, zero-cost confirmation (2026-12-02 14:10)
+
+Two facts that change the training-lane economics:
+1. **run5 cost exactly $0.00** — billing API audit (203 buckets, 219.8M tokens, all
+   $0.00 on the free tier). The "$10 top-up" is untouched headroom, and cost is NOT a
+   gate for free-tier GRPO at run5 scale. Balance precondition in run7 DESIGN dissolved.
+2. **Tinker server accepts DimuonOptimizerConfig for Inkling-2-Mini free tier** —
+   run7b-dimuon training client created cleanly (model_id issued at launch). The one
+   unverifiable boundary Jason flagged is closed by live evidence.
+
+run7 arms launched 14:08 (adam) / 14:15 (dimuon), both 28 steps, save-every-4 from
+step 12, anchor sentinel armed (3 consecutive rises past 1.2 → clean abort with state
+preserved), full trajectory harvesting to trajectories/. ETA ~53min/arm concurrent.
+Readout: collapse depth/timing comparison decides whether run5's step24-30 collapse
+was optimizer-amplified (muon family becomes default) or reward-structural (run8
+redesigns the length penalty).
