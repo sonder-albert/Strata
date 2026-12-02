@@ -988,3 +988,23 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **Chandrasekhar 魔搭线终判**：三实例 API 持续 Stopped，启动有验证码无法自动化，
   **需用户在魔搭控制台手动点启动一次**；机器侧已全自动就绪（transformers>=5.25 依赖修复
   已推 ms-relay ec67246，断点续跑+NAS checkpoint 同步已实现，vigil 会自动接管）。
+
+## 2026-12-02 18:15 Colab engram 死刑判决 + A800 排序决策 + run8 adam 臂限流自动排队
+
+- **Colab T4 engram 物理死刑**（Ramanujan 显存账实锤）：bf16 48.9GB / fp8 24.5GB / NF4 26GB+
+  全部超单 T4 15GB；CPU offload 超 VM RAM 12GB。叠加 rotation 15-20min 窗口 vs 62min
+  权重下载，ctrlgate 在 Colab 空转一天从未开始转换——**根因不是配置错误是物理不可能**。
+  Colab 已清理至零进程终态，supervisor 不再复活 ctrlgate。
+- **关键资产确认齐备**（engram 零阻塞项）：fp16 tables `engram-hy4-fp16/` 30GB 16/16
+  验证通过（lookup 冒烟确定性+非零率100%）；训练数据 4000 条已落 Mac
+  `colab/engram_train_texts.jsonl`；训练脚本 train_engram_cloud.py 为 80GB 卡设计
+  （fp8 experts + gradient checkpointing）。训练设计下限 = Kaggle T4×2 或 80GB 单卡。
+- **A800 排序决策（已指令 Gibbs）**：ctrlgate-v2 先跑完（交付近），engram 同实例接力
+  （资产上送准备立即开始不等训练结束）。engram 是 torch/transformers 脚本——若 A800
+  torch 平台禁令仍成立需评估 paddle 移植成本，**禁止擅自启动移植大工程，先报告**。
+- **run8 adam-control 臂被 Tinker 并发限流暂停**（"concurrent training clients rate limit
+  hit"）：free tier 同时最多 2 个训练客户端，dimuon-lo/mid 两臂占满。adam 臂会在任一
+  dimuon 臂完成后自动恢复（paused 状态由服务端管理，无需干预）。run7 两臂并行从未
+  触发——三臂并行首次撞上。已计入设计注释：要么串行接受延迟，要么下次发射改 2+1 批次。
+  dimuon 两臂 8/28 步，lo 臂 reward -0.52→-0.28、mid 臂 -0.49→-0.18 爬坡中，think_tok
+  2500-3100 未塌缩。
