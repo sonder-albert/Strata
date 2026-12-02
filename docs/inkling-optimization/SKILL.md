@@ -5471,3 +5471,31 @@ the eval queue will produce merged-verify row evidence that bears on (2).
 Corollary archival note: gsm8k acc comparisons ctrlgate 0.967 vs base 0.953 in the
 release bundle are unaffected — both legs ran with copy-prop off; the speedab cell
 is the only contaminated artifact.
+
+## LoopBridge fold ablation trio — DECISIVE (2026-12-02 23:05)
+
+gsm8k n=150, temp0.6/seed42, chat0.9, same engine/pool, coverage 1.0 everywhere:
+
+| leg | config | acc | tok/s |
+|-----|--------|-----|-------|
+| base33 | 3 passes, no fold | **0.94** | 40.0 |
+| lb32 | 2 passes + tf32-trained fold adapter | 0.58 | 48.7 |
+| tf32 | 2 passes, NO fold (pass-skip alone) | **0.067** | 54.5 |
+
+Ablation logic: tf32 isolates "just drop pass 3" from "fold + drop pass 3".
+- Pass-skip alone is catastrophic (6.7% — the model is trained end-to-end for
+  exactly 3 passes; pass 3 is not optional). tok/s 54.5 is the speedup ceiling
+  of the pass-skip family: +36% over base. This is the prize.
+- Fold rescues 6.7% -> 58%: the tf32-trained KV fold adaptation recovers most
+  of the quality but not nearly enough (-36pp vs base). Combined with the
+  length-stratified damage map (fold kills convergence behavior, 53/63 failures
+  are degeneration loops), the verdict is:
+  **pass-count reduction cannot ship as an inference-time trick at ANY quality
+  bar we accept. It must be trained INTO the model** (pass-2-distillation or
+  fold-integrated training). This is now the strongest argument for the run9
+  pass-count-aware RL design — reward must include a term for termination at
+  reduced pass count, since inference-side shortcuts are dead.
+- lb33noloop running now: fold at 3 passes (no skip) — the control that separates
+  "fold cost" from "skip cost". If lb33noloop also degrades materially vs base33,
+  the fold operation itself is lossy even without pass reduction, which would
+  weaken fold-integrated training designs too.
