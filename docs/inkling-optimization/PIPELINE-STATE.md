@@ -834,3 +834,7 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **run7b 的处理**:不改跑(改了就破坏 A/B 对照完整性)——它现在的身份从"dimuon 实验臂"变成"dimuon-lr-1e-4 欠训练对照臂",数据照样有信息量(证明 lr 敏感度)。
 - **run8 处方**:dimuon 臂 lr 扫描 {3e-4, 1e-3, 3e-3}(官方区间中段+两侧),预算优先级高于 reward 结构修改——adam 臂 run7 若 28 步无塌缩,reward 结构修改降级为第二批。
 - **Kaggle 云端 muon 换装交叉检查**:12-01 Sparrow 换装(payload Muon→Sparrow)时使用的 lr 是否也按 10-100× 标定?翻 payload 核对,若沿用了 adam 区间,云端 latentmoe/dsa/engram 全部有同样的欠训练风险——这是比 run8 更紧急的修正项。
+
+## 2026-12-02 15:20 kaggle payload lr 审计结论:无需修正
+
+- latentmoe/dsagraft/loopgate 三个 payload 的 Sparrow lr 默认全部 **3e-3**(args.lr 直接进 spectral 组),vec/小参数组走 AdamW lr×0.1=3e-4。与官方"muon 需 10-100× adamw"的标定关系自洽(以 adamw 典型 3e-5~3e-4 为基,3e-3 落在正确区间)。**云端换装无欠训练风险,15:15 的警报解除**。唯一欠标定的是 run7b 的 Tinker Dimuon 1e-4 单点——run8 lr 扫描处方不变。
