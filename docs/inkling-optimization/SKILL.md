@@ -5324,3 +5324,25 @@ scoped to batch-1 interactive decode where the arithmetic is trivially correct.
 Lesson upgraded to hub-level rule: **spec-decoding throughput claims require per-bucket
 verify cost decomposition; acceptance rate alone predicts nothing on batch-variable
 serving paths.**
+
+## Wave 16f — draftalign chain killed before burning GPU: sq10-dsparkft is already verdicted (2026-12-02 14:40)
+
+Caught a queued measurement leg that would have re-measured a dead artifact:
+sq10-dsparkft.strata is the v1 distill pack, and PIPELINE-STATE delta 4 (same day,
+07:30) already records its TERMINAL verdict at production load — live acceptance
+39.4% vs base 62.7%, coverage 20.5% vs 50.7%, DO NOT promote. The wave13g offline
+anchors (+41%) did not transfer to serve traffic (train/serve exposure mismatch —
+exactly why Draft-OPD exists). Re-measuring it would burn ~90min of the GPU serial
+chain to re-prove a negative.
+
+The draft-alignment lane state is therefore clean and simple:
+- v1 offline distill: dead end confirmed twice (offline-positive, production-negative)
+- ctrlgate bias is the production acceptance carrier (+23.8pp, batch-1-scoped speed win)
+- the only live forward path is **Draft-OPD** (on-policy distillation with
+  student-in-the-loop exposure) — a training-lane design task, queued behind
+  arch-adaptation per standing priority. No measurement legs needed until a retrained
+  drafter exists.
+
+Hub rule (third instance this week): **before arming any GPU leg, grep the pipeline-state
+for the artifact's existing verdict** — the chain queue is the scarcest resource and
+re-adjudication is waste by definition.
