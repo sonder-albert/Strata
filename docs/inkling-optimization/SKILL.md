@@ -5192,3 +5192,32 @@ Reinforces the publication frame: probe-protocol numbers (80% at n20 chat0.0 par
 were measuring a regime where short easy problems dominate; canonical parallel-4 long-gen
 exposes the starvation. Any future decode-pass-reduction attempt must be evaluated on
 long-tail problems specifically, not on accuracy aggregates alone.
+
+## Wave 16 — nanoattention v0.3.4 mine: LoopCD integration design + acceptance-gap evidence (2026-12-02 13:30)
+
+Full design in `loopcd-integration-design.md`. Headline findings:
+
+1. **LoopCD hidden-mode is the only free variant for us**: contrast on post-core residual
+   (copy 4.6KB at weak pass, one fused axpy at final pass). logits/logits-adaptive need a
+   second unembed read — only cheap with a fused dual-row kernel (their
+   `mk_bf16_linear_4x2_softcap_loopcd`); unfused it costs 15-25% decode at DRAM-bound.
+   Phase plan: hidden first, logits-adaptive deferred behind quality evidence.
+2. **Quality evidence is honest-mixed**: big wins are quantized-model noise correction
+   (linger Q3 85.9→96.5) and math-reasoning tails (AIME 61.9→73.3); MC-set gains are
+   noise-level (p≈1.0). Correct gate = gsm8k strict canonical on sq10, NOT mmlu.
+   nanoattention itself ships zero LoopCD quality numbers — implementation reference only.
+3. **Their dflash2 serve pipeline gets mean_step 4.64 vs our ~2.06**: token-identical
+   greedy parity with full verify. Whether the gap is drafter checkpoint vs verify
+   implementation is unknown — but it's a bandwidth-independent ~2× decode-speedup
+   existence proof. Their cache-transaction journal (per-layer sliding-slot journal,
+   lazy global invalidation) matches our merged-verify design; the gap is elsewhere.
+   TODO: isolate by running OUR dflash2 weights in a controlled acceptance measurement.
+4. **Their n-gram suffix-match speculation hit 22.8 tok/s on a real 5-turn workload** —
+   independent confirmation of our copy-prop finding (history drafting is workload-luck).
+   Do-not-copy list updated.
+5. **Q4-LSA reference impl exists for Inkling global layers** (block-pooled uint4 keys,
+   radix top-K selection, dense bypass <1.3K tokens) — the most complete open swa→dsa-class
+   implementation. Deferred: benefit onset is long-context, below CB-server priority.
+
+New user-facing facts for publication lane: with LoopCD-hidden + dflash2 both default-off
+pending measurement, the honest speed claim stays "31 tok/s base / 42 spec" on M1 Max.
