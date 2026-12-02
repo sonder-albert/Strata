@@ -909,3 +909,13 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **判决:这不是 canonical**。用户规则"测主流的bench测一轮"意味着完整覆盖;36% 抽样只能当指示值。按实测速率(~20s/q),500 题全程 ~2.8h。已排队 math500full 链(timecap 14400, cap 240min)接在 canon 链尾,产出 /tmp/math500_full_base.json。
 - **纪律固化**:带 timecap 的 eval harness 在判决前必须检查 coverage==1.0,timecap 截断是静默降采样,不是完成。canon 链其余腿(ifeval/mmlu/gsm8k)timecap 9600 的 gsm8k 历史腿 coverage 均 1.0,ifeval/mmlu 待落地后同样审计。
 - 指示性对照(非同 protocol 不可判):q31 时代 gsm8k strict 65.3-67.3% vs 现在 math500-L5 53%——难题档仍然是最弱环,与 run7 think_tok 塌缩甜点区证据一致(过压缩首先丢难题)。
+
+## 2026-12-02 16:55 wave47 调研子题1/2落地 + underthink correct-only 修正(规避文献实锤的 β-loop)
+
+- **McClintock wave47 子题 1/2 高质量落盘**(/Users/sonder/dageno-modelbench/analysis/survey-wave47.md)。直接改变 run8 设计的证据:
+  1. **Muon-in-RL lr**: Tinker 官方"dimuon 需 AdamW 的 10-100×";arXiv 2607.16169 工作点 30×;**arXiv 2605.19282 负面证据:vanilla Muon 在 RLVR 直接塌缩到零(NS 白化放大低 SNR 噪声)**——run8 若某臂 reward 归零,是 lr 上限证据而非 reward hacking。判读标准预写死:28 步无分化=整区偏低;reward 归零+噪声放大=越上限。
+  2. **ACOER(arXiv 2606.22716)实锤**: 错误答案带连续长度项 → GRPO 组内归一化 β-loop,8/8 塌缩;correct-only 塌缩率仅 17%。机制:wrong+short advantage 高于 correct+long,"宁可错也要短"正反馈。
+- **我们的实现踩坑了**: 16:25 落地的 underthink softband 对所有样本无差别惩罚——正是文献塌缩率 100% 的配置。**已修正为 correct-only**(quality≥0.7 gate 才施加,错误答案只由 quality=0 定价),inline checks 扩展验证"wrong+short 永不受罚"。
+- **修正后反事实复核**(run7a 真实轨迹):sweet-minus-short 组内奖励差 step8 -0.091→+0.008,step16 +0.052→**+0.125**,step27 -0.009→+0.030——方向全部翻转或增强,软带刹车的证据链在 correct-only 下保持成立。
+- **run8 reward 定稿新增三个待实装项**(ACOER 抄作业): ① EMA 动态预算归一化 B_t=max(B_min, 0.85·EMA_correct_len) ② accuracy 控制环(α 升 2%/降 5% 不对称,100 步窗,δ=0.02)——**最有性价比的单点防塌缩改动** ③ EOS/格式微奖励(DAPO-Seven: soft punish/overlong filter 无增益,格式+EOS 稳定有效)。熵方向:监控不加 Ent-Adv(已证伪),塌缩优先 KL-Cov token 级。
+- 全链纪律: lr 扫描三臂 rollout 温度严格固定(温度影响长度,arXiv 2602.20178)。
