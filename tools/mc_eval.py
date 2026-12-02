@@ -211,13 +211,18 @@ def main():
     print('%s accuracy: %.4f (%d/%d) noparse=%d cap_hit=%d/%d elapsed=%.0fs' % (
         args.bench, acc, correct, total, noparse, cap_hit, total, elapsed))
     out = args.out or ('/tmp/mc_%s.json' % args.bench)
-    with open(out, 'w') as f:
+    # atomic write: a crashed/interrupted leg must never leave a partial or
+    # stale-looking JSON at the canonical path (2026-12-02 stale-output trap:
+    # a dead leg's 09:13 leftover was almost read as the running leg's verdict).
+    tmp = out + '.tmp.%d' % os.getpid()
+    with open(tmp, 'w') as f:
         json.dump({'bench': args.bench, 'n': total, 'acc': acc, 'correct': correct,
                    'noparse': noparse, 'cap_hit': cap_hit, 'termination_rate': 1 - cap_hit / max(1, total),
                    'elapsed': elapsed, 'model': MODEL,
                    'shots': args.shots, 'seed': args.seed,
                    'per_subject': {k: {'acc': v[0] / v[1], 'n': v[1]} for k, v in sorted(per_subject.items())},
                    'details': details[:200]}, f, indent=1)
+    os.replace(tmp, out)
     print('written:', out)
 
 if __name__ == '__main__':
