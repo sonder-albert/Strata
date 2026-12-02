@@ -137,6 +137,8 @@ struct InkMetalRunner {
     mtl::Pipeline p_lin_q8_mv1, p_lin_q8_mv, p_lin_q8_mm8, p_lin_q8_mm;
     mtl::Pipeline p_attnproj_fused;
     mtl::Pipeline p_attnproj_fused_mv;
+    mtl::Pipeline p_attnproj_fused_norm_mv1;
+    mtl::Pipeline p_attnproj_fused_norm_mv;
     mtl::Pipeline p_lin_q8_mv1_wide;
     mtl::Pipeline p_lin_f32, p_lin_f32_mm, p_lin_f32_exact_mm;
     mtl::Pipeline p_lin_bf16w, p_lin_bf16w_mm, p_lin_bf16w_exact_mm;
@@ -397,6 +399,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         p_lin_q8_mv1   = cx->pipeline(lib_codecs, "ink_linear_q8row_mv1");
         p_attnproj_fused = cx->pipeline(lib_codecs, "ink_attnproj_fused_mv1");
         p_attnproj_fused_mv = cx->pipeline(lib_codecs, "ink_attnproj_fused_mv");
+        p_attnproj_fused_norm_mv1 = cx->pipeline(lib_codecs, "ink_attnproj_fused_norm_mv1");
+        p_attnproj_fused_norm_mv = cx->pipeline(lib_codecs, "ink_attnproj_fused_norm_mv");
         p_lin_q8_mv1_wide = cx->pipeline(lib_codecs, "ink_linear_q8row_mv1_wide");
         p_lin_q8_mv    = cx->pipeline(lib_codecs, "ink_linear_q8row_mv");
         p_lin_q8_mm8   = cx->pipeline(lib_codecs, "ink_linear_q8row_mm8");
@@ -2025,6 +2029,48 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             const bool is_swa = (c.is_swa[ip] != 0);
             const int save_ring = (step.record_verify_ring && n_active_slots == 1 && M <= 8) ? 1 : 0;
 
+            // Fused attention-projection eligibility, hoisted above the controller/norm
+            // emission so the has_msgs q/k/v rms_norm dispatches can be skipped when the
+            // norm is folded into the projection kernel's x read side (INK_RMSFUSE_ATTN).
+            // apf_fused is true exactly when the attention projections below will take the
+            // fused single-dispatch path (NOT the MPP GEMM path, not the unfused fallback).
+            const bool apf_trunk_is_q8 = (mod->man.get(p + ".attn.wq_du.weight").fmt == FMT_Q8ROW);
+            const int apf_mpp_trunk_min_m = is_apple10 ? (apf_trunk_is_q8 ? 5 : 4) : 16;
+            const bool apf_mpp = use_mpp && use_mpp_trunk_f16 && M >= apf_mpp_trunk_min_m;
+            static const bool apf_want = [] {
+                const char* e = std::getenv("INK_FUSE_ATTN");
+                return !(e && (std::string(e) == "0" || std::string(e) == "off"));
+            }();
+            static const bool apf_rms_want = [] {
+                const char* e = std::getenv("INK_RMSFUSE_ATTN");
+                return e && e[0] && e[0] != '0' && std::string(e) != "off";
+            }();
+            const bool apf_fuse_m1 = apf_want && M == 1;
+            const bool apf_fuse_mv = apf_want && M >= 2 && M <= 8;
+            bool apf_fused = !apf_mpp && (apf_fuse_m1 || apf_fuse_mv) && D == 2304;
+            {
+                const char* apf_names[8] = {".attn.wq_du.weight", ".attn.wk_dv.weight", ".attn.wv_dv.weight",
+                                            ".attn.wr_du.weight", ".attn.attn_sink_proj.weight", ".attn.gate_attn.weight",
+                                            ".attn.k_sconv.weight_proj", ".attn.v_sconv.weight_proj"};
+                const int apf_nproj = is_swa ? 6 : 8;
+                for (int i = 0; apf_fused && i < apf_nproj; ++i) {
+                    const auto& ti = mod->man.get(p + apf_names[i]);
+                    const bool okfmt = (ti.fmt == FMT_Q8ROW || ti.fmt == FMT_F32 || ti.fmt == FMT_SF4);
+                    if (!okfmt || (int)ti.cols() != D || (ti.rows() % 4) != 0) apf_fused = false;
+                    if (apf_fuse_mv && ti.fmt == FMT_SF4) apf_fused = false;
+                }
+            }
+            // INK_RMSFUSE_ATTN: fold the has_msgs q/k/v input RMSNorms into the fused
+            // projection kernel (ink_attnproj_fused_norm_mv1/_mv replicate the reduction
+            // and elementwise order of ink_rms_norm bit-for-bit; see codecs.metal).
+            // Active only on the has_msgs path where the pre-norm activations live in
+            // b_cat slots written by the controller gain/forget kernel. Default OFF:
+            // bit-identical to the pre-fusion behavior either way.
+            // has_msgs only: on the !has_msgs path attn_res_mix_norm writes the already-
+            // normed rows directly into b_in3 and b_cat is never populated, so folding is
+            // impossible (and there is no standalone rms_norm to eliminate there anyway).
+            const bool apf_rms = apf_rms_want && apf_fused && has_msgs;
+
             // ctrlgate pass-bias wiring: the controllers fire once per messaged pass,
             // so pass_slot = (pass_idx - 1) mod 2 matches the training-side per-gate
             // counter (0 = pass-1 messages, 1 = pass-2). kind j: 0=attn(q) 1=k 2=v 3=mlp.
@@ -2189,7 +2235,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                                   cg_pair(j), cg_has};
                         ds.push_back(std::move(d));
                     }
-                    for (int j = 0; j < 3; ++j) {
+                    for (int j = 0; j < 3 && !apf_rms; ++j) {
                         const size_t dst_off = (size_t)j * M_stride * 4;
                         std::string nkey = is_swa ? (p + ".attn_norm.weight") : (p + "." + nnames[j]);
                         mtl::Dispatch dn;
@@ -2197,6 +2243,14 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         dn.p = &p_rms_norm; dn.grid[0] = (uint32_t)M; dn.tg[0] = 256;
                         dn.args = {mtl::Arg::B(b_cat, dst_off), mod->tw(nkey), mtl::Arg::B(b_in3, dst_off), mtl::Arg::V(D)};
                         ds.push_back(std::move(dn));
+                    }
+                    if (apf_rms) {
+                        static bool rmsf_witness = [] {
+                            std::fprintf(stderr, "[ink RMSFUSE_ATTN] q/k/v input RMSNorm folded into fused attnproj x-read side "
+                                                 "(bitwise replication of ink_rms_norm; pre-norm read from b_cat, post-norm written to b_in3)\n");
+                            return true;
+                        }();
+                        (void)rmsf_witness;
                     }
                 }
             }
@@ -2209,8 +2263,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             // Q, K, V, R, Sinks, GateAttn, k_sconv.weight_proj, v_sconv.weight_proj:
             // Measured exact Apple10 crossover: BF16 mv beats MPP at M<=3, MPP wins at M>=4 (-6.7 ms at M=8!);
             // Q8_ROW 1B mv beats MPP at M<=4 (-4.4 ms at M=1!), MPP wins at M>=5 (-5.8 ms at M=8!).
-            const bool trunk_is_q8 = (mod->man.get(p + ".attn.wq_du.weight").fmt == FMT_Q8ROW);
-            const int mpp_trunk_min_m = is_apple10 ? (trunk_is_q8 ? 5 : 4) : 16;
+            const int mpp_trunk_min_m = apf_mpp_trunk_min_m;
             if (use_mpp && use_mpp_trunk_f16 && M >= mpp_trunk_min_m) {
                 const bool shared_qkv = (is_swa && !has_msgs);
                 const int n_in_floats = (shared_qkv ? 1 : 3) * M_stride;
@@ -2254,10 +2307,6 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 }
             } else {
                 // ALL 6-8 projections read from b_in3 and write disjoint outputs -> run 100% CONCURRENTLY on Apple Silicon!
-                static const bool fuse_attnproj = [] {
-                    const char* e = std::getenv("INK_FUSE_ATTN");
-                    return !(e && (std::string(e) == "0" || std::string(e) == "off"));
-                }();
                 // Fused single-dispatch path: replaces 6-8 small back-to-back GEMV dispatches
                 // with one wide kernel so warps from different projections interleave (no
                 // drain/refill bubbles between them). Requires Q8_ROW / SF4 / F32 trunk
@@ -2273,20 +2322,10 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                                            ".attn.wr_du.weight", ".attn.attn_sink_proj.weight", ".attn.gate_attn.weight",
                                            ".attn.k_sconv.weight_proj", ".attn.v_sconv.weight_proj"};
                 const int nproj = is_swa ? 6 : 8;
-                const bool fuse_m1 = fuse_attnproj && M == 1;
-                const bool fuse_mv = fuse_attnproj && M >= 2 && M <= 8;
-                bool can_fuse = fuse_m1 || fuse_mv;
+                const bool fuse_m1 = apf_fuse_m1;
+                const bool fuse_mv = apf_fuse_mv;
+                bool can_fuse = apf_fused;
                 const mtl::Arg xins[8] = {in_q, in_k, in_v, in_q, in_q, in_q, in_k, in_v};
-                for (int i = 0; can_fuse && i < nproj; ++i) {
-                    const auto& ti = mod->man.get(p + ap_names[i]);
-                    const bool okfmt = (ti.fmt == FMT_Q8ROW || ti.fmt == FMT_F32 || ti.fmt == FMT_SF4);
-                    if (!okfmt || (int)ti.cols() != D || (ti.rows() % 4) != 0) can_fuse = false;
-                    // The fused kernels hardcode K = 2304 (the Inkling attention input width);
-                    // for any other hidden size the unfused path computes the correct math.
-                    if (D != 2304) can_fuse = false;
-                    // The batch kernel has no SF4 branch: fall back to unfused for SF4 trunk.
-                    if (fuse_mv && ti.fmt == FMT_SF4) can_fuse = false;
-                }
                 if (can_fuse) {
                     InkAttnProjFusedParams fp{};
                     const mtl::Buffer* wbuf = mod->tw(p + ".attn.wq_du.weight").buf;
@@ -2312,25 +2351,47 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         mtl::Dispatch d;
                         d.barrier = true;
                         int xst = D;
+                        // INK_RMSFUSE_ATTN (has_msgs only): the kernel folds the q/k/v input
+                        // RMSNorm into its x read side. X = pre-norm b_cat (same slot offsets
+                        // as b_in3), XN = b_in3 receives the identical post-norm bytes the
+                        // standalone ink_rms_norm would have written, and the per-slot norm
+                        // weights are bound separately. Bitwise contract in codecs.metal.
+                        const mtl::Arg xbase = apf_rms ? mtl::Arg::B(b_cat, 0) : mtl::Arg::B(b_in3, 0);
+                        mtl::Arg nw0 = is_swa ? mod->tw(p + ".attn_norm.weight") : mod->tw(p + ".q_input_norm.weight");
+                        mtl::Arg nw1 = is_swa ? nw0 : mod->tw(p + ".k_input_norm.weight");
+                        mtl::Arg nw2 = is_swa ? nw0 : mod->tw(p + ".v_input_norm.weight");
+                        int mm = M;
                         if (fuse_m1) {
-                            d.p = &p_attnproj_fused;
+                            d.p = apf_rms ? &p_attnproj_fused_norm_mv1 : &p_attnproj_fused;
                             d.grid[0] = (rb + 31) / 32;
                             d.tg[0] = 256;
-                            d.args = {mtl::Arg::B(*wbuf, 0), mtl::Arg::B(b_in3, 0),
+                            d.args = {mtl::Arg::B(*wbuf, 0), xbase,
                                       mtl::Arg::B(*out_bufs[0]), mtl::Arg::B(*out_bufs[1]), mtl::Arg::B(*out_bufs[2]),
                                       mtl::Arg::B(*out_bufs[3]), mtl::Arg::B(*out_bufs[4]), mtl::Arg::B(*out_bufs[5]),
                                       mtl::Arg::B(*out_bufs[6]), mtl::Arg::B(*out_bufs[7]),
                                       mtl::Arg::V(fp), mtl::Arg::V(xst)};
+                            if (apf_rms) {
+                                d.args.push_back(mtl::Arg::B(b_in3, 0));
+                                d.args.push_back(nw0);
+                                d.args.push_back(nw1);
+                                d.args.push_back(nw2);
+                                d.args.push_back(mtl::Arg::V(mm));
+                            }
                         } else {
-                            d.p = &p_attnproj_fused_mv;
+                            d.p = apf_rms ? &p_attnproj_fused_norm_mv : &p_attnproj_fused_mv;
                             d.grid[0] = (rb + 15) / 16;
                             d.tg[0] = 256;
-                            int mm = M;
-                            d.args = {mtl::Arg::B(*wbuf, 0), mtl::Arg::B(b_in3, 0),
+                            d.args = {mtl::Arg::B(*wbuf, 0), xbase,
                                       mtl::Arg::B(*out_bufs[0]), mtl::Arg::B(*out_bufs[1]), mtl::Arg::B(*out_bufs[2]),
                                       mtl::Arg::B(*out_bufs[3]), mtl::Arg::B(*out_bufs[4]), mtl::Arg::B(*out_bufs[5]),
                                       mtl::Arg::B(*out_bufs[6]), mtl::Arg::B(*out_bufs[7]),
                                       mtl::Arg::V(fp), mtl::Arg::V(xst), mtl::Arg::V(mm)};
+                            if (apf_rms) {
+                                d.args.push_back(mtl::Arg::B(b_in3, 0));
+                                d.args.push_back(nw0);
+                                d.args.push_back(nw1);
+                                d.args.push_back(nw2);
+                            }
                         }
                         ds.push_back(std::move(d));
                     }

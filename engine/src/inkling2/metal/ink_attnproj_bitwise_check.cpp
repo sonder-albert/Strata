@@ -238,6 +238,249 @@ int run_case(mtl::Context& cx, int lib, int M, bool with_kv) {
     return mismatches;
 }
 
+// ---------------- INK_RMSFUSE_ATTN kernel-level check ----------------
+// Compares, at the memcmp level:
+//   reference: ink_rms_norm per slot + unfused per-projection GEMV reading the normed rows
+//   fused:     ink_attnproj_fused_norm_mv1/_mv reading the PRE-norm rows, folding the norm
+// The projection outputs AND the mirrored post-norm rows written into XN must both be
+// bitwise identical. Mirrors the production has_msgs wiring: 3 x slots [M, 2304]
+// contiguous (b_cat), per-projection input slot map {0,1,2,0,0,0,1,2}, norm weights
+// distinct per slot for the non-SWA case and shared for the SWA case.
+
+// Pack one SF4 (NVFP4-ish) tensor matching the ink_linear_sf4_mv1 layout:
+// [16B hdr: h0,h1][N x K/2 nibbles, element e in byte e/2 low(even)/high(odd)][N x K/16 e4m3].
+std::vector<uint8_t> pack_sf4(int rows, int K, std::mt19937& rng) {
+    const int Kc = K >> 1, Ks = K >> 4;
+    std::vector<uint8_t> buf(16 + (size_t)rows * Kc + (size_t)rows * Ks);
+    float* hdr = (float*)buf.data();
+    hdr[0] = 1.0f; hdr[1] = 1.0f;  // outer = 1
+    uint8_t* codes = buf.data() + 16;
+    uint8_t* scales = codes + (size_t)rows * Kc;
+    std::uniform_int_distribution<int> cd(0, 15);
+    for (size_t i = 0; i < (size_t)rows * Kc; ++i) {
+        int lo = cd(rng), hi = cd(rng);
+        codes[i] = (uint8_t)(lo | (hi << 4));
+    }
+    for (size_t i = 0; i < (size_t)rows * Ks; ++i) scales[i] = 0x38;  // e4m3 1.0
+    return buf;
+}
+
+struct NProj {
+    std::string name;
+    int rows;
+    int fmt;   // 0 = Q8_ROW, 1 = F32, 2 = SF4
+    int xslot;
+    int outidx;
+    size_t w_off;
+};
+
+int run_norm_case(mtl::Context& cx, int lib_ops, int lib_codecs, int M, bool swa) {
+    constexpr int K = 2304;
+    std::mt19937 rng(20261202 + M * 97 + (swa ? 3 : 11));
+
+    std::vector<NProj> projs = {
+        {"wq",   3072, 0, 0, 0, 0},
+        {"wk",   1024, (M == 1) ? 2 : 0, 1, 1, 0},   // SF4 only at M==1: production disables fusion for SF4 in the batch kernel
+        {"wv",   1024, 0, 2, 2, 0},
+        {"wr",    384, 1, 0, 3, 0},
+        {"sink",   24, 1, 0, 4, 0},
+        {"gate", 3072, 0, 0, 5, 0},
+        {"ksc",    32, 1, 1, 6, 0},
+        {"vsc",    32, 0, 2, 7, 0},
+    };
+    const int nproj = swa ? 6 : 8;
+
+    std::vector<uint8_t> wblob;
+    for (int i = 0; i < nproj; ++i) {
+        auto& pr = projs[i];
+        while (wblob.size() % 64) wblob.push_back(0);
+        pr.w_off = wblob.size();
+        std::vector<uint8_t> t = pr.fmt == 1 ? pack_f32(pr.rows, K, rng)
+                               : pr.fmt == 2 ? pack_sf4(pr.rows, K, rng)
+                                             : pack_q8(pr.rows, K, rng);
+        wblob.insert(wblob.end(), t.begin(), t.end());
+    }
+
+    // 3 slots of pre-norm rows; SWA: identical content across slots; non-SWA: distinct.
+    std::vector<float> xpre((size_t)3 * M * K);
+    std::normal_distribution<float> xd(0.0f, 1.0f);
+    for (size_t i = 0; i < (size_t)M * K; ++i) xpre[i] = xd(rng);
+    for (int s = 1; s < 3; ++s)
+        for (size_t i = 0; i < (size_t)M * K; ++i)
+            xpre[(size_t)s * M * K + i] = swa ? xpre[i] : xd(rng);
+
+    // 3 norm weight vectors.
+    std::vector<float> nw((size_t)3 * K);
+    std::uniform_real_distribution<float> wd(0.5f, 1.5f);
+    for (auto& v : nw) v = wd(rng);
+
+    mtl::Buffer wb = cx.alloc((wblob.size() + 4095) & ~(size_t)4095);
+    std::memcpy(wb.ptr, wblob.data(), wblob.size());
+    mtl::Buffer xb = cx.alloc((size_t)3 * M * K * 4);
+    std::memcpy(xb.ptr, xpre.data(), xpre.size() * 4);
+    mtl::Buffer nwb = cx.alloc((size_t)3 * K * 4);
+    std::memcpy(nwb.ptr, nw.data(), nw.size() * 4);
+
+    // Post-norm buffers: reference (xn_ref) and fused-kernel mirror (xn_fused).
+    const size_t xbytes = (size_t)3 * M * K * 4;
+    mtl::Buffer xn_ref = cx.alloc(xbytes);
+    mtl::Buffer xn_fused = cx.alloc(xbytes);
+    std::memset(xn_ref.ptr, 0xCD, xbytes);
+    std::memset(xn_fused.ptr, 0xCD, xbytes);
+
+    mtl::Pipeline p_rms = cx.pipeline(lib_ops, "ink_rms_norm");
+    mtl::Pipeline p_q8mv = cx.pipeline(lib_codecs, "ink_linear_q8row_mv");
+    mtl::Pipeline p_q8mv1 = cx.pipeline(lib_codecs, "ink_linear_q8row_mv1");
+    mtl::Pipeline p_sf4mv1 = cx.pipeline(lib_codecs, "ink_linear_sf4_mv1");
+    mtl::Pipeline p_f32 = cx.pipeline(lib_codecs, "ink_linear_f32");
+    mtl::Pipeline p_fn1 = cx.pipeline(lib_codecs, "ink_attnproj_fused_norm_mv1");
+    mtl::Pipeline p_fnmv = cx.pipeline(lib_codecs, "ink_attnproj_fused_norm_mv");
+
+    // ---- Reference step 1: standalone ink_rms_norm per slot, exactly as production. ----
+    {
+        std::vector<mtl::Dispatch> ds;
+        for (int s = 0; s < 3; ++s) {
+            mtl::Dispatch d;
+            d.barrier = (s == 0);
+            d.p = &p_rms;
+            d.grid[0] = (uint32_t)M;
+            d.tg[0] = 256;
+            int D = K;
+            d.args = {mtl::Arg::B(xb, (size_t)s * M * K * 4), mtl::Arg::B(nwb, (size_t)s * K * 4),
+                      mtl::Arg::B(xn_ref, (size_t)s * M * K * 4), mtl::Arg::V(D)};
+            ds.push_back(d);
+        }
+        cx.run_graph(ds);
+    }
+
+    // ---- Reference step 2: unfused per-projection GEMV on the normed rows. ----
+    mtl::Buffer outs[8];
+    for (int i = 0; i < 8; ++i) outs[i] = cx.alloc((size_t)M * 3072 * 4);
+    std::vector<std::vector<float>> ref(nproj);
+    for (int i = 0; i < nproj; ++i) ref[i].assign((size_t)M * projs[i].rows, -777.0f);
+    for (int i = 0; i < nproj; ++i) {
+        const NProj& pr = projs[i];
+        mtl::Buffer yb = cx.alloc((size_t)M * pr.rows * 4);
+        std::memset(yb.ptr, 0xCD, (size_t)M * pr.rows * 4);
+        mtl::Dispatch d;
+        d.barrier = true;
+        if (M == 1) {
+            if (pr.fmt == 1) {
+                d.p = &p_f32;
+                d.grid[0] = (uint32_t)((pr.rows + 3) / 4);
+                d.grid[1] = 1;
+                d.tg[0] = 128;
+            } else if (pr.fmt == 2) {
+                d.p = &p_sf4mv1;
+                d.grid[0] = (uint32_t)((pr.rows + 31) / 32);
+                d.tg[0] = 256;
+            } else {
+                d.p = &p_q8mv1;
+                d.grid[0] = (uint32_t)((pr.rows + 31) / 32);
+                d.tg[0] = 256;
+            }
+        } else {
+            if (pr.fmt == 1) {
+                d.p = &p_f32;
+                d.grid[0] = (uint32_t)((pr.rows + 3) / 4);
+                d.grid[1] = (uint32_t)((M + 3) / 4);
+                d.tg[0] = 128;
+            } else {
+                d.p = &p_q8mv;
+                d.grid[0] = (uint32_t)((pr.rows + 15) / 16);
+                d.tg[0] = 256;
+            }
+        }
+        int N = pr.rows, Kk = K, Mm = M;
+        d.args = {mtl::Arg::B(wb, pr.w_off),
+                  mtl::Arg::B(xn_ref, (size_t)pr.xslot * M * K * 4),
+                  mtl::Arg::B(yb), mtl::Arg::V(N), mtl::Arg::V(Kk), mtl::Arg::V(Mm)};
+        std::vector<mtl::Dispatch> ds{d};
+        cx.run_graph(ds);
+        std::memcpy(ref[i].data(), yb.ptr, (size_t)M * pr.rows * 4);
+        cx.free(yb);
+    }
+
+    // ---- Fused: single dispatch on the PRE-norm rows. ----
+    for (int i = 0; i < 8; ++i) std::memset(outs[i].ptr, 0xCD, (size_t)M * 3072 * 4);
+    {
+        InkAttnProjFusedParams fp{};
+        uint32_t rb = 0;
+        for (int i = 0; i < nproj; ++i) {
+            fp.w_off[i] = projs[i].w_off;
+            fp.n_rows[i] = (uint32_t)projs[i].rows;
+            fp.is_f32[i] = (uint32_t)projs[i].fmt;
+            fp.x_off4[i] = (uint32_t)((size_t)projs[i].xslot * M * K);
+            fp.out_idx[i] = (uint32_t)projs[i].outidx;
+            fp.out_off[i] = 0;
+            fp.rowbase[i] = rb;
+            rb += (uint32_t)projs[i].rows;
+        }
+        fp.nproj = (uint32_t)nproj;
+        fp.total_rows = rb;
+        mtl::Dispatch d;
+        d.barrier = true;
+        int xst = K, mm = M;
+        if (M == 1) {
+            d.p = &p_fn1;
+            d.grid[0] = (rb + 31) / 32;
+            d.tg[0] = 256;
+            d.args = {mtl::Arg::B(wb), mtl::Arg::B(xb),
+                      mtl::Arg::B(outs[0]), mtl::Arg::B(outs[1]), mtl::Arg::B(outs[2]),
+                      mtl::Arg::B(outs[3]), mtl::Arg::B(outs[4]), mtl::Arg::B(outs[5]),
+                      mtl::Arg::B(outs[6]), mtl::Arg::B(outs[7]),
+                      mtl::Arg::V(fp), mtl::Arg::V(xst),
+                      mtl::Arg::B(xn_fused),
+                      mtl::Arg::B(nwb, 0), mtl::Arg::B(nwb, (size_t)K * 4), mtl::Arg::B(nwb, (size_t)2 * K * 4),
+                      mtl::Arg::V(mm)};
+        } else {
+            d.p = &p_fnmv;
+            d.grid[0] = (rb + 15) / 16;
+            d.tg[0] = 256;
+            d.args = {mtl::Arg::B(wb), mtl::Arg::B(xb),
+                      mtl::Arg::B(outs[0]), mtl::Arg::B(outs[1]), mtl::Arg::B(outs[2]),
+                      mtl::Arg::B(outs[3]), mtl::Arg::B(outs[4]), mtl::Arg::B(outs[5]),
+                      mtl::Arg::B(outs[6]), mtl::Arg::B(outs[7]),
+                      mtl::Arg::V(fp), mtl::Arg::V(xst), mtl::Arg::V(mm),
+                      mtl::Arg::B(xn_fused),
+                      mtl::Arg::B(nwb, 0), mtl::Arg::B(nwb, (size_t)K * 4), mtl::Arg::B(nwb, (size_t)2 * K * 4)};
+        }
+        std::vector<mtl::Dispatch> ds{d};
+        cx.run_graph(ds);
+    }
+
+    // ---- Compare projections + mirrored post-norm rows. ----
+    int mismatches = 0;
+    size_t total_elems = 0;
+    auto cmp = [&](const char* what, const float* got, const float* want, size_t n) {
+        for (size_t e = 0; e < n; ++e) {
+            ++total_elems;
+            uint32_t ga, ra;
+            std::memcpy(&ga, &got[e], 4);
+            std::memcpy(&ra, &want[e], 4);
+            if (ga != ra) {
+                if (mismatches < 6)
+                    printf("  MISMATCH %s elem %zu: got %.9g (0x%08x) ref %.9g (0x%08x)\n",
+                           what, e, got[e], ga, want[e], ra);
+                ++mismatches;
+            }
+        }
+    };
+    for (int i = 0; i < nproj; ++i) {
+        cmp(projs[i].name.c_str(), (const float*)outs[projs[i].outidx].ptr, ref[i].data(),
+            (size_t)M * projs[i].rows);
+    }
+    cmp("xn_mirror", (const float*)xn_fused.ptr, (const float*)xn_ref.ptr, (size_t)3 * M * K);
+
+    printf("[NORM-FUSE-%s] M=%d nproj=%d elems=%zu mismatches=%d %s\n",
+           swa ? "SWA" : "GLOBAL", M, nproj, total_elems, mismatches,
+           mismatches ? "FAIL" : "BITWISE-EXACT");
+
+    cx.free(wb); cx.free(xb); cx.free(nwb); cx.free(xn_ref); cx.free(xn_fused);
+    for (int i = 0; i < 8; ++i) cx.free(outs[i]);
+    return mismatches;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -250,10 +493,20 @@ int main(int argc, char** argv) {
         fprintf(stderr, "[fuse-check] MSL compile failed: %s\n", why.c_str());
         return 2;
     }
+    std::string why_ops;
+    int lib_ops = cx.compile_try({kernel_dir + "/ink_metal_ops.metal"}, "", false, &why_ops);
+    if (lib_ops < 0) {
+        fprintf(stderr, "[fuse-check] ops MSL compile failed: %s\n", why_ops.c_str());
+        return 2;
+    }
     int bad = 0;
     for (int M : {1, 2, 3, 4, 5, 7, 8}) {
         bad += run_case(cx, lib, M, false);
         bad += run_case(cx, lib, M, true);
+    }
+    for (int M : {1, 2, 3, 5, 8}) {
+        bad += run_norm_case(cx, lib_ops, lib, M, false);
+        bad += run_norm_case(cx, lib_ops, lib, M, true);
     }
     if (bad) {
         fprintf(stderr, "[fuse-check] FAILED: %d mismatched elements\n", bad);

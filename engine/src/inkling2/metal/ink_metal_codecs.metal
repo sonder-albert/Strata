@@ -1400,6 +1400,410 @@ kernel void ink_attnproj_fused_mv(
     }
 }
 
+// ============================================================================
+// Fused attention projections with RMSNorm folded into the x read side
+// (INK_RMSFUSE_ATTN). X is the PRE-norm activation buffer (b_cat slots in
+// production), XN the post-norm output buffer (b_in3 slots). Bitwise contract
+// vs the unfused ink_rms_norm + projection sequence:
+//   1. inv replication: the Phase-A reduction copies ink_rms_norm's fp32 op
+//      sequence verbatim - per-thread stride-256 partial ss, simd_sum partials,
+//      lane-0 writes sh[8], the same ordered nw-loop sum, the same
+//      rsqrt(sum/2304 + 1e-6) - so inv is bit-identical for every (slot, row).
+//   2. Elementwise phase: every consumed x element is computed as
+//      (x * inv) * nw[d], the identical left-to-right multiply sequence of
+//      ink_rms_norm's write phase, and MSL is compiled with safe math
+//      (no reassociation), so each y element carries the identical fp32
+//      rounding the unfused kernel materializes in b_in3.
+//   3. The dot loops below are copies of ink_attnproj_fused_mv1/_mv with the
+//      x4 loads replaced by these y values - same per-lane k order, same
+//      dot()/fma structure, same simd_sum trees, same scales application.
+//   4. y elements are additionally written to XN at the same (slot,row,d)
+//      addresses ink_rms_norm writes, so every downstream consumer of b_in3
+//      observes bit-identical content. Within one threadgroup each (row,d) is
+//      owned by exactly one lane in each format branch (k = lane + 32j covers
+//      2304 floats exactly once), and across threadgroups the writes are the
+//      same bits, so concurrent replication is benign.
+// X slot blocks are [M, 2304]-contiguous with the SAME offsets as XN
+// (production: b_cat slots rewritten in-place by the controller gain/forget
+// kernel), so slot = x_off4/(M*2304) also indexes XN.
+// ============================================================================
+
+static inline float apf_tg_sum(float v, threadgroup float* sh, uint tid) {
+    v = simd_sum(v);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if ((tid & 31u) == 0u) sh[tid >> 5] = v;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float r = 0.0f;
+    for (uint i = 0; i < 8; ++i) r += sh[i];
+    return r;
+}
+
+// Phase A shared by both fused-norm kernels: replicate ink_rms_norm's reduction
+// for every (slot s, row i) pair, s in 0..2, i in 0..M-1. Must run before ANY
+// thread exits (uniform control flow across the threadgroup).
+#define APF_NORM_PHASE                                                           \
+    threadgroup float sh[8];                                                     \
+    threadgroup float inv_s[24];                                                 \
+    const int xstride_row = M * 2304;                                            \
+    for (int s = 0; s < 3; ++s) {                                                \
+        for (int i = 0; i < M; ++i) {                                            \
+            device const float* xr = X + (size_t)s * xstride_row + (size_t)i * 2304; \
+            float ss = 0.0f;                                                     \
+            for (uint d = tid; d < 2304u; d += 256) {                            \
+                const float v = xr[d];                                           \
+                ss += v * v;                                                     \
+            }                                                                    \
+            const float tot = apf_tg_sum(ss, sh, tid);                           \
+            if (tid == 0) inv_s[s * 8 + i] = rsqrt(tot / float(2304) + 1e-6f);   \
+        }                                                                        \
+    }                                                                            \
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+// Compute one normed element exactly as ink_rms_norm writes it, and mirror the
+// write into XN. xp/xnw point at element 0 of the same (slot,row) in X and XN.
+static inline float apf_y(device const float* xp, device float* xnw, int d,
+                          float inv, device const float* nw) {
+    const float yv = (xp[d] * inv) * nw[d];
+    xnw[d] = yv;
+    return yv;
+}
+#define APF_Y(xp, xnw, d, inv, nw) apf_y(xp, xnw, d, inv, nw)
+
+kernel void ink_attnproj_fused_norm_mv1(
+    device const uchar* W   [[buffer(0)]],
+    device const float* X   [[buffer(1)]],
+    device float* Yq        [[buffer(2)]],
+    device float* Yk        [[buffer(3)]],
+    device float* Yv        [[buffer(4)]],
+    device float* Yr        [[buffer(5)]],
+    device float* Ysinks    [[buffer(6)]],
+    device float* Ygate     [[buffer(7)]],
+    device float* Yksc      [[buffer(8)]],
+    device float* Yvsc      [[buffer(9)]],
+    constant InkAttnProjFusedParams& P [[buffer(10)]],
+    constant int& x_stride  [[buffer(11)]],
+    device float* XN        [[buffer(12)]],
+    device const float* NW0 [[buffer(13)]],
+    device const float* NW1 [[buffer(14)]],
+    device const float* NW2 [[buffer(15)]],
+    constant int& M         [[buffer(16)]],
+    uint tg   [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    (void)x_stride;
+    APF_NORM_PHASE
+    const uint sg = tid >> 5, lane = tid & 31;
+    const int flat = int(tg) * 32 + int(sg) * 4;
+    if (flat >= int(P.total_rows)) return;
+    int pi = 0;
+    while (pi + 1 < int(P.nproj) && flat >= int(P.rowbase[pi + 1])) ++pi;
+    if (P.n_rows[pi] == 0) return;
+    const int row0 = flat - int(P.rowbase[pi]);
+    const uint Np = P.n_rows[pi];
+    if (row0 >= int(Np)) return;
+    const bool h1 = (row0 + 1) < int(Np), h2 = (row0 + 2) < int(Np), h3 = (row0 + 3) < int(Np);
+    constexpr int K = 2304;
+    device const uchar* wbase = W + P.w_off[pi];
+    device const float* xp  = X  + P.x_off4[pi];
+    device float*       xnw = XN + P.x_off4[pi];
+    const int xslot = int(P.x_off4[pi] / (uint)xstride_row);
+    const float inv = inv_s[xslot * 8];
+    device const float* nw = (xslot == 0) ? NW0 : ((xslot == 1) ? NW1 : NW2);
+    const int K16 = K >> 4;
+
+    float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+    if (P.is_f32[pi] == 2u) {
+        // SF4 (NVFP4): same math as ink_attnproj_fused_mv1's SF4 branch with
+        // normed x elements replacing the raw x4 loads.
+        device const float* hdr = (device const float*)wbase;
+        const float outer = hdr[0] / hdr[1];
+        const int Kc = K >> 1, Ks = K >> 4;
+        device const uchar* p_base = wbase + 16;
+        device const uchar* s_base = p_base + (size_t)Np * Kc;
+        device const uint2* q0p = (device const uint2*)(p_base + (size_t)row0 * Kc);
+        device const uint2* q1p = (device const uint2*)(p_base + (size_t)(row0 + (h1 ? 1 : 0)) * Kc);
+        device const uint2* q2p = (device const uint2*)(p_base + (size_t)(row0 + (h2 ? 2 : 0)) * Kc);
+        device const uint2* q3p = (device const uint2*)(p_base + (size_t)(row0 + (h3 ? 3 : 0)) * Kc);
+        device const uchar* s0p = s_base + (size_t)row0 * Ks;
+        device const uchar* s1p = s_base + (size_t)(row0 + (h1 ? 1 : 0)) * Ks;
+        device const uchar* s2p = s_base + (size_t)(row0 + (h2 ? 2 : 0)) * Ks;
+        device const uchar* s3p = s_base + (size_t)(row0 + (h3 ? 3 : 0)) * Ks;
+        for (int b = int(lane); b < Ks; b += 32) {
+            const float4 x0 = float4(APF_Y(xp, xnw, b * 16 + 0, inv, nw),  APF_Y(xp, xnw, b * 16 + 1, inv, nw),
+                                     APF_Y(xp, xnw, b * 16 + 2, inv, nw),  APF_Y(xp, xnw, b * 16 + 3, inv, nw));
+            const float4 x1 = float4(APF_Y(xp, xnw, b * 16 + 4, inv, nw),  APF_Y(xp, xnw, b * 16 + 5, inv, nw),
+                                     APF_Y(xp, xnw, b * 16 + 6, inv, nw),  APF_Y(xp, xnw, b * 16 + 7, inv, nw));
+            const float4 x2 = float4(APF_Y(xp, xnw, b * 16 + 8, inv, nw),  APF_Y(xp, xnw, b * 16 + 9, inv, nw),
+                                     APF_Y(xp, xnw, b * 16 + 10, inv, nw), APF_Y(xp, xnw, b * 16 + 11, inv, nw));
+            const float4 x3 = float4(APF_Y(xp, xnw, b * 16 + 12, inv, nw), APF_Y(xp, xnw, b * 16 + 13, inv, nw),
+                                     APF_Y(xp, xnw, b * 16 + 14, inv, nw), APF_Y(xp, xnw, b * 16 + 15, inv, nw));
+            {
+                const uint2 bg = q0p[b];
+                const float4 wg0 = float4(kE2M1[bg.x & 15u], kE2M1[(bg.x >> 4) & 15u], kE2M1[(bg.x >> 8) & 15u], kE2M1[(bg.x >> 12) & 15u]);
+                const float4 wg1 = float4(kE2M1[(bg.x >> 16) & 15u], kE2M1[(bg.x >> 20) & 15u], kE2M1[(bg.x >> 24) & 15u], kE2M1[bg.x >> 28]);
+                const float4 wg2 = float4(kE2M1[bg.y & 15u], kE2M1[(bg.y >> 4) & 15u], kE2M1[(bg.y >> 8) & 15u], kE2M1[(bg.y >> 12) & 15u]);
+                const float4 wg3 = float4(kE2M1[(bg.y >> 16) & 15u], kE2M1[(bg.y >> 20) & 15u], kE2M1[(bg.y >> 24) & 15u], kE2M1[bg.y >> 28]);
+                a0 = fma(e4m3_to_f32(s0p[b]) * outer, dot(wg0, x0) + dot(wg1, x1) + dot(wg2, x2) + dot(wg3, x3), a0);
+            }
+            if (h1) {
+                const uint2 bg = q1p[b];
+                const float4 wg0 = float4(kE2M1[bg.x & 15u], kE2M1[(bg.x >> 4) & 15u], kE2M1[(bg.x >> 8) & 15u], kE2M1[(bg.x >> 12) & 15u]);
+                const float4 wg1 = float4(kE2M1[(bg.x >> 16) & 15u], kE2M1[(bg.x >> 20) & 15u], kE2M1[(bg.x >> 24) & 15u], kE2M1[bg.x >> 28]);
+                const float4 wg2 = float4(kE2M1[bg.y & 15u], kE2M1[(bg.y >> 4) & 15u], kE2M1[(bg.y >> 8) & 15u], kE2M1[(bg.y >> 12) & 15u]);
+                const float4 wg3 = float4(kE2M1[(bg.y >> 16) & 15u], kE2M1[(bg.y >> 20) & 15u], kE2M1[(bg.y >> 24) & 15u], kE2M1[bg.y >> 28]);
+                a1 = fma(e4m3_to_f32(s1p[b]) * outer, dot(wg0, x0) + dot(wg1, x1) + dot(wg2, x2) + dot(wg3, x3), a1);
+            }
+            if (h2) {
+                const uint2 bg = q2p[b];
+                const float4 wg0 = float4(kE2M1[bg.x & 15u], kE2M1[(bg.x >> 4) & 15u], kE2M1[(bg.x >> 8) & 15u], kE2M1[(bg.x >> 12) & 15u]);
+                const float4 wg1 = float4(kE2M1[(bg.x >> 16) & 15u], kE2M1[(bg.x >> 20) & 15u], kE2M1[(bg.x >> 24) & 15u], kE2M1[bg.x >> 28]);
+                const float4 wg2 = float4(kE2M1[bg.y & 15u], kE2M1[(bg.y >> 4) & 15u], kE2M1[(bg.y >> 8) & 15u], kE2M1[(bg.y >> 12) & 15u]);
+                const float4 wg3 = float4(kE2M1[(bg.y >> 16) & 15u], kE2M1[(bg.y >> 20) & 15u], kE2M1[(bg.y >> 24) & 15u], kE2M1[bg.y >> 28]);
+                a2 = fma(e4m3_to_f32(s2p[b]) * outer, dot(wg0, x0) + dot(wg1, x1) + dot(wg2, x2) + dot(wg3, x3), a2);
+            }
+            if (h3) {
+                const uint2 bg = q3p[b];
+                const float4 wg0 = float4(kE2M1[bg.x & 15u], kE2M1[(bg.x >> 4) & 15u], kE2M1[(bg.x >> 8) & 15u], kE2M1[(bg.x >> 12) & 15u]);
+                const float4 wg1 = float4(kE2M1[(bg.x >> 16) & 15u], kE2M1[(bg.x >> 20) & 15u], kE2M1[(bg.x >> 24) & 15u], kE2M1[bg.x >> 28]);
+                const float4 wg2 = float4(kE2M1[bg.y & 15u], kE2M1[(bg.y >> 4) & 15u], kE2M1[(bg.y >> 8) & 15u], kE2M1[(bg.y >> 12) & 15u]);
+                const float4 wg3 = float4(kE2M1[(bg.y >> 16) & 15u], kE2M1[(bg.y >> 20) & 15u], kE2M1[(bg.y >> 24) & 15u], kE2M1[bg.y >> 28]);
+                a3 = fma(e4m3_to_f32(s3p[b]) * outer, dot(wg0, x0) + dot(wg1, x1) + dot(wg2, x2) + dot(wg3, x3), a3);
+            }
+        }
+        const float v0s = simd_sum(a0);
+        const float v1s = simd_sum(a1);
+        const float v2s = simd_sum(a2);
+        const float v3s = simd_sum(a3);
+        device float* youtq = Yq;
+        switch (P.out_idx[pi]) {
+            case 0: youtq = Yq; break;
+            case 1: youtq = Yk; break;
+            case 2: youtq = Yv; break;
+            case 3: youtq = Yr; break;
+            case 4: youtq = Ysinks; break;
+            case 5: youtq = Ygate; break;
+            case 6: youtq = Yksc; break;
+            default: youtq = Yvsc; break;
+        }
+        youtq = (device float*)((device uchar*)youtq + P.out_off[pi]);
+        if (lane == 0) {
+            youtq[row0] = v0s;
+            if (h1) youtq[row0 + 1] = v1s;
+            if (h2) youtq[row0 + 2] = v2s;
+            if (h3) youtq[row0 + 3] = v3s;
+        }
+        return;
+    }
+    if (P.is_f32[pi]) {
+        // F32 layout: same lane-strided single-chain accumulation as the
+        // unfused ink_attnproj_fused_mv1 F32 branch, normed x elements.
+        device const float4* w0p = (device const float4*)(wbase + (size_t)row0 * K * 4);
+        device const float4* w1p = (device const float4*)(wbase + (size_t)(row0 + (h1 ? 1 : 0)) * K * 4);
+        device const float4* w2p = (device const float4*)(wbase + (size_t)(row0 + (h2 ? 2 : 0)) * K * 4);
+        device const float4* w3p = (device const float4*)(wbase + (size_t)(row0 + (h3 ? 3 : 0)) * K * 4);
+        const int K4 = K >> 2;
+        for (int k = int(lane); k < K4; k += 32) {
+            const int e = k * 4;
+            const float4 xv = float4(APF_Y(xp, xnw, e + 0, inv, nw), APF_Y(xp, xnw, e + 1, inv, nw),
+                                     APF_Y(xp, xnw, e + 2, inv, nw), APF_Y(xp, xnw, e + 3, inv, nw));
+            a0 += dot(w0p[k], xv);
+            if (h1) a1 += dot(w1p[k], xv);
+            if (h2) a2 += dot(w2p[k], xv);
+            if (h3) a3 += dot(w3p[k], xv);
+        }
+    } else {
+        // Q8_ROW layout.
+        device const float* scales = (device const float*)wbase;
+        device const uchar* qbase = wbase + (size_t)Np * 4;
+        device const char4* w0p = (device const char4*)(qbase + (size_t)row0 * K);
+        device const char4* w1p = (device const char4*)(qbase + (size_t)(row0 + (h1 ? 1 : 0)) * K);
+        device const char4* w2p = (device const char4*)(qbase + (size_t)(row0 + (h2 ? 2 : 0)) * K);
+        device const char4* w3p = (device const char4*)(qbase + (size_t)(row0 + (h3 ? 3 : 0)) * K);
+        for (int k = int(lane); k < K16; k += 32) {
+            const int k4 = k * 4;
+            const float4 x0 = float4(APF_Y(xp, xnw, k4 * 4 + 0, inv, nw),  APF_Y(xp, xnw, k4 * 4 + 1, inv, nw),
+                                     APF_Y(xp, xnw, k4 * 4 + 2, inv, nw),  APF_Y(xp, xnw, k4 * 4 + 3, inv, nw));
+            const float4 x1 = float4(APF_Y(xp, xnw, k4 * 4 + 4, inv, nw),  APF_Y(xp, xnw, k4 * 4 + 5, inv, nw),
+                                     APF_Y(xp, xnw, k4 * 4 + 6, inv, nw),  APF_Y(xp, xnw, k4 * 4 + 7, inv, nw));
+            const float4 x2 = float4(APF_Y(xp, xnw, k4 * 4 + 8, inv, nw),  APF_Y(xp, xnw, k4 * 4 + 9, inv, nw),
+                                     APF_Y(xp, xnw, k4 * 4 + 10, inv, nw), APF_Y(xp, xnw, k4 * 4 + 11, inv, nw));
+            const float4 x3 = float4(APF_Y(xp, xnw, k4 * 4 + 12, inv, nw), APF_Y(xp, xnw, k4 * 4 + 13, inv, nw),
+                                     APF_Y(xp, xnw, k4 * 4 + 14, inv, nw), APF_Y(xp, xnw, k4 * 4 + 15, inv, nw));
+            a0 += dot(float4(w0p[k4]), x0) + dot(float4(w0p[k4 + 1]), x1) + dot(float4(w0p[k4 + 2]), x2) + dot(float4(w0p[k4 + 3]), x3);
+            if (h1) a1 += dot(float4(w1p[k4]), x0) + dot(float4(w1p[k4 + 1]), x1) + dot(float4(w1p[k4 + 2]), x2) + dot(float4(w1p[k4 + 3]), x3);
+            if (h2) a2 += dot(float4(w2p[k4]), x0) + dot(float4(w2p[k4 + 1]), x1) + dot(float4(w2p[k4 + 2]), x2) + dot(float4(w2p[k4 + 3]), x3);
+            if (h3) a3 += dot(float4(w3p[k4]), x0) + dot(float4(w3p[k4 + 1]), x1) + dot(float4(w3p[k4 + 2]), x2) + dot(float4(w3p[k4 + 3]), x3);
+        }
+        const float sc0 = scales[row0];
+        const float sc1 = h1 ? scales[row0 + 1] : 0.0f;
+        const float sc2 = h2 ? scales[row0 + 2] : 0.0f;
+        const float sc3 = h3 ? scales[row0 + 3] : 0.0f;
+        float v0s = simd_sum(a0) * sc0;
+        float v1s = simd_sum(a1) * sc1;
+        float v2s = simd_sum(a2) * sc2;
+        float v3s = simd_sum(a3) * sc3;
+        device float* youtq = Yq;
+        switch (P.out_idx[pi]) {
+            case 0: youtq = Yq; break;
+            case 1: youtq = Yk; break;
+            case 2: youtq = Yv; break;
+            case 3: youtq = Yr; break;
+            case 4: youtq = Ysinks; break;
+            case 5: youtq = Ygate; break;
+            case 6: youtq = Yksc; break;
+            default: youtq = Yvsc; break;
+        }
+        youtq = (device float*)((device uchar*)youtq + P.out_off[pi]);
+        if (lane == 0) {
+            youtq[row0] = v0s;
+            if (h1) youtq[row0 + 1] = v1s;
+            if (h2) youtq[row0 + 2] = v2s;
+            if (h3) youtq[row0 + 3] = v3s;
+        }
+        return;
+    }
+    const float v0 = simd_sum(a0);
+    const float v1 = simd_sum(a1);
+    const float v2 = simd_sum(a2);
+    const float v3 = simd_sum(a3);
+    device float* yout = Yq;
+    switch (P.out_idx[pi]) {
+        case 0: yout = Yq; break;
+        case 1: yout = Yk; break;
+        case 2: yout = Yv; break;
+        case 3: yout = Yr; break;
+        case 4: yout = Ysinks; break;
+        case 5: yout = Ygate; break;
+        case 6: yout = Yksc; break;
+        default: yout = Yvsc; break;
+    }
+    yout = (device float*)((device uchar*)yout + P.out_off[pi]);
+    if (lane == 0) {
+        yout[row0] = v0;
+        if (h1) yout[row0 + 1] = v1;
+        if (h2) yout[row0 + 2] = v2;
+        if (h3) yout[row0 + 3] = v3;
+    }
+}
+
+// Batched fused-norm variant for M in [2,8]: row pairs per simdgroup, x rows
+// strided by K floats inside each slot block. Bitwise contract identical to
+// ink_attnproj_fused_norm_mv1 (see the file-top comment block).
+kernel void ink_attnproj_fused_norm_mv(
+    device const uchar* W   [[buffer(0)]],
+    device const float* X   [[buffer(1)]],
+    device float* Yq        [[buffer(2)]],
+    device float* Yk        [[buffer(3)]],
+    device float* Yv        [[buffer(4)]],
+    device float* Yr        [[buffer(5)]],
+    device float* Ysinks    [[buffer(6)]],
+    device float* Ygate     [[buffer(7)]],
+    device float* Yksc      [[buffer(8)]],
+    device float* Yvsc      [[buffer(9)]],
+    constant InkAttnProjFusedParams& P [[buffer(10)]],
+    constant int& x_stride  [[buffer(11)]],
+    constant int& M         [[buffer(12)]],
+    device float* XN        [[buffer(13)]],
+    device const float* NW0 [[buffer(14)]],
+    device const float* NW1 [[buffer(15)]],
+    device const float* NW2 [[buffer(16)]],
+    uint tg   [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    (void)x_stride;
+    APF_NORM_PHASE
+    const uint sg = tid >> 5, lane = tid & 31;
+    const int flat = int(tg) * 16 + int(sg) * 2;
+    if (flat >= int(P.total_rows)) return;
+    int pi = 0;
+    while (pi + 1 < int(P.nproj) && flat >= int(P.rowbase[pi + 1])) ++pi;
+    if (P.n_rows[pi] == 0) return;
+    const int row0 = flat - int(P.rowbase[pi]);
+    const uint Np = P.n_rows[pi];
+    if (row0 >= int(Np)) return;
+    const bool has1 = (row0 + 1) < int(Np);
+    constexpr int K = 2304;
+    device const uchar* wbase = W + P.w_off[pi];
+    const int K4 = K >> 2;
+    device const float* xin  = X  + P.x_off4[pi];
+    device float*       xinw = XN + P.x_off4[pi];
+    const int xslot = int(P.x_off4[pi] / (uint)xstride_row);
+    device const float* nw = (xslot == 0) ? NW0 : ((xslot == 1) ? NW1 : NW2);
+
+    device float* yout = Yq;
+    switch (P.out_idx[pi]) {
+        case 0: yout = Yq; break;
+        case 1: yout = Yk; break;
+        case 2: yout = Yv; break;
+        case 3: yout = Yr; break;
+        case 4: yout = Ysinks; break;
+        case 5: yout = Ygate; break;
+        case 6: yout = Yksc; break;
+        default: yout = Yvsc; break;
+    }
+    yout = (device float*)((device uchar*)yout + P.out_off[pi]);
+
+    if (P.is_f32[pi]) {
+        device const float4* w0p = (device const float4*)(wbase + (size_t)row0 * K * 4);
+        device const float4* w1p = (device const float4*)(wbase + (size_t)(row0 + (has1 ? 1 : 0)) * K * 4);
+        float a0[8] = {0,0,0,0,0,0,0,0}, a1[8] = {0,0,0,0,0,0,0,0};
+        for (int k = int(lane); k < K4; k += 32) {
+            const int e = k * 4;
+            const float4 wv0 = w0p[k];
+            const float4 wv1 = has1 ? w1p[k] : float4(0.f);
+            #pragma unroll 8
+            for (int i = 0; i < M; ++i) {
+                device const float* xr  = xin  + (size_t)i * K;
+                device float*       xrw = xinw + (size_t)i * K;
+                const float invi = inv_s[xslot * 8 + i];
+                const float4 xv = float4(APF_Y(xr, xrw, e + 0, invi, nw), APF_Y(xr, xrw, e + 1, invi, nw),
+                                         APF_Y(xr, xrw, e + 2, invi, nw), APF_Y(xr, xrw, e + 3, invi, nw));
+                a0[i] += dot(wv0, xv);
+                if (has1) a1[i] += dot(wv1, xv);
+            }
+        }
+        for (int i = 0; i < M; ++i) {
+            const float v0 = simd_sum(a0[i]);
+            if (lane == 0) yout[(size_t)i * Np + row0] = v0;
+            if (has1) {
+                const float v1 = simd_sum(a1[i]);
+                if (lane == 0) yout[(size_t)i * Np + row0 + 1] = v1;
+            }
+        }
+        return;
+    }
+
+    // Q8_ROW.
+    device const float* scales = (device const float*)wbase;
+    const float sc0 = scales[row0];
+    const float sc1 = has1 ? scales[row0 + 1] : 0.0f;
+    device const uchar* qbase = wbase + (size_t)Np * 4;
+    device const char4* q0p = (device const char4*)(qbase + (size_t)row0 * K);
+    device const char4* q1p = (device const char4*)(qbase + (size_t)(row0 + (has1 ? 1 : 0)) * K);
+    float a0[8] = {0,0,0,0,0,0,0,0}, a1[8] = {0,0,0,0,0,0,0,0};
+    for (int k = int(lane); k < K4; k += 32) {
+        const int e = k * 4;
+        const float4 w0 = float4(q0p[k]);
+        const float4 w1 = has1 ? float4(q1p[k]) : float4(0.f);
+        #pragma unroll 8
+        for (int i = 0; i < M; ++i) {
+            device const float* xr  = xin  + (size_t)i * K;
+            device float*       xrw = xinw + (size_t)i * K;
+            const float invi = inv_s[xslot * 8 + i];
+            const float4 xv = float4(APF_Y(xr, xrw, e + 0, invi, nw), APF_Y(xr, xrw, e + 1, invi, nw),
+                                     APF_Y(xr, xrw, e + 2, invi, nw), APF_Y(xr, xrw, e + 3, invi, nw));
+            a0[i] += dot(w0, xv);
+            if (has1) a1[i] += dot(w1, xv);
+        }
+    }
+    for (int i = 0; i < M; ++i) {
+        const float v0 = simd_sum(a0[i]) * sc0;
+        if (lane == 0) yout[(size_t)i * Np + row0] = v0;
+        if (has1) {
+            const float v1 = simd_sum(a1[i]) * sc1;
+            if (lane == 0) yout[(size_t)i * Np + row0 + 1] = v1;
+        }
+    }
+}
+
 kernel void ink_linear_q8row_mv(
     device const uchar* W [[buffer(0)]],
     device const float* X [[buffer(1)]],
