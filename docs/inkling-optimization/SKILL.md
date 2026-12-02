@@ -5162,3 +5162,33 @@ presupposes all-depth supervision. Inkling is not all-depth-supervised, so every
 zero-training paper in this family is inapplicable by construction, and every trained
 paper collapses into the single dflash2/floodgates retrain lane. Survey value is now
 in non-speculative directions (KV layout, training recipes, architecture edits).
+
+## Wave 15e — failure-morphology analysis: what ctrlgate fixes vs what lb32 breaks (2026-12-02 12:55)
+
+Post-hoc analysis of the canonical gsm8k n150 detail rows (mechanism evidence for the writeup):
+
+**ctrlgate +4.0pp strict is a FORMAT/COMMITMENT gain, not new problem-solving.** Flip
+analysis base33 vs base33+ctrlgate: +3 fixed / -3 broken on number correctness (net 0,
+consistent with number 94.0%=94.0%), while strict rose +4.0pp. The strict gain comes from
+converting correct-but-unboxed/rambling answers into properly terminated boxed answers.
+On fixed problems mean ntok drops 1865→951 — ctrlgate cuts deliberation length roughly in
+half where it helps, direct behavioral evidence for the last-KV protocol's design intent
+("final pass learns to commit to what earlier passes computed"). Honest framing for the
+model card: the artifact improves answer completion/format reliability on quantized
+deployment, not raw reasoning capability. (README already worded correctly — keep it.)
+
+**lb32 failure morphology: long-wrong, not loop-stuck.** Of 58 base-correct→lb32-wrong
+flips: 0 hit the 4096 cap, 42/58 have ntok>1200 (vs base mean 411), only 8/58 show
+span-repetition in the retained snippets. Example character: lb32 re-reads the problem,
+re-litigates interpretation ("Could mean each chicken? No..."), then commits to the
+wrong reading (r4: computes with wrong operand) or spirals into long deliberation and
+derails mid-way (r5: ntok 1967 vs base 298). This is exactly the "missing third pass"
+signature: pass-2-only decode lacks the compute to consolidate arithmetic state, so the
+model compensates with verbose re-reading — 2× token inflation AND wrong answers.
+Pass-reduction on a non-all-depth-supervised model fails by reasoning starvation,
+not by repetition pathology.
+
+Reinforces the publication frame: probe-protocol numbers (80% at n20 chat0.0 parallel1)
+were measuring a regime where short easy problems dominate; canonical parallel-4 long-gen
+exposes the starvation. Any future decode-pass-reduction attempt must be evaluated on
+long-tail problems specifically, not on accuracy aggregates alone.
