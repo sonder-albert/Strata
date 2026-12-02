@@ -966,3 +966,25 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
   预计 ~2.5-3h；math500 实测速率校准）。c3-c5/math500full/run5eval/sf4/verrow 链
   全部串行排队中。
 - **内存互斥纪律运行正常**：memwatch 无新 KILL 记录，系统 free 49%。
+
+## 2026-12-02 18:10 LoopBridge 引擎移植完成（Cut-0/1/2 全部落地，已推送）— 待 GPU bench
+
+- **Mill 交付 LoopBridge Cut-2**（commit 2dfd13acd，已推 origin）：decode-phase 6 族注入
+  （q/k/v/o.gate/rel LoRA + o.linear LoRA + router delta + message-gate down_proj LoRA
+  rank16 + attnres 查询 delta host 端静态合并零开销）。全部参考 refs/loopbridge 官方
+  model.py 逐行核对。验收：ninja 零警告、mock 70/70、numpy 索引重放 fp32 rounding 级一致。
+  INK_LOOPBRIDGE 未设时零额外 dispatch/分配（bit-identity 保护）。
+- **Boyle 交付黄金参考序列**（research/loopbridge-port/golden-tokens.json）：流式专家
+  pread 参考实现（峰值 RSS 3.55GB，无 memwatch 风险），native 3/3 与 LB 3/2 双链
+  15 token，前 4 token 一致第 5 位分叉符合预期，输出连贯非退化。Metal 对照按 logit
+  tolerance 判等（fp32 vs bf16 GEMM fidelity 差）。
+- **已知设计勘误记录**（重要，写入文档）：adapter 的 attention_input.delta_query [3,2304]
+  是 per-query(q/k/v) 不是 per-pass；rel LoRA 真实 rank-16（[384,16]）；无 sink LoRA
+  （6 族非 7 族）；runtime 注入每 decode step ~150 小 dispatch + ~120-210MB/token 流量——
+  净收益为正但非论文"零开销"，bench 若显示侵蚀则优化方向=权重 bf16 化或融进 attnproj_fused。
+- **下一步**：GPU 队列空档后 loopbridge_bench.sh 三腿（base33 / tf32 崩盘对照 / lb32），
+  gsm8k+mmlu+arc+humaneval canonical 覆盖（符合用户"主流 bench 测一轮"要求）。
+  目标：lb32 ≥ base33 质量 且 decode ≥1.25×；tf32 崩盘是 anti-vacuity 证明。
+- **Chandrasekhar 魔搭线终判**：三实例 API 持续 Stopped，启动有验证码无法自动化，
+  **需用户在魔搭控制台手动点启动一次**；机器侧已全自动就绪（transformers>=5.25 依赖修复
+  已推 ms-relay ec67246，断点续跑+NAS checkpoint 同步已实现，vigil 会自动接管）。
