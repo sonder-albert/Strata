@@ -5383,3 +5383,7 @@ any process that must outlive the tool call goes in `screen -dmS` (or tty), no
 exceptions — nohup is not a middle option.** Both arms relaunched in screens
 `run7a`/`run7b` at 14:29, training clients re-created, logging normally. The dead
 first attempt consumed one cheap training-client creation each, no training tokens.
+
+## 2026-12-02 muon-in-RL lr calibration (run7 live) — see PIPELINE-STATE same-date entries
+
+Tinker Dimuon: needs 10-100x AdamW lr, official start 1e-3. run7 A/B proof: adam lr1e-4 healthy vs dimuon lr1e-4 flat-negative 20 steps, same reward structure — isolates optimizer x lr. Rule: never transfer adam lr points to muon-family; sweep {3e-4,1e-3,3e-3}. Kaggle Sparrow payloads already correct at 3e-3. Muon mislrinflation signature = complete flatness (not instability) after 5 steps.
