@@ -936,3 +936,9 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **α 标定修正**:ACOER 原文 0.02 是其 reward 尺度;本体系 quality 0/1+brevity 0.1,α0=**0.3**(反事实验证量级),冒烟确认 accuracy 崩塌时 α 收缩至 0.061 附近(松开刹车=安全阀生效)。
 - **事故记录(教训:文本插入补丁必须事后读回结构,不能只看 ast.parse)**:AcoerController 首次插入时落在 AnchorSentinel 的 __init__ 与 observe 之间——ast 解析合法但 observe 归属错误类,且同名 observe 互相覆盖,run7 哨兵会被静悄悄破坏。另有一次 CLI flag 插进 --judge 参数中段。两处均已修复并冒烟验证:AnchorSentinel observe 签名/行为与 run7 一致(1.0→1.1→1.15→1.25 三连升破 1.2 触发 True)。
 - run8 DESIGN.md 三件套状态同步更新,发射前仅剩:用户预算确认 + train_run8.py 驱动拷贝(train_run7 薄封装改默认)。
+
+## 2026-12-02 17:35 run8 发射准备 100% 就绪——只差用户预算确认一句话
+
+- **train_run8.py + run8_launch.sh 完成**(~/dageno-modelbench/tinker-run8/,自包含:vendor/prompts/anchors 全套拷贝)。dry-run 全过(196 anchors 校验 OK,估算 53min/臂,~10M rollout tokens);dimuon 臂 dry-run-init 验证 SDK 接线正确(learning_rate 字段、optimizer_params wire key)。
+- **发射矩阵**:`bash run8_launch.sh dimuon-lo`(lr 3e-4)/`dimuon-mid`(1e-3)/`adam-control`(1e-4)。三臂默认全开 --use-underthink/--use-eos-reward/--acoer;重复发射有 screen 重名拒绝保护;screen -dmS 而非 nohup(防 exec 收割)。
+- **不自动发射的原因**:三臂合计估算 $4-6(占 $10 充值的大头),DESIGN 预注册"发射前需用户预算确认"。用户一句话即点火。
