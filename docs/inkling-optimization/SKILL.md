@@ -5346,3 +5346,13 @@ The draft-alignment lane state is therefore clean and simple:
 Hub rule (third instance this week): **before arming any GPU leg, grep the pipeline-state
 for the artifact's existing verdict** — the chain queue is the scarcest resource and
 re-adjudication is waste by definition.
+
+## Wave 16g — partial: mmlu lb32 canonical landed (2026-12-02 14:00), awaiting leg6 control
+
+lb32 (LoopBridge 2-pass decode) mmlu n500 canonical: **acc 29.6%, noparse 60.4%
+(302/500), cap_hit 195, termination_rate 0.61** — vs the q31-era 3-pass reference
+58.2%/32.8%. Reading is NOT yet final: leg6 (mmlu base33 same-binary same-chain)
+is running now and is the only fair control. Even before it lands, the direction
+is consistent with the gsm8k verdict: pass-reduction damage on mmlu is at least as
+severe as on math, and it manifests as termination collapse (rambling past the
+answer extraction window) — same starvation signature, second bench family.
