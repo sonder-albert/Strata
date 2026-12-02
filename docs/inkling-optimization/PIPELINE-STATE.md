@@ -1025,3 +1025,16 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **串行序定稿**：canonchain（c2-c5 跑中）→ lbbench → math500full → run5eval
   （leg0 mmlu-ctrlgate 发布证据 → run5 候选 5×gsm8k+loopstress → prefill-passes 门）
   → sf4chain → verrowchain。每条链 done marker 唯一，无竞态。
+
+## 2026-12-02 18:30 coverage-repair 链 + run8 收获链武装 + q74 LoopCD 网格确认死链
+
+- **coverage-repair 链**（screen covrepair）：挂在 GPU 串行最尾（verrowchain 后），自动审计
+  canon 链所有输出的 coverage，<0.95 的腿用放大 cap 重跑（ifeval 541 题实测需 ~135min
+  vs cap 120min——c2/c3 大概率截断，这就是修复通道）。不重跑已完成腿。
+- **run8 收获链**（screen run8harvest）：全部训练进程退出后自动启动。下载全部 golden-window
+  checkpoint（12/16/20/24/28，1.4GB 每个），merge+pack 每臂仅 best-2 步（trailing-3-step
+  reward 均值自动选择）——磁盘纪律：3 臂 × 5 步全pack 需 250GB 超容量。GPU/merge 互斥
+  纪律沿用 run7 版本并扩展链名清单（lbbench/covrepair 纳入 GPU-busy 判定）。
+- **q74 LoopCD omega 网格确认死链**：依赖的 gpu_queue73 marker 从不存在（旧队列系统已
+  退役）。覆盖情况：canon c5 腿有 w0.5 单点（gsm8k n150 canonical）。c5 落地后若 positive，
+  补 omega 网格的正确方式是挂新腿进 covrepair 链，不复活 q74。
