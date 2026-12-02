@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gpu_lock  # noqa: F401  (imported by serve_batch users; kept for parity)
 from gsm8k_eval import serve_batch
 
-EXE = '/Users/sonder/dageno-modelbench/strata-fork/engine/build/inkling-mac/src/inkling2/strata-inkling'
+EXE = os.environ.get('INK_EXE', '/Users/sonder/dageno-modelbench/strata-fork/engine/build/inkling-mac/src/inkling2/strata-inkling')
 TOKD = '/Users/sonder/dageno-modelbench/hf-orig'
 
 # 24 hard reasoning prompts: multi-step arithmetic/algebra, proof-ish verification,

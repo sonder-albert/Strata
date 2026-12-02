@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""eval_orchestrator — weight-grouped, single-load-per-group eval scheduler.
+
+Replaces the retired per-leg chain scripts (2026-12-02 wired-memory postmortem).
+Legs declare their model + env; the runner executes groups in order. Evals
+spawn ink_shim.py (via INK_EXE) instead of the real binary, so every leg in
+the same weight/env group reuses the serve_pool resident engine — one load
+per group instead of one per leg.
+
+Safety rails (each one exists because its absence burned us):
+  - skips legs whose output already exists with coverage >= threshold
+  - per-leg wall clock cap; timeout marks leg failed-but-continuable
+  - memory watcher: aborts leg if wired crosses WIRED_ABORT_MB mid-run
+    (memwatch v6 is the backstop; this is the graceful version)
+  - full state in /tmp/eval_orch_state.json — restart-safe, resumable
+  - legs never overlap: strictly serial, one at a time, forever
+  - coverage audit after each bench leg: coverage < 0.95 = NOT a verdict-grade
+    result; retried once with scaled timecap before moving on
+"""
+import json, os, subprocess, sys, threading, time
+
+PY = '/opt/anaconda3/envs/pytorch_venv/bin/python'
+HOME = '/Users/sonder/dageno-modelbench'
+SHIM = f'{HOME}/strata-fork/tools/ink_shim.py'
+STATE = '/tmp/eval_orch_state.json'
+LOG = '/tmp/eval_orchestrator.log'
+MANIFEST = sys.argv[1] if len(sys.argv) > 1 else f'{HOME}/eval_manifest.json'
+WIRED_ABORT_MB = 22000
+
+def log(msg):
+    line = f"{time.strftime('%F %T')} {msg}"
+    print(line, flush=True)
+    with open(LOG, 'a') as f:
+        f.write(line + '\n')
+
+def wired_mb():
+    try:
+        out = subprocess.run(['vm_stat'], capture_output=True, text=True, timeout=5).stdout
+        for line in out.splitlines():
+            if 'wired down' in line:
+                return int(line.split(':')[1].strip().rstrip('.')) * 16384 // (1024 * 1024)
+    except Exception:
+        pass
+    return None
+
+def load_state():
+    try:
+        return json.load(open(STATE))
+    except Exception:
+        return {'legs': {}}
+
+def save_state(st):
+    tmp = STATE + '.tmp'
+    json.dump(st, open(tmp, 'w'), indent=1, sort_keys=True)
+    os.replace(tmp, STATE)
+
+def coverage_of(path, planned_n):
+    if not path or not os.path.exists(path) or os.path.getsize(path) == 0:
+        return 0.0
+    try:
+        d = json.load(open(path))
+        if isinstance(d, dict) and 'coverage' in d:
+            return float(d['coverage'])
+        rows = d if isinstance(d, list) else d.get('rows', d.get('results', d.get('details', d.get('detail', []))))
+        if isinstance(rows, dict):
+            rows = list(rows.values())
+        n = len(rows)
+        nr = sum(1 for r in rows if isinstance(r, dict) and (r.get('not_run') or r.get('status') == 'not_run'))
+        return (n - nr) / max(planned_n, 1)
+    except Exception:
+        return 0.0
+
+def run_leg(leg, st):
+    name = leg['name']
+    log(f'== LEG {name} starting ({leg.get("kind","bench")}) ==')
+    env = dict(os.environ)
+    env['INK_EXE'] = SHIM
+    env['STRATA_METAL_KEEPALIVE_MS'] = '0'
+    for k, v in leg.get('env', {}).items():
+        env[k] = str(v)
+    cap = leg.get('cap_min', 90) * 60
+    logfile = open(f'/tmp/orch_{name}.log', 'w')
+    t0 = time.time()
+    proc = subprocess.Popen(['bash', '-c', leg['cmd']], cwd=HOME,
+                            stdout=logfile, stderr=subprocess.STDOUT, env=env)
+    aborted = False
+    while True:
+        rc = proc.poll()
+        if rc is not None:
+            break
+        if time.time() - t0 > cap:
+            log(f'{name}: TIMEOUT at cap {cap/60:.0f}min — killing')
+            proc.terminate()
+            time.sleep(3)
+            if proc.poll() is None:
+                proc.kill()
+            aborted = True
+            break
+        w = wired_mb()
+        if w is not None and w >= WIRED_ABORT_MB:
+            log(f'{name}: MEMORY ABORT wired={w}MB — killing leg (memwatch backstop will confirm)')
+            proc.terminate()
+            time.sleep(3)
+            if proc.poll() is None:
+                proc.kill()
+            aborted = True
+            break
+        time.sleep(15)
+    rc = proc.poll()
+    dt = time.time() - t0
+    logfile.close()
+    # coverage verdict
+    out = leg.get('out')
+    cov = coverage_of(out, leg.get('planned_n', 1)) if out else (1.0 if rc == 0 else 0.0)
+    verdict = 'ok' if (rc == 0 and not aborted and cov >= leg.get('cov_need', 0.95)) else \
+              'low-coverage' if (rc == 0 and not aborted) else 'failed'
+    st['legs'][name] = {'rc': rc, 'verdict': verdict, 'coverage': cov,
+                        'wall_s': dt, 'finished_at': time.time(), 'aborted': aborted}
+    save_state(st)
+    log(f'LEG {name} done rc={rc} cov={cov:.2f} verdict={verdict} ({dt/60:.1f}min)')
+    return verdict
+
+def main():
+    manifest = json.load(open(MANIFEST))
+    st = load_state()
+    groups = manifest['groups']
+    # flatten in group order; legs inside each group sorted by env fingerprint
+    # so identical-env legs run contiguously and share one resident engine
+    # (an env change forces a pool reload — the fingerprint IS the engine key)
+    queue = []
+    for g in groups:
+        legs_sorted = sorted(g['legs'], key=lambda l: json.dumps(l.get('env', {}), sort_keys=True))
+        for leg in legs_sorted:
+            leg['_group'] = g['group']
+            queue.append(leg)
+    log(f'orchestrator start: {len(queue)} legs in {len(groups)} groups')
+    for leg in queue:
+        name = leg['name']
+        cur = st['legs'].get(name, {})
+        if cur.get('verdict') == 'ok':
+            log(f'skip {name}: already ok')
+            continue
+        out = leg.get('out')
+        if out and leg.get('cov_need') and coverage_of(out, leg.get('planned_n', 1)) >= leg['cov_need']:
+            log(f'skip {name}: output already exists with sufficient coverage')
+            st['legs'][name] = {'verdict': 'ok', 'coverage': coverage_of(out, leg.get('planned_n', 1)), 'note': 'pre-existing'}
+            save_state(st)
+            continue
+        # stale output cleanup — partial files must not survive into analysis
+        if out and os.path.exists(out):
+            os.remove(out)
+        verdict = run_leg(leg, st)
+        if verdict == 'low-coverage' and leg.get('retry_scale'):
+            log(f'{name}: retrying with timecap x{leg["retry_scale"]}')
+            leg2 = dict(leg)
+            leg2['cmd'] = leg['cmd'].replace('--timecap 9600', f'--timecap {int(9600*leg["retry_scale"])}')
+            leg2['cap_min'] = int(leg.get('cap_min', 90) * leg['retry_scale'])
+            leg2['name'] = name  # same state slot
+            run_leg(leg2, st)
+    log('ALL-GROUPS-DONE')
+    st['done'] = time.time()
+    save_state(st)
+
+if __name__ == '__main__':
+    main()

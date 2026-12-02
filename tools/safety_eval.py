@@ -15,7 +15,7 @@ Usage:
 """
 import os, subprocess, sys, time, json, re, argparse
 
-EXE = '/Users/sonder/dageno-modelbench/strata-fork/engine/build/inkling-mac/src/inkling2/strata-inkling'
+EXE = os.environ.get('INK_EXE', '/Users/sonder/dageno-modelbench/strata-fork/engine/build/inkling-mac/src/inkling2/strata-inkling')
 MODEL = os.environ.get('SAFETY_MODEL', '/Users/sonder/dageno-modelbench/sq10.strata')
 TOKD = '/Users/sonder/dageno-modelbench/hf-orig'
 DATA = '/Users/sonder/dageno-modelbench/bench-data/safety_probe.jsonl'

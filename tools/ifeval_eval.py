@@ -10,7 +10,7 @@ import argparse, json, os, subprocess, sys, time
 
 import gpu_lock
 
-EXE = '/Users/sonder/dageno-modelbench/strata-fork/engine/build/inkling-mac/src/inkling2/strata-inkling'
+EXE = os.environ.get('INK_EXE', '/Users/sonder/dageno-modelbench/strata-fork/engine/build/inkling-mac/src/inkling2/strata-inkling')
 TOKD = '/Users/sonder/dageno-modelbench/hf-orig'
 MODEL = os.environ.get('IFEVAL_MODEL', '/Users/sonder/dageno-modelbench/sq10.strata')
 DATA = '/Users/sonder/dageno-modelbench/bench-data/ifeval_input_data.jsonl'
