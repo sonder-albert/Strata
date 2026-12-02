@@ -5610,3 +5610,32 @@ canonical 协议的定量确认。LoopCD 的价值场景仍然是量化退化模
    "训练真正消灭的病"的关键——base33 的 loopstress 底数必须先测
 3. traj analyzer 的 before-baseline 重定：base33 clean 99% 是基线，任何训练或适配
    造成的循环率上升都直接可见。这比之前以为的"41% tight 基线"严格得多
+
+## 2026-12-03 01:20 — SWA→DSA 适配评估（用户钦定方向）：约束分析定案
+
+**Inkling 的注意力拓扑**（config 实证）：24 层中 20 层 SWA（window 1024，
+local_layer_ids 枚举），每第 6 层（5/11/17/23）global full attention——**模型本来就有
+全局信息通道**，SWA 只承担局部纹理。rel_extent=1024 与 sliding_window 对齐。
+
+**DSA（DeepSeek Sparse Attention）的机制与成本**：
+- 机制：轻量 indexer 为每个 query 对全缓存打分，top-k（2048/512）gather 注意力
+- 训练要求：indexer 必须从训练初或长适配训练加入——**推理时不可嫁接**，
+  indexer 的打分分布必须与主注意力的检索行为对齐，否则稀疏选择漏关键上下文
+- 收益场景：长上下文（>window）检索质量 + KV cache 读取量下降（稀疏 gather）
+
+**对 Inkling/M1 Max 的约束分析**：
+1. **decode 是权重带宽瓶颈不是 KV 瓶颈**：TPROF 实证 ~75-80% DRAM 流量是权重流。
+   KV 读取在 SWA-1024 + fp8 下每 token 量级 MB，DSA 省的是已经小头的部分
+2. **短中上下文（<1024）DSA 严格劣于 SWA**：indexer 开销是纯加法，窗口内全是
+   dense 可及——gsm8k/chat 主力分布恰在此区间
+3. **长上下文收益真实但排队**：>1024 场景的检索质量提升是 DSA 的真实价值，
+   但 NIAH/长文档恰是我们当前覆盖最弱的分布（wave20 注记：prefill1 对长文档
+   的破坏未测）——在用例都没验证前投入架构改造是本末倒置
+4. **Metal kernel 复杂度**：top-k gather attention kernel 显著难于 dense SWA，
+   而我们连 dense 路径的 verify/merge 还没收尾——kernel 带宽应该花在 cb-server
+   v2 和 nvfp4 上，那里有实测瓶颈背书
+
+**判决**：DSA 适配进远期训练规划（与 latentmoe/engram 同档），**不进入当前
+infra 改造序列**。触发重估的条件：(a) NIAH/长文档成为目标用例且有实测底数；
+(b) cb-server v2 + nvfp4 落地后 kernel 带宽空余；(c) 训练管线（run9+）成熟时
+作为架构改造候选与 loop 结构改造同批评估。
