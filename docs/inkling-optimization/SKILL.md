@@ -5779,3 +5779,21 @@ census 分布——lb33noloop 腿 n=150:tight 41% spiral 23% clean 22%,与 censu
 一致;lcdw05 腿(健康 base):clean 99%。检测器对退化/健康流量有真实区分度,
 不是纸面实现。防 hack 设计:min-len 40 地板(短回答不可能被判循环,无截断激励)、
 只测 trailing 200(长推导早期的合法重复不罚)、dense 臂默认关(run7 长度塌缩教训)。
+
+## 2026-12-03 03:20 — wake lane 续命 + relay 通道修复 + 两条新教训
+
+**实例未死**:Boole 误判实例被回收——实际 uptime 连续 3h10m,ckpt 完整。
+relay 通道瘫痪的真因:`hf-orig-tokenizer.json`(~1.9MB 文本)非 LFS 提交触发
+modelscope pre-receive hook 拒收,push 死锁后 inbox 积压。修复:大文件移出
+repo(bootstrap 改为从 NAS assets 或 modelscope 直取),通道恢复。
+
+**教训 1**:git-relay 通道里大文本文件是毒药——hook 拒绝无错误细节,症状只是
+push failed,排查时要先 diff origin 找异常大文件。**通道设计规则:repo 只放
+代码和小配置,资产一律走 NAS 或原站下载**。
+
+**教训 2(Boole 的手工装载根因)**:手工 nvfp4 dequant 漏掉官方管线对 w13 的
+`Interleave(dim=1)` 行交错 + 非 expert 权重 key mapping 错误。修复后 hit rate
+0.077 → 0.43 但仍低于 0.45 健全门槛——**手写 dequant 三次尝试三次全错**,
+ Inkling 的 nvfp4 布局有非显而易见的交错语义,任何手写加载路径必须以 engine
+ SQ10 greedy tap 为 golden reference 做 teacher-forced 校验(hit rate > 0.6)
+ 才准上线,这是新的强制门禁。
