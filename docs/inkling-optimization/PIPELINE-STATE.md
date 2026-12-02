@@ -1085,3 +1085,31 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
      自然候选,**这就是"采 prompt 和轨迹数据"优先级的直接兑现**。
 - **待定判决输入**:lbbench phase1 排队中的 tf32(anti-vacuity 崩盘对照)与 lb33noloop
   (3-pass+adapter 消融)将最终区分"pass 减少的固有代价"vs"fold 特有代价"。
+
+## 2026-12-02 19:00 小内核融合①落地(未 commit):has_msgs q/k/v rms_norm 溶入 fused attnproj 读取侧
+
+- **范围**:INK_RMSFUSE_ATTN=1 门控、默认关闭。`ink_attnproj_fused_norm_mv1/_mv`(codecs.metal 新增)= fused attnproj 的逐位复制 + 读取侧 RMSNorm:Phase-A 逐 token 复制 ink_rms_norm 归约(stride-256 部分和→simd_sum→sh[8] 有序和→rsqrt(sum/2304+1e-6)),元素级 y=(x*inv)*w[d] 左到右两次舍入与 unfused 写相位一致(safe-math 无重组,mtl_rt.mm 默认 fastMath=off),y 同时写回 b_in3 保持下游契约(LoopBridge/任何 b_in3 读者无感)。X 读 pre-norm b_cat(gf 输出布局与 b_in3 slot 相同——gf 用 M*D stride 覆写 ctrl_cat 区)。主机侧 hoist 了 fused 资格计算(apf_*),只在 has_msgs && M<=8 && !MPP-trunk && 格式 Q8/F32(/SF4@M1) 时替换并跳过 3 个 rms_norm dispatch;每 visit 消 3 次 glue launch,decode 主干 ~48 次/token。
+- **逐位论证要点**:inv 是 per-(slot,row) 确定性标量,TG 冗余重算无妨;每个 (row,d) 在 TG 内恰好一个 lane 拥有,TG 间写同值 benign;点积链/dot/fma/simd_sum/scale 结构逐行复制自 ink_attnproj_fused_mv1/_mv。**未决风险**:不同 kernel 上下文下编译器对 dot() 内部舍入/fma 收缩的选择是否严格一致——这正是需要 GPU bitwise harness 裁决的残余点,GPU 解锁后跑 `ink_attnproj_bitwise_check`(已扩展 run_norm_case:M∈{1,2,3,5,8}×SWA/global,对照 = ink_rms_norm+unfused GEMV 链,比对投影输出 + XN 镜像双路 memcmp)。
+- **验证状态**:xcrun metal 编译 codecs/ops 全过;ninja inkling-mac + inkling-mock 全过;`python3 engine/src/inkling2/test_shared_prefix.py engine/build/inkling-mock/src/inkling2/ink_prefix_mock` **70/70 OK**(正确二进制是 ink_prefix_mock,SKILL.md:2727 已载;误传 strata-inkling 会让测试在 READY 读取上空转)。GPU A/B 未跑(机器 GPU 被 canonical eval 独占)。
+- **未动路径及原因**:① mlp_norm(site 2812,~24/token):消费者是 SwiGLU 非线性前的 expert matvec,inv 标量不可提出非线性之外,融进 expert kernel 需要逐位复制其差异极大的 TG 结构,本轮 ROI/复杂度不成立;② !has_msgs ip==0 单次 rms_norm(1/token,可忽略);③ dspark verify 段 grid=8 rms_norm(verify 专属低频);④ M>8 ctrl 路径 norm 已生产侧融合(ctrl_fuse_norm),本就无独立 kernel。STRATA_METAL_MATH=fast 下本融合(与既有 fused 内核一样)不做逐位承诺。
+
+## 2026-12-02 19:05 wave49 文献三向侦察合成 + router-overlap 探针武装
+
+- **侦察执行**:3 个 subagent 并行(inference-arch / training+spec / systems-kernels),
+  产出已裁决合成进 `~/.codex/skills/loop-model-inference-optimization/SKILL.md` wave49 节。
+  关键交叉裁决:① Hegel 报的 LoopSpec"ADOPT"驳回(wave22 已判死,scout 不知内部证据);
+  ② convergence-halting (2607.14427) REJECTED(前提与 wave22 矛盾);③ nanoattention d2_gate
+  不适用(他们 host 延迟 800µs/token 是瓶颈,我们 TPROF 证明 host encode 是噪声——不同瓶颈)。
+- **megakernel 祛魅互证**:nanoattention 根本不是融合大内核——每 token 465-500 个 dispatch。
+  速度来自 LUT dequant+提交纪律+verify MMA 零填充逐位纪律+寄存器 softmax。
+  与我们整网 megakernel 判死独立互证。**可移植清单入 skill:32KiB constant-cache PSO 上限、
+  发散索引串行化→threadgroup SRAM staging、spec backoff 计数器。**
+- **wave49 头号行动=router-overlap 探针**(ELR 2610.12582 vs LOOM 2610.01153 矛盾的唯一裁决):
+  引擎已有 INK_TRACE_EXPERTS+INK_TOPK_DUMP 插桩(per-visit topk),无需新代码。
+  分析脚本 `research/router-probe/analyze_route_overlap.py`(mapping-agnostic distance-K
+  Jaccard 曲线,让数据自己揭示 pass 周期),链 `routeprobe` 已武装排在 covrepair 后。
+  判决规则:Jaccard>0.8 dedup 结构安全;<0.4 expert diversity 承重 dedup 死。
+- **训练侧采纳**:L1/AdaptThink 长度控制 RL 入 run9 reward 设计候选(对照 Prime 反直觉发现);
+  Ouro 随机 loop-count 入 fold-training 设计;Scion 优化器入下次 payload 的 muon-A/B;
+  **loop-count-aware RL reward(惩罚 pass 数而非 token 数)确认无发表先例=可首创空车道**。
+- **distill 教训**:scout brief 必须附内部死刑清单+硬件带宽换算,已写入 skill 方法论节。
