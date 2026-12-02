@@ -858,3 +858,10 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **塌缩归因终审**:adam 臂在相同 reward 结构下同样呈现 step16+ 的 reward 衰减+anchor 漂移 → **塌缩主因是 reward 结构(过压缩无下限惩罚),不是优化器**。优化器维度只影响学习速率。run8 双重处方确认:(1) dimuon lr 扫描 {3e-4,1e-3,3e-3};(2) reward 结构修改升级回第一批——think_tok 软带下限(防止压穿)或 anchor 权重随步数递增。
 - **anchor 哨兵验证**:run7a 全程最高 0.761,远低于 1.2 哨兵线——28 步预算内哨兵不会误触发,参数合理。
 - 收割链已自动启动(step12 下载中)。**zsh 单词分割坑被捉**:`for STEP in $STEPS` 在 zsh 下不分割变量,run7a checkpoint 全跳过;shell 链脚本一律用 bash 跑,已在脚本头修正。
+
+## 2026-12-02 15:35 LoopBridge pass 缩减终审:V1 结构死刑(终审成立)
+
+- **判决**:mmlu n500 同协议对照(q31a base 58.2%/32.8% vs leg5 lb32 29.6%/60.4%),delta acc **-28.6pp**,远超预注册 V1 线 15pp。**裸 pass 缩减(3→2)+ LoopBridge 适配器路线正式判死**,第四次独立确认(gsm8k q31 时代 -20pp、ctrlgate 不拯救、termination collapse 签名、本次 mmlu)。适配器家族(外部 loopgate/内部 ctrlgate)无法修复结构性计算缺失——"pass 缩减"作为免修复手段在所有测量维度上都不成立。
+- **leg6 base33 撞 90min cap 被杀**(3-pass 比 2-pass 慢 ~50%,n500 超时)。**不重跑 n500 全车**:q31a 存证基线同 harness 同协议可用,重跑意义仅是二次确认 harness 方差——降级为可选。GPU 队列顺位让给更高价值腿。leg7 golden xcheck 自动接上(仍有独立价值:跨协议权重正确性)。
+- **死刑的含义边界(重要)**:死的是"无修复的 pass 缩减"。**fp-solve 路线(KV 修复后再缩减)不受影响反而升值**——裸缩减质量代价 -28.6pp 实锤后,fp-solve 要回答的问题精确化了:"修复能填补这 28.6pp 中的多少?"填回 >20pp 即路线成立(剩余 <9pp 用 ctrlgate/适配器余量覆盖)。fp-solve kaggle 首推的判决框架就位。
+- loopgate adapt(kaggle 排队第二)的定位随之清晰:它不是 pass 缩减的救星(已证救不了),而是**等效 pass 预算下的质量增强**——与 fp-solve 正交,两者都值得跑,但循环门控的训练目标可能需要重新锚定到"修复"而非"替代"。
