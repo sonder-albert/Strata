@@ -4897,10 +4897,15 @@ The sanctioned zero-cost first step toward DSA/sparse-attention adaptation is:
 attended" (determines whether GLM-5.4-style shared-index sparse attention can be
 adaptation-trained, vs prefill pass-skip being the better direction).
 
-Audit finding: the required instrumentation DOES NOT EXIST. INK_TRACE_EXPERTS only
-captures expert routing (topk ids); attention weights are computed inside fused
-Metal kernels and never exported. Measuring pass-overlap of attention mass needs
-a new debug path:
+Audit finding CORRECTED 10:30 same day: the instrumentation ALREADY EXISTS as
+INK_ATTN_TAP (debug-only ink_attn_tap_ref kernel, M<=8 rows single-slot) and the
+cross-pass overlap measurement was already done 2026-11-29 (crosspass-attn-measure.md:
+global layers share 76-79% attention mass across passes at K64, SWA layers mostly
+share recency not positions). What was missing is the WITHIN-PASS concentration
+measurement, which is a pure-CPU reanalysis of the existing dumps — completed 10:30
+(see within-pass section below). The INK_ATTN_TRACE kernel is NOT needed.
+
+Historical note (superseded):
 - per-position softmax weights for a few probe rows (global-attn layers suffice:
   L11/L17 in-loop + L23 post — 3 layers x 2 passes x ~ctx positions x 8 heads fp16)
 - or cheaper: top-K attention positions per pass per row (K=32), overlap counted
@@ -4910,6 +4915,40 @@ debug kernel writing to a side buffer, gated behind INK_ATTN_TRACE=<file>.
 Estimated work: half a day of Metal kernel work. Sequencing: AFTER the current
 bench chain verdicts land (LoopBridge canonical + interaction), since it is a
 research measurement not a production change.
+
+## Within-pass attention concentration — DSA economics measurement (2026-12-02 10:30)
+
+Reanalysis of the 11-29 attn_tap dumps (no GPU needed): per-head per-query-row mass
+captured by top-K key positions within the SAME pass. n ≈ 292 positions x 24 heads,
+teacher-forced stream 308 tokens, draft off.
+
+```
+layer/pass      K16    K32    K64    K128   K256
+L6-swa  p0/1/2  .76-78 .85-87 .93-94 .98    1.00
+L11-glb p0/1/2  .72-73 .84-85 .93-94 .98-99 1.00
+```
+
+Verdict: attention is strongly concentrated in BOTH layer families — top-64 of
+~300 keys captures 93%+ of mass. At longer contexts the ratio improves further
+(attention entropy grows slower than ctx length): at ctx 2048, top-64 = 3% of keys.
+DSA economics CONFIRMED at the concentration level: a top-K(64-128) KV read in the
+global layers would cut that family's KV DRAM traffic by 10-30x at long ctx.
+
+Remaining gaps before any DSA commitment:
+1. Long-ctx validation: this measurement is at 308 tokens; must re-run probe at
+   ctx >= 2048 (INK_ATTN_TAP supports it — ring 4096 for global layers).
+2. Predictability: concentration says sparsity EXISTS, not that a cheap indexer
+   can FIND the right keys. DeepSeek trains the lightning indexer; our zero-training
+   option is reusing pass-0 attention as the index for passes 1-2 (cross-pass mass
+   overlap 76-79% at global layers — crosspass-attn-measure.md). The combined design:
+   global layers compute full attention only on pass 0, passes 1-2 read only
+   pass-0 top-K(64) + recency window — needs quality-gate adaptation training.
+3. SWA layers are already windowed — their KV cost is bounded; DSA matters for the
+   global family only.
+
+Data: research/crosspass-attn/within-pass-concentration.json
+Analysis command: parse_dump from tools/crosspass_attn_measure.py + top-K cumsum
+(script inline in survey-wave49 worklog).
 
 ## memwatch v4 field-validated (2026-12-02 10:15)
 
