@@ -1491,6 +1491,182 @@ kernel void ink_kfold_post(
     }
 }
 
+// ============================================================================
+// LoopBridge decode-time LoRA / delta kernels (Cut-2)
+//
+// All adapters are zero-init fp32 deltas added to projection outputs at decode steps
+// (refs/loopbridge/inkling/model.py ToggleLoRALinear / ToggleRouterDelta semantics):
+//   out += (B @ (A @ x))   with fp32 math end to end.
+// A generic two-stage GEMV pair covers every injection site:
+//   ink_lb_gemv_a: z = A @ x      (K in, nrows out; A rows padded to lane groups)
+//   ink_lb_gemv_b: out += B @ z   (or = B @ z when accum == 0)
+// Router delta reuses gemv_a with accum=1 (logits += x @ ΔW, ΔW rows padded).
+//
+// GEMV layout: one row per lane-group of 32 lanes, 8 rows per threadgroup (256 threads).
+// Weights are row-major fp32 with rows padded to 128 columns for stage A (the padding is
+// multiplied by zeros the host writes into x-pad... simpler: rows are NOT padded; lane
+// strides the full K with a tail guard).
+// ============================================================================
+
+// z[row] (+)= dot(x[0..K-1], A[row, 0..K-1])   for row in [0, nrows), per batch token m.
+// grid.x = ceil(nrows / 8) TGs of 256 threads; grid.y = M (one token per TG row).
+kernel void ink_lb_gemv_a(
+    device const float* x     [[buffer(0)]],   // [M, K] fp32 (token stride = x_stride)
+    device const float* wA    [[buffer(1)]],   // [nrows, K] fp32 row-major
+    device float* z           [[buffer(2)]],   // [M, z_stride] fp32
+    constant int& K           [[buffer(3)]],
+    constant int& nrows       [[buffer(4)]],
+    constant int& x_stride    [[buffer(5)]],
+    constant int& accum       [[buffer(6)]],
+    constant int& z_stride    [[buffer(7)]],
+    uint2 tgp [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    const int m = int(tgp.y);
+    const int rows_per_tg = 8;
+    const int lane_row = int(tid >> 5);          // 0..7
+    const int lane = int(tid & 31u);
+    const int row = int(tgp.x) * rows_per_tg + lane_row;
+    if (row >= nrows) return;
+    device const float* xp = x + (size_t)m * x_stride;
+    device const float* wp = wA + (size_t)row * K;
+    float acc = 0.0f;
+    for (int i = lane; i < K; i += 32) acc = fma(xp[i], wp[i], acc);
+    const float tot = simd_sum(acc);
+    if (lane == 0) {
+        device float* zp = z + (size_t)m * z_stride + row;
+        if (accum) *zp += tot; else *zp = tot;
+    }
+}
+
+// Message-gate down_proj LoRA delta (refs ToggleLoRALinear on gate.down_proj, rank 16):
+//   gate_out[g] += Bg @ (Ag @ cat)   for g in [0, ngates), all batch rows.
+// cat rows are strided per gate: x = xbase + m * xm_stride + g * xg_stride floats,
+// out rows likewise. One dispatch corrects all gates of one kind family.
+// grid.x = 4 TGs (one per gate x row-class); grid.y = M; 256 threads.
+kernel void ink_lb_gate_delta(
+    device const float* xbase [[buffer(0)]],   // concat inputs [M, ngates, xg_stride] fp32 view
+    device const float* wA    [[buffer(1)]],   // [ngates][16, 4608] fp32
+    device const float* wB    [[buffer(2)]],   // [ngates][64, 16] fp32
+    device float* out         [[buffer(3)]],   // gate outputs [M, ngates, og_stride]
+    constant int& xm_stride   [[buffer(4)]],
+    constant int& xg_stride   [[buffer(5)]],
+    constant int& om_stride   [[buffer(6)]],
+    constant int& og_stride   [[buffer(7)]],
+    constant int& ngates      [[buffer(8)]],
+    uint2 tgp [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]],
+    threadgroup float* tgm    [[threadgroup(0)]]) {
+    const int m = int(tgp.y);
+    const int g = int(tgp.x);
+    if (g >= ngates) return;
+    device const float* x = xbase + (size_t)m * xm_stride + (size_t)g * xg_stride;
+    device const float* A = wA + (size_t)g * 16 * 4608;
+    device const float* B = wB + (size_t)g * 64 * 16;
+    // stage A: z[0..15] = A @ x — one row per 16 threads (z row r <- threads [r*16, r*16+16)),
+    // each thread covers 4608/16 = 288 inputs, simd-pairwise reduce across the 16.
+    threadgroup float* zsh = tgm;   // 16 floats
+    const int zrow = int(tid >> 4);        // 0..15
+    const int zlane = int(tid & 15u);
+    if (zrow < 16) {
+        float acc = 0.0f;
+        device const float* ap = A + (size_t)zrow * 4608;
+        for (int i = zlane; i < 4608; i += 16) acc = fma(x[i], ap[i], acc);
+        // reduce across the 16 lanes of this z-row half-simdgroup
+        acc += simd_shuffle_xor(acc, 8);
+        acc += simd_shuffle_xor(acc, 4);
+        acc += simd_shuffle_xor(acc, 2);
+        acc += simd_shuffle_xor(acc, 1);
+        if (zlane == 0) zsh[zrow] = acc;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    // stage B: out rows 0..63 — 64 rows x 16 taps; 4 rows per 64-thread quarter group
+    const int brow = int(tid >> 2);        // 0..63 rows, 4 lanes each
+    const int blane = int(tid & 3u);
+    if (brow < 64) {
+        float acc = 0.0f;
+        device const float* bp = B + (size_t)brow * 16;
+        for (int i = blane; i < 16; i += 4) acc = fma(zsh[i], bp[i], acc);
+        acc += simd_shuffle_xor(acc, 2);
+        acc += simd_shuffle_xor(acc, 1);
+        if (blane == 0) out[(size_t)m * om_stride + (size_t)g * og_stride + brow] += acc;
+    }
+}
+
+// ============================================================================
+// Fused pre-attention LoRA for one layer visit (Inkling-2-Mini fixed contract):
+// families q/k/v (rank 128, K=2304) + o.gate_proj (rank 128) + rel bias (rank 16).
+// Inputs: q/g/rel read in_q; k reads in_k; v reads in_v (SWA-no-message layers share one
+// input buffer — the host passes the same pointer thrice in that case).
+//
+// Stage-A layout of the z scratch per token: [640] floats = q[0:128) k[128:256)
+// v[256:384) g[384:512) r[512:640) (rel rows 512..527 real, 528..639 stay zero so the
+// padded stage-B columns contribute exact zeros).
+// Weight blobs (per layer, fp32, contiguous rows):
+//   wA rows 0..527   = [qa(128); ka(128); va(128); ga(128); ra(16)] x K=2304
+//   wB rows 0..8575  = [qb(3072); kb(1024); vb(1024); gb(3072); rb(16)] x K=128 padded
+// ============================================================================
+kernel void ink_lb_pre_a(
+    device const float* xq    [[buffer(0)]],   // [M, 2304]
+    device const float* xk    [[buffer(1)]],
+    device const float* xv    [[buffer(2)]],
+    device const float* wA    [[buffer(3)]],   // [528, 2304] fp32 (this layer's slice)
+    device float* z           [[buffer(4)]],   // [M, 768] fp32 scratch
+    constant int& x_stride    [[buffer(5)]],   // in3 row stride in floats (= M*2304)
+    uint2 tgp [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    const int m = int(tgp.y);
+    const int lane_row = int(tid >> 5);
+    const int lane = int(tid & 31u);
+    const int row = int(tgp.x) * 8 + lane_row;   // z row in [0, 528)
+    if (row >= 528) return;
+    device const float* x;
+    if (row < 128)       x = xq;
+    else if (row < 256)  x = xk;
+    else if (row < 384)  x = xv;
+    else                 x = xq;   // gate + rel read the q input
+    x += (size_t)m * x_stride;
+    device const float* wp = wA + (size_t)row * 2304;
+    float acc = 0.0f;
+    for (int i = lane; i < 2304; i += 32) acc = fma(x[i], wp[i], acc);
+    const float tot = simd_sum(acc);
+    if (lane == 0) z[(size_t)m * 768 + row] = tot;
+}
+
+// out += B @ z for all pre-attention projection outputs in ONE dispatch.
+// Output row table (8576 rows): q 0..3071 (->q), k 3072..4095 (->k_raw), v 4096..5119
+// (->v_raw), gate 5120..8191 (->gate_attn), rel 8192..8575 (->r, 384 rows).
+kernel void ink_lb_pre_b(
+    device const float* z     [[buffer(0)]],   // [M, 768]
+    device const float* wB    [[buffer(1)]],   // [8576, 128] fp32 (this layer's slice)
+    device float* out_q       [[buffer(2)]],   // [M, 3072]
+    device float* out_k       [[buffer(3)]],   // [M, 1024]
+    device float* out_v       [[buffer(4)]],   // [M, 1024]
+    device float* out_g       [[buffer(5)]],   // [M, 3072]
+    device float* out_r       [[buffer(6)]],   // [M, 384]
+    uint2 tgp [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    const int m = int(tgp.y);
+    const int lane_row = int(tid >> 5);
+    const int lane = int(tid & 31u);
+    const int row = int(tgp.x) * 8 + lane_row;
+    if (row >= 8576) return;
+    device const float* zp = z + (size_t)m * 768;
+    int zbase;
+    device float* op;
+    int orow;
+    int ostride;
+    if (row < 3072)       { zbase = 0;   op = out_q; orow = row;        ostride = 3072; }
+    else if (row < 4096)  { zbase = 128; op = out_k; orow = row - 3072; ostride = 1024; }
+    else if (row < 5120)  { zbase = 256; op = out_v; orow = row - 4096; ostride = 1024; }
+    else if (row < 8192)  { zbase = 384; op = out_g; orow = row - 5120; ostride = 3072; }
+    else                  { zbase = 512; op = out_r; orow = row - 8192; ostride = 384; }
+    device const float* wp = wB + (size_t)row * 128;
+    float acc = 0.0f;
+    for (int i = lane; i < 128; i += 32) acc = fma(zp[zbase + i], wp[i], acc);
+    const float tot = simd_sum(acc);
+    if (lane == 0) op[(size_t)m * ostride + orow] += tot;
+}
+
 // Merge S_PARTS=8 splits + exact deferred attention sink + sigmoid(gate)
 // grid (M, 24, 1), 128 threads
 kernel void ink_relpos_gqa_splitk_reduce(

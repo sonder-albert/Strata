@@ -172,6 +172,8 @@ struct InkMetalRunner {
     mtl::Pipeline p_router_topk8, p_router_topk8_plan_m1, p_softcap, p_argmax_rows, p_argmax_prob;
     // LoopBridge KV fold (Cut-1): in-loop global remap (L11/L17) + post-loop coda remap (L23).
     mtl::Pipeline p_kfold_loop, p_kfold_post;
+    // LoopBridge Cut-2: decode LoRA/router/gate deltas.
+    mtl::Pipeline p_lb_gemv_a, p_lb_gate_delta, p_lb_pre_a, p_lb_pre_b;
 
     mtl::Pipeline p_dsp_mix, p_dsp_ctx_kv, p_dsp_ctx_kv_tree, p_dsp_ctx_kv_tree_commit, p_dsp_init_bf16, p_dsp_init_q8;
     mtl::Pipeline p_dsp_qk_rope, p_dsp_attn, p_dsp_swiglu;
@@ -278,6 +280,32 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
     // non-tree step (i.e. a real prompt prefill happened); folded = the one-shot
     // prefill->decode KV fold already ran. Both reset in reset_slot().
     std::vector<uint8_t> lb_seen_prefill, lb_folded;
+    // ---- LoopBridge Cut-2 decode-weight deltas (same INK_LOOPBRIDGE sidecar) ----
+    // Per-layer contiguous fp32 blobs (18 layers = physical 6..23):
+    //   b_lb_wpre_a: per layer [528, 2304]  = [qa;ka;va;ga;ra] rows (pre-attention stage A)
+    //   b_lb_wpre_b: per layer [8576, 128]  = [qb;kb;vb;gb;rb] rows padded to 16 active
+    //   b_lb_wolin_a/b: per layer o.linear pair (a [128,3072], b [2304,128])
+    //   b_lb_router: per layer [128, 2304] router delta weight
+    //   b_lb_gate_a/b: per loop layer (12) message-gate down_proj pairs [4][16,4608]/[4][64,16]
+    mtl::Buffer b_lb_wpre_a, b_lb_wpre_b, b_lb_wolin_a, b_lb_wolin_b, b_lb_router, b_lb_gate_a, b_lb_gate_b;
+    // Merged Block-AttnRes query tables (base + delta, fp32 exactness per ToggleQueryDelta):
+    //   b_lb_attnq: per layer ip in 6..23 rows match base attn_queries.(ip-1)
+    //   b_lb_mlpq:  per layer ip in 6..23 rows match base mlp_queries.ip (always 1 row)
+    //   b_lb_outq / b_lb_msgq: output_query / message queries [12,4,2304]
+    mtl::Buffer b_lb_attnq, b_lb_mlpq, b_lb_outq, b_lb_msgq;
+    // per-layer merged attention-query row counts / float offsets into b_lb_attnq (1 for SWA,
+    // 3 for global layers), indexed by physical layer 6..23
+    std::vector<int> lb_attnq_rows, lb_attnq_off;
+    // scratch z for the two-stage LoRA: [max_batch, 768] fp32 (rows 0..527 used by pre,
+    // 640..767 free; o.linear reuses rows 0..127 in a later dispatch)
+    mtl::Buffer b_lb_z;
+    static constexpr size_t kLbWpreAFloats  = (size_t)528 * 2304;
+    static constexpr size_t kLbWpreBFloats  = (size_t)8576 * 128;
+    static constexpr size_t kLbWolinAFloats = (size_t)128 * 3072;
+    static constexpr size_t kLbWolinBFloats = (size_t)2304 * 128;
+    static constexpr size_t kLbRouterFloats = (size_t)128 * 2304;
+    static constexpr size_t kLbGateAFloats  = (size_t)4 * 16 * 4608;
+    static constexpr size_t kLbGateBFloats  = (size_t)4 * 64 * 16;
     mtl::Buffer b_q, b_k_raw, b_v_raw, b_k, b_v, b_r, b_kd_taps, b_vd_taps;
     mtl::Buffer b_sinks, b_gate_attn, b_attn_out, b_attn_part_o, b_attn_part_ml, b_wo_raw, b_wo;
     mtl::Buffer b_attn_tap, b_attn_tap_sink;   // INK_ATTN_TAP: [8 slots, 8 rows, 24 heads, swa_ring] fp32 probs
@@ -462,6 +490,10 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         p_copy_f32            = cx->pipeline(lib_ops, "ink_copy_f32");
         p_kfold_loop          = cx->pipeline(lib_ops, "ink_kfold_loop");
         p_kfold_post          = cx->pipeline(lib_ops, "ink_kfold_post");
+        p_lb_gemv_a           = cx->pipeline(lib_ops, "ink_lb_gemv_a");
+        p_lb_gate_delta       = cx->pipeline(lib_ops, "ink_lb_gate_delta");
+        p_lb_pre_a            = cx->pipeline(lib_ops, "ink_lb_pre_a");
+        p_lb_pre_b            = cx->pipeline(lib_ops, "ink_lb_pre_b");
         p_sconv4_multi        = cx->pipeline(lib_ops, "ink_sconv4_multi");
         p_sconv4_attn_res     = cx->pipeline(lib_ops, "ink_sconv4_attn_res");
         p_moe_red8_sconv_add  = cx->pipeline(lib_ops, "ink_moe_red8_sconv_add");
@@ -1276,6 +1308,88 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                      slot, fold_rows, g_idx);
     }
 
+    // ---- Cut-2 emit helpers (decode steps only; callers gate on pure_prefill_step) ----
+    // Pre-attention projection LoRA (q/k/v/o.gate/rel) for one layer visit: stage A computes
+    // z = A @ x for all 5 families in one dispatch, stage B accumulates B @ z onto the raw
+    // projection outputs. x rows are contiguous fp32 (stride 2304) inside their b_in3 segment.
+    void emit_lb_attn_lora(std::vector<mtl::Dispatch>& ds, int ip, int M,
+                           const mtl::Arg& in_q, const mtl::Arg& in_k, const mtl::Arg& in_v) {
+        const size_t aoff = (size_t)(ip - 6) * kLbWpreAFloats * 4;
+        const size_t boff = (size_t)(ip - 6) * kLbWpreBFloats * 4;
+        int xs = 2304;
+        {
+            mtl::Dispatch d;
+            d.p = &p_lb_pre_a;
+            d.grid[0] = (528 + 7) / 8; d.grid[1] = (uint32_t)M; d.tg[0] = 256;
+            d.args = {in_q, in_k, in_v, mtl::Arg::B(b_lb_wpre_a, aoff), mtl::Arg::B(b_lb_z), mtl::Arg::V(xs)};
+            ds.push_back(std::move(d));
+        }
+        {
+            mtl::Dispatch d;
+            d.p = &p_lb_pre_b;
+            d.grid[0] = (8576 + 7) / 8; d.grid[1] = (uint32_t)M; d.tg[0] = 256;
+            d.args = {mtl::Arg::B(b_lb_z), mtl::Arg::B(b_lb_wpre_b, boff),
+                      mtl::Arg::B(b_q), mtl::Arg::B(b_k_raw), mtl::Arg::B(b_v_raw),
+                      mtl::Arg::B(b_gate_attn), mtl::Arg::B(b_r)};
+            ds.push_back(std::move(d));
+        }
+    }
+
+    // o.linear LoRA: input is the GATED attention output b_attn_out [M, 3072], output
+    // accumulates onto b_wo_raw [M, 2304]. z rows 0..127 of the shared scratch.
+    void emit_lb_olin_lora(std::vector<mtl::Dispatch>& ds, int ip, int M) {
+        const size_t aoff = (size_t)(ip - 6) * kLbWolinAFloats * 4;
+        const size_t boff = (size_t)(ip - 6) * kLbWolinBFloats * 4;
+        {
+            int K = 3072, nrows = 128, xs = 3072, accum = 0, zs = 768;
+            mtl::Dispatch d;
+            d.p = &p_lb_gemv_a;
+            d.grid[0] = (128 + 7) / 8; d.grid[1] = (uint32_t)M; d.tg[0] = 256;
+            d.args = {mtl::Arg::B(b_attn_out), mtl::Arg::B(b_lb_wolin_a, aoff), mtl::Arg::B(b_lb_z),
+                      mtl::Arg::V(K), mtl::Arg::V(nrows), mtl::Arg::V(xs), mtl::Arg::V(accum), mtl::Arg::V(zs)};
+            ds.push_back(std::move(d));
+        }
+        {
+            int K = 128, nrows = 2304, xs = 768, accum = 1, zs = 2304;
+            mtl::Dispatch d;
+            d.p = &p_lb_gemv_a;
+            d.grid[0] = (2304 + 7) / 8; d.grid[1] = (uint32_t)M; d.tg[0] = 256;
+            d.args = {mtl::Arg::B(b_lb_z), mtl::Arg::B(b_lb_wolin_b, boff), mtl::Arg::B(b_wo_raw),
+                      mtl::Arg::V(K), mtl::Arg::V(nrows), mtl::Arg::V(xs), mtl::Arg::V(accum), mtl::Arg::V(zs)};
+            ds.push_back(std::move(d));
+        }
+    }
+
+    // Router delta: logits += mlp_in @ ΔW (ToggleRouterDelta; the +bias/topk downstream
+    // read the updated logits unchanged).
+    void emit_lb_router_delta(std::vector<mtl::Dispatch>& ds, int ip, int M) {
+        const size_t woff = (size_t)(ip - 6) * kLbRouterFloats * 4;
+        int K = 2304, nrows = 128, xs = 2304, accum = 1, zs = 128;
+        mtl::Dispatch d;
+        d.p = &p_lb_gemv_a;
+        d.grid[0] = (128 + 7) / 8; d.grid[1] = (uint32_t)M; d.tg[0] = 256;
+        d.args = {mtl::Arg::B(b_mlp_in), mtl::Arg::B(b_lb_router, woff), mtl::Arg::B(b_r_logits),
+                  mtl::Arg::V(K), mtl::Arg::V(nrows), mtl::Arg::V(xs), mtl::Arg::V(accum), mtl::Arg::V(zs)};
+        ds.push_back(std::move(d));
+    }
+
+    // Message-gate down_proj LoRA: correct b_ctrl_gate rows in place for gates [g0, g0+ngates).
+    // x strides: cat rows at g*M*4608 + m*4608; gate rows at g*M*64 + m*64. Must be pushed
+    // after the down_proj outputs are complete and before any gain/forget consumer.
+    void emit_lb_gate_delta(std::vector<mtl::Dispatch>& ds, int ip, int M, int g0, int ngates) {
+        const size_t aoff = (size_t)(ip - 6) * kLbGateAFloats * 4 + (size_t)g0 * 16 * 4608 * 4;
+        const size_t boff = (size_t)(ip - 6) * kLbGateBFloats * 4 + (size_t)g0 * 64 * 16 * 4;
+        int xm = 2 * 2304, xg = M * 2 * 2304, om = 64, og = M * 64, ng = ngates;
+        mtl::Dispatch d;
+        d.p = &p_lb_gate_delta;
+        d.grid[0] = (uint32_t)ngates; d.grid[1] = (uint32_t)M; d.tg[0] = 256;
+        d.tg_mem = 64;
+        d.args = {mtl::Arg::B(b_cat), mtl::Arg::B(b_lb_gate_a, aoff), mtl::Arg::B(b_lb_gate_b, boff),
+                  mtl::Arg::B(b_ctrl_gate),
+                  mtl::Arg::V(xm), mtl::Arg::V(xg), mtl::Arg::V(om), mtl::Arg::V(og), mtl::Arg::V(ng)};
+        ds.push_back(std::move(d));
+    }
+
     // Snapshot / restore ShortConv states for a slot (needed for lossless speculative rollback!)
     struct SlotSconvSnap {
         std::vector<float> k, v, attn, mlp;
@@ -1638,6 +1752,19 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             ++n_active_slots;
         }
 
+        // A step is pure-prefill when every active slot contributes >1 NEW tokens. Tree
+        // verify steps never qualify: their rows are speculative decode work even when one
+        // slot contributes several tokens. This definition is shared by INK_PREFILL_PASSES,
+        // INK_DECODE_PASSES and the LoopBridge decode-weight injection so the prefill/decode
+        // directions never overlap on the same step. (Computed here because run_visit needs it.)
+        bool pure_prefill_step = false;
+        if (!is_tree && n_active_slots > 0) {
+            pure_prefill_step = true;
+            for (int si = 0; si < n_active_slots; ++si) {
+                if (cnt_p[si] <= 1) { pure_prefill_step = false; break; }
+            }
+        }
+
         static const bool tprof = std::getenv("INK_TPROF") != nullptr;
         const double tp_t0 = tprof ? mtl::now_s() : 0.0;
         std::vector<mtl::Dispatch> ds;
@@ -1677,6 +1804,11 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 if (!is_tree && cnt_p[si] > 1) lb_seen_prefill[s] = 1;
             }
         }
+
+        // LoopBridge Cut-2 decode-weight gate for the whole step: adapter loaded AND this
+        // is a decode-phase step. Drives the message/output query table swaps outside
+        // run_visit (per-visit projection/router/gate injection uses run_visit's own lb_dec).
+        const bool lb_dec_step = has_loopbridge && !pure_prefill_step;
 
         auto copy_buf = [&](const mtl::Buffer& src, size_t src_off, const mtl::Buffer& dst, size_t dst_off, int n_floats) {
             // Simple copy via ink_add or direct? Use a tiny zero-overhead kernel or copy through ink_rms?
@@ -1864,6 +1996,10 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         }
         auto run_visit = [&](int ip, int visit, int pass_idx, bool has_msgs) {
             visit_start.push_back((int)ds.size());
+            // LoopBridge Cut-2 decode-delta gate: adapter loaded, this is a decode-phase
+            // step (not pure prefill), and the layer is in the adapted range 6..23.
+            // Pure-prefill steps keep base weights exactly (ToggleLoRALinear state['on']=false).
+            const bool lb_dec = has_loopbridge && !pure_prefill_step && ip >= 6;
             // INK_GATEB deep-cache read remap: shallow pass-0 attention reads final-pass KV.
             int vread = visit;
             if (gateb_deep && pass_idx == 0 &&
@@ -1915,7 +2051,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     mtl::Arg nw1 = is_swa ? nw0 : mod->tw(p + ".k_input_norm.weight");
                     mtl::Arg nw2 = is_swa ? nw0 : mod->tw(p + ".v_input_norm.weight");
                     d.args = {mtl::Arg::B(b_blocks), mtl::Arg::B(b_cur),
-                              mod->tw("model.llm.attn_res.attn_queries." + std::to_string(ip - 1)),
+                              (lb_dec ? mtl::Arg::B(b_lb_attnq, (size_t)lb_attnq_off[ip] * 4) : mod->tw("model.llm.attn_res.attn_queries." + std::to_string(ip - 1))),
                               nw0, nw1, nw2, mtl::Arg::B(b_in3),
                               mtl::Arg::V(n_blocks), mtl::Arg::V(block_stride), mtl::Arg::V(M_stride), mtl::Arg::V(nq)};
                     ds.push_back(std::move(d));
@@ -1929,7 +2065,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     d.p = &p_attn_res_mix; d.grid[0] = (uint32_t)M; d.tg[0] = 256;
                     int boff = 0;
                     d.args = {mtl::Arg::B(b_blocks), mtl::Arg::B(b_cur),
-                              mod->tw("model.llm.attn_res.attn_queries." + std::to_string(ip - 1)),
+                              (lb_dec ? mtl::Arg::B(b_lb_attnq, (size_t)lb_attnq_off[ip] * 4) : mod->tw("model.llm.attn_res.attn_queries." + std::to_string(ip - 1))),
                               mtl::Arg::B(b_in3),
                               mtl::Arg::V(n_blocks), mtl::Arg::V(block_stride), mtl::Arg::V(M_stride),
                               mtl::Arg::V(nq), mtl::Arg::V(boff)};
@@ -1958,6 +2094,9 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                             push_mpp_gemm(ds, mtl::Arg::B(w_ctrl_dn_f16[ci][j]), mtl::Arg::B(b_mpp_x_f16, xoff),
                                           mtl::Arg::B(b_ctrl_gate, goff), M, c.gate_rank, 2 * D, c.gate_rank, (j == 0));
                         }
+                        // LoopBridge Cut-2: q/k/v message-gate down_proj deltas (correct the
+                        // fp32 gate rows before the fp16 conversion feeds gain/forget).
+                        if (lb_dec) emit_lb_gate_delta(ds, ip, M, 0, 3);
                         push_f32_to_f16(ds, mtl::Arg::B(b_ctrl_gate), mtl::Arg::B(b_mpp_x_f16), 3 * M * c.gate_rank, true);
                         for (int j = 0; j < 3; ++j) {
                             const size_t goff = (size_t)j * (size_t)M * c.gate_rank * 2;
@@ -1988,6 +2127,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                             push_trunk_linear(ds, p + ".controllers." + cnames[j] + ".down_weight",
                                               mtl::Arg::B(b_cat, coff), mtl::Arg::B(b_ctrl_gate, goff), M, -1, (j == 0));
                         }
+                        if (lb_dec) emit_lb_gate_delta(ds, ip, M, 0, 3);
                         // Run ALL 3 (attn, k, v) gain & forget GEMMs CONCURRENTLY into b_cat[0..5], then 3-way concurrent fuse_norm (-96 barriers)!
                         for (int j = 0; j < 3; ++j) {
                             const size_t goff = (size_t)j * (size_t)M * c.gate_rank * 4;
@@ -2024,6 +2164,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         push_trunk_linear(ds, p + ".controllers." + cnames[j] + ".down_weight",
                                           mtl::Arg::B(b_cat, coff), mtl::Arg::B(b_ctrl_gate, goff), M, -1, (j == 0));
                     }
+                    if (lb_dec) emit_lb_gate_delta(ds, ip, M, 0, 3);
                     // 40-core parallel ink_ctrl_gf_64 (144 TGs each!) writing to scratch b_cat[0..2] -> ALL 3 run 100% CONCURRENTLY even for is_swa (-12 barriers!)
                     for (int j = 0; j < 3; ++j) {
                         const size_t src_off = is_swa ? 0 : ((size_t)j * M_stride * 4);
@@ -2207,6 +2348,14 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         push_trunk_linear(ds, p + ".attn.v_sconv.weight_proj", in_v, mtl::Arg::B(b_vd_taps), M, -1, false);
                     }
                 }
+            }
+
+            // LoopBridge Cut-2: decode LoRA on q/k/v/o.gate/rel projections. The base
+            // projections are complete in b_q/b_k_raw/b_v_raw/b_gate_attn/b_r on every path
+            // above (fused, unfused, and MPP all converge there); the delta GEMVs accumulate
+            // onto them in place. fp32 math matches ToggleLoRALinear exactly.
+            if (lb_dec) {
+                emit_lb_attn_lora(ds, ip, M, in_q, in_k, in_v);
             }
 
             // Helper: 4-tap causal ShortConv (parallel across M*C for single-slot prefill M >= 16 AND tree mode!)
@@ -2531,6 +2680,13 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             } else {
                 push_trunk_linear(ds, p + ".attn.wo_ud.weight", mtl::Arg::B(b_attn_out), mtl::Arg::B(b_wo_raw), M);
             }
+            // LoopBridge Cut-2: o.linear LoRA on the GATED attention output (b_attn_out),
+            // accumulated onto b_wo_raw before the attn_sconv consumes it. Inkling2Loop's
+            // gate (sigmoid(gate_attn)) is already fused into b_attn_out upstream, matching
+            // the reference injection point o_proj.linear input.
+            if (lb_dec) {
+                emit_lb_olin_lora(ds, ip, M);
+            }
             const bool is_blk = (ip % c.block_size == 0);
             if (is_tree) {
                 int s0 = as_p[0], sb_i = is_blk ? 1 : 0;
@@ -2580,7 +2736,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 int nq = 1;
                 mtl::Arg mnw = mod->tw(p + ".mlp_norm.weight");
                 d.args = {mtl::Arg::B(b_blocks), mtl::Arg::B(b_cur),
-                          mod->tw("model.llm.attn_res.mlp_queries." + std::to_string(ip)),
+                          (lb_dec ? mtl::Arg::B(b_lb_mlpq, (size_t)(ip - 6) * 2304 * 4) : mod->tw("model.llm.attn_res.mlp_queries." + std::to_string(ip))),
                           mnw, mnw, mnw, mtl::Arg::B(b_mlp_in),
                           mtl::Arg::V(n_blocks), mtl::Arg::V(block_stride), mtl::Arg::V(M_stride), mtl::Arg::V(nq)};
                 ds.push_back(std::move(d));
@@ -2590,7 +2746,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     d.p = &p_attn_res_mix; d.grid[0] = (uint32_t)M; d.tg[0] = 256;
                     int nq = 1, boff = 0;
                     d.args = {mtl::Arg::B(b_blocks), mtl::Arg::B(b_cur),
-                              mod->tw("model.llm.attn_res.mlp_queries." + std::to_string(ip)),
+                              (lb_dec ? mtl::Arg::B(b_lb_mlpq, (size_t)(ip - 6) * 2304 * 4) : mod->tw("model.llm.attn_res.mlp_queries." + std::to_string(ip))),
                               mtl::Arg::B(b_mlp_in),
                               mtl::Arg::V(n_blocks), mtl::Arg::V(block_stride), mtl::Arg::V(M_stride),
                               mtl::Arg::V(nq), mtl::Arg::V(boff)};
@@ -2608,6 +2764,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         push_f32_to_f16(ds, mtl::Arg::B(b_cat), mtl::Arg::B(b_mpp_x_f16), M * 2 * D, true);
                         push_mpp_gemm(ds, mtl::Arg::B(w_ctrl_dn_f16[ci][3]), mtl::Arg::B(b_mpp_x_f16),
                                       mtl::Arg::B(b_ctrl_gate), M, c.gate_rank, 2 * D, c.gate_rank, true);
+                        if (lb_dec) emit_lb_gate_delta(ds, ip, M, 3, 1);
                         push_f32_to_f16(ds, mtl::Arg::B(b_ctrl_gate), mtl::Arg::B(b_mpp_x_f16), M * c.gate_rank, true);
                         push_mpp_gemm(ds, mtl::Arg::B(w_ctrl_gf_f16[ci][3]), mtl::Arg::B(b_mpp_x_f16),
                                       mtl::Arg::B(b_cat), M, 2 * D, c.gate_rank, 2 * D, true);
@@ -2619,6 +2776,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         ds.push_back(std::move(df));
                     } else {
                         push_trunk_linear(ds, p + ".controllers.mlp.down_weight", mtl::Arg::B(b_cat), mtl::Arg::B(b_ctrl_gate), M);
+                        if (lb_dec) emit_lb_gate_delta(ds, ip, M, 3, 1);
                         push_trunk_linear(ds, p + ".controllers.mlp.gain_weight",
                                           mtl::Arg::B(b_ctrl_gate), mtl::Arg::B(b_wo_raw), M, -1, true);
                         push_trunk_linear(ds, p + ".controllers.mlp.forget_weight",
@@ -2633,6 +2791,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     }
                 } else {
                     push_trunk_linear(ds, p + ".controllers.mlp.down_weight", mtl::Arg::B(b_cat), mtl::Arg::B(b_ctrl_gate), M);
+                    if (lb_dec) emit_lb_gate_delta(ds, ip, M, 3, 1);
                     mtl::Dispatch d;
                     const int gf_fmt = mod->man.get(p + ".controllers.mlp.gain_weight").fmt;
                     const int ff_fmt = mod->man.get(p + ".controllers.mlp.forget_weight").fmt;
@@ -2658,6 +2817,11 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
 
             // Router (exact FP32!) + Top-8 (+ fused M==1 moe_plan -> kills 48 barriers!) + MoE
             push_trunk_linear(ds, p + ".mlp.gate.weight", mtl::Arg::B(b_mlp_in), mtl::Arg::B(b_r_logits), M, -1, true, true);
+            // LoopBridge Cut-2: router weight delta — logits += mlp_in @ ΔW (ToggleRouterDelta
+            // fp32 semantics; expert top-k/correction-bias downstream read the merged logits).
+            if (lb_dec) {
+                emit_lb_router_delta(ds, ip, M);
+            }
             const size_t ex_off = (size_t)ip * c.n_experts * sizeof(InkExpertDev);
             const bool layer_has_gguf = (((layer_gu_mask[ip] | layer_dn_mask[ip]) & (1u << FMT_GGUF_RAW)) != 0);
             static const int mpp_moe_min_override = [] {
@@ -3018,17 +3182,6 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             const char* e = std::getenv("INK_PREFILL_PASSES");
             return e ? std::atoi(e) : 0;
         }();
-        // A step is pure-prefill when every active slot contributes >1 NEW tokens. Tree
-        // verify steps never qualify: their rows are speculative decode work even when one
-        // slot contributes several tokens. This definition is shared by INK_PREFILL_PASSES
-        // and INK_DECODE_PASSES so the two directions never overlap on the same step.
-        bool pure_prefill_step = false;
-        if (!is_tree && n_active_slots > 0) {
-            pure_prefill_step = true;
-            for (int si = 0; si < n_active_slots; ++si) {
-                if (cnt_p[si] <= 1) { pure_prefill_step = false; break; }
-            }
-        }
         if (prefill_passes_cfg >= 1 && prefill_passes_cfg < num_passes_eff && pure_prefill_step) {
             num_passes_eff = prefill_passes_cfg;
             {
@@ -3123,7 +3276,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     dm.grid[0] = (uint32_t)M; dm.tg[0] = 256;
                     int nq = 4, boff = 0;
                     dm.args = {mtl::Arg::B(b_bank_blk), mtl::Arg::B(b_bank_out),
-                               mtl::Arg::B(mod->msg_queries_buf, (size_t)(ip - c.core_start) * 4 * D * 4),
+                               (lb_dec_step ? mtl::Arg::B(b_lb_msgq, (size_t)(ip - c.core_start) * 4 * D * 4) : mtl::Arg::B(mod->msg_queries_buf, (size_t)(ip - c.core_start) * 4 * D * 4)),
                                mtl::Arg::B(b_msgs),
                                mtl::Arg::V(bank_n), mtl::Arg::V(block_stride), mtl::Arg::V(M_stride),
                                mtl::Arg::V(nq), mtl::Arg::V(boff)};
@@ -3205,7 +3358,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             int nq = 1;
             mtl::Arg fnw = mod->tw("model.llm.norm.weight");
             d.args = {mtl::Arg::B(b_blocks), mtl::Arg::B(b_cur),
-                      mod->tw("model.llm.attn_res.output_query"), fnw, fnw, fnw, mtl::Arg::B(b_h_norm),
+                      (lb_dec_step ? mtl::Arg::B(b_lb_outq) : mod->tw("model.llm.attn_res.output_query")), fnw, fnw, fnw, mtl::Arg::B(b_h_norm),
                       mtl::Arg::V(n_blocks), mtl::Arg::V(block_stride), mtl::Arg::V(M_stride), mtl::Arg::V(nq)};
             ds.push_back(std::move(d));
         }
@@ -5158,6 +5311,192 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         };
         transpose_post(kp, b_lb_kpost);
         transpose_post(vp, b_lb_vpost);
+
+        // ---------------- Cut-2: decode LoRA / router / gate / query deltas ----------------
+        // Semantics: refs/loopbridge/inkling/model.py ToggleLoRALinear (out += (B@(A@x))),
+        // ToggleRouterDelta (logits += x @ ΔW), ToggleQueryDelta (q += Δq) — all fp32,
+        // decode-only. Applied to physical layers 6..23 (adapt_pre_loop=false in the
+        // training config); prelude layers 0..5 keep base weights on every step.
+        b_lb_z = cx->alloc((size_t)max_batch * 768 * 4);
+
+        // per-layer contiguous blobs over physical layers 6..23 (index lix = ip - 6)
+        b_lb_wpre_a  = cx->alloc(18 * kLbWpreAFloats * 4);
+        b_lb_wpre_b  = cx->alloc(18 * kLbWpreBFloats * 4);
+        b_lb_wolin_a = cx->alloc(18 * kLbWolinAFloats * 4);
+        b_lb_wolin_b = cx->alloc(18 * kLbWolinBFloats * 4);
+        b_lb_router  = cx->alloc(18 * kLbRouterFloats * 4);
+        b_lb_gate_a  = cx->alloc(12 * kLbGateAFloats * 4);
+        b_lb_gate_b  = cx->alloc(12 * kLbGateBFloats * 4);
+
+        auto copy_into = [&](std::vector<float>& dst, size_t off, const std::vector<float>& src) {
+            std::memcpy(dst.data() + off, src.data(), src.size() * 4);
+        };
+        // staging vectors (host), then one memcpy into the device-shared blobs per tensor class
+        std::vector<float> wpre_a(18 * kLbWpreAFloats, 0.0f), wpre_b(18 * kLbWpreBFloats, 0.0f);
+        std::vector<float> wolin_a(18 * kLbWolinAFloats, 0.0f), wolin_b(18 * kLbWolinBFloats, 0.0f);
+        std::vector<float> wrouter(18 * kLbRouterFloats, 0.0f);
+        std::vector<float> wgate_a(12 * kLbGateAFloats, 0.0f), wgate_b(12 * kLbGateBFloats, 0.0f);
+        // merged-query staging: rows per layer depend on SWA(1)/global(3); sized below
+        std::vector<float> attnq_merged, mlpq_merged;
+        attnq_merged.reserve(18 * 3 * 2304);
+        mlpq_merged.reserve(18 * 2304);
+        // row-count bookkeeping so dispatch-time offsets match what we pack
+        lb_attnq_rows.assign(24, 0);
+        lb_attnq_off.assign(24, 0);
+
+        for (int ip = 6; ip <= 23; ++ip) {
+            const int lix = ip - 6;
+            const std::string lp = "base.model.layers." + std::to_string(ip) + ".";
+            std::vector<float> t;
+            // ---- attention projection LoRAs (stage A rows concat: q,k,v,g,r) ----
+            const char* akeys[5] = {"self_attn.q_proj.linear.lora_a", "self_attn.k_proj.linear.lora_a",
+                                    "self_attn.v_proj.linear.lora_a", "self_attn.o_proj.gate_proj.lora_a",
+                                    "self_attn.relative_position_bias.linear.lora_a"};
+            const int64_t arows[5] = {128, 128, 128, 128, 16};
+            size_t aoff = (size_t)lix * kLbWpreAFloats;
+            int row0 = 0;
+            for (int fi = 0; fi < 5; ++fi) {
+                if (!fetch((lp + akeys[fi]).c_str(), {arows[fi], 2304}, t)) return false;
+                copy_into(wpre_a, aoff + (size_t)row0 * 2304, t);
+                row0 += (int)arows[fi];
+            }
+            // ---- stage B rows concat: qb[3072], kb[1024], vb[1024], gb[3072], rb[16] x 128 ----
+            const char* bkeys[4] = {"self_attn.q_proj.linear.lora_b", "self_attn.k_proj.linear.lora_b",
+                                    "self_attn.v_proj.linear.lora_b", "self_attn.o_proj.gate_proj.lora_b"};
+            const int64_t brows[4] = {3072, 1024, 1024, 3072};
+            size_t boff = (size_t)lix * kLbWpreBFloats;
+            row0 = 0;
+            for (int fi = 0; fi < 4; ++fi) {
+                if (!fetch((lp + bkeys[fi]).c_str(), {brows[fi], 128}, t)) return false;
+                copy_into(wpre_b, boff + (size_t)row0 * 128, t);
+                row0 += (int)brows[fi];
+            }
+            // rel bias LoRA is rank 16: lora_b is [384 out rows, 16 rank cols]. The kernel's
+            // stage-B rows expect 128 columns per row (zero-padded z tail contributes exact
+            // zeros), so scatter each output row into a 128-wide padded row: cols 0..15 from
+            // the adapter, 16..127 stay zero.
+            if (!fetch((lp + "self_attn.relative_position_bias.linear.lora_b").c_str(), {384, 16}, t)) return false;
+            for (int r = 0; r < 384; ++r) {
+                std::memcpy(wpre_b.data() + boff + (size_t)(8192 + r) * 128, t.data() + (size_t)r * 16, 16 * 4);
+            }
+            // ---- o.linear LoRA (post-attention): a [128, 3072], b [2304, 128] ----
+            if (!fetch((lp + "self_attn.o_proj.linear.lora_a").c_str(), {128, 3072}, t)) return false;
+            copy_into(wolin_a, (size_t)lix * kLbWolinAFloats, t);
+            if (!fetch((lp + "self_attn.o_proj.linear.lora_b").c_str(), {2304, 128}, t)) return false;
+            copy_into(wolin_b, (size_t)lix * kLbWolinBFloats, t);
+            // ---- router delta [128, 2304] ----
+            if (!fetch((lp + "mlp.gate.delta_weight").c_str(), {128, 2304}, t)) return false;
+            copy_into(wrouter, (size_t)lix * kLbRouterFloats, t);
+            // ---- message-gate down_proj LoRAs (loop layers 6..17 only) ----
+            if (ip < 18) {
+                const int ci = ip - 6;
+                const char* gn[4] = {"q_message_gate", "k_message_gate", "v_message_gate", "mlp_message_gate"};
+                for (int g = 0; g < 4; ++g) {
+                    if (!fetch((lp + gn[g] + ".down_proj.lora_a").c_str(), {16, 4608}, t)) return false;
+                    copy_into(wgate_a, (size_t)ci * kLbGateAFloats + (size_t)g * 16 * 4608, t);
+                    if (!fetch((lp + gn[g] + ".down_proj.lora_b").c_str(), {64, 16}, t)) return false;
+                    copy_into(wgate_b, (size_t)ci * kLbGateBFloats + (size_t)g * 64 * 16, t);
+                }
+            }
+            // ---- merged attention_input queries: base attn_queries.(ip-1) + delta ----
+            {
+                const std::string bn = "model.llm.attn_res.attn_queries." + std::to_string(ip - 1);
+                const auto& ti = mod->man.get(bn);
+                if (ti.fmt != FMT_F32) {
+                    err = std::string("loopbridge: ") + bn + " must be F32 for exact query merge (got " + fmt_name(ti.fmt) + ")";
+                    return false;
+                }
+                const int base_rows = (int)ti.rows();
+                const bool glob = !mod->man.c.is_swa[ip];
+                const int want_rows = glob ? 3 : 1;
+                if (base_rows != want_rows) {
+                    err = std::string("loopbridge: ") + bn + " row count mismatch (want " +
+                          std::to_string(want_rows) + ", file has " + std::to_string(base_rows) + ")";
+                    return false;
+                }
+                lb_attnq_rows[ip] = want_rows;
+                lb_attnq_off[ip] = (int)(attnq_merged.size());
+                const float* base_q = reinterpret_cast<const float*>(mod->sec1_ptr(bn));
+                attnq_merged.insert(attnq_merged.end(), base_q, base_q + (size_t)want_rows * 2304);
+                // delta: [2304] broadcast across query rows (SWA), or [3, 2304] per-query (global).
+                // NOTE: the [3,2304] shape on L11/L17/L23 is PER-QUERY (q/k/v rows), not per-pass —
+                // L23 is a single-copy coda layer with no pass dimension, so a per-pass reading
+                // is impossible. Verified against ToggleQueryDelta: q_eff = query + delta_query
+                // with identical shapes.
+                if (glob) {
+                    if (!fetch((lp + "attention_input.delta_query").c_str(), {3, 2304}, t)) return false;
+                } else {
+                    if (!fetch((lp + "attention_input.delta_query").c_str(), {2304}, t)) return false;
+                }
+                for (int r = 0; r < want_rows; ++r) {
+                    const float* dq = t.data() + (glob ? (size_t)r * 2304 : 0);
+                    float* dst = attnq_merged.data() + attnq_merged.size() - (size_t)want_rows * 2304 + (size_t)r * 2304;
+                    for (int d = 0; d < 2304; ++d) dst[d] += dq[d];
+                }
+            }
+            // ---- merged mlp_input query: base mlp_queries.ip + delta [2304] ----
+            {
+                const std::string bn = "model.llm.attn_res.mlp_queries." + std::to_string(ip);
+                const auto& ti = mod->man.get(bn);
+                if (ti.fmt != FMT_F32 || ti.rows() != 1) {
+                    err = std::string("loopbridge: ") + bn + " must be F32 [1, 2304]";
+                    return false;
+                }
+                const float* base_q = reinterpret_cast<const float*>(mod->sec1_ptr(bn));
+                mlpq_merged.insert(mlpq_merged.end(), base_q, base_q + 2304);
+                if (!fetch((lp + "mlp_input.delta_query").c_str(), {2304}, t)) return false;
+                float* dst = mlpq_merged.data() + mlpq_merged.size() - 2304;
+                for (int d = 0; d < 2304; ++d) dst[d] += t[d];
+            }
+        }
+        std::memcpy(b_lb_wpre_a.ptr, wpre_a.data(), wpre_a.size() * 4);
+        std::memcpy(b_lb_wpre_b.ptr, wpre_b.data(), wpre_b.size() * 4);
+        std::memcpy(b_lb_wolin_a.ptr, wolin_a.data(), wolin_a.size() * 4);
+        std::memcpy(b_lb_wolin_b.ptr, wolin_b.data(), wolin_b.size() * 4);
+        std::memcpy(b_lb_router.ptr, wrouter.data(), wrouter.size() * 4);
+        std::memcpy(b_lb_gate_a.ptr, wgate_a.data(), wgate_a.size() * 4);
+        std::memcpy(b_lb_gate_b.ptr, wgate_b.data(), wgate_b.size() * 4);
+        b_lb_attnq = cx->alloc(attnq_merged.size() * 4);
+        std::memcpy(b_lb_attnq.ptr, attnq_merged.data(), attnq_merged.size() * 4);
+        b_lb_mlpq = cx->alloc(mlpq_merged.size() * 4);
+        std::memcpy(b_lb_mlpq.ptr, mlpq_merged.data(), mlpq_merged.size() * 4);
+
+        // ---- merged output_query + message queries (global tables) ----
+        {
+            const std::string bn = "model.llm.attn_res.output_query";
+            const auto& ti = mod->man.get(bn);
+            if (ti.fmt != FMT_F32 || ti.rows() != 1) {
+                err = "loopbridge: output_query must be F32 [1, 2304]";
+                return false;
+            }
+            b_lb_outq = cx->alloc((size_t)2304 * 4);
+            std::memcpy(b_lb_outq.ptr, mod->sec1_ptr(bn), 2304 * 4);
+            std::vector<float> t;
+            if (!fetch("base.model.final_input.delta_query", {2304}, t)) return false;
+            float* dst = b_lb_outq.as<float>();
+            for (int d = 0; d < 2304; ++d) dst[d] += t[d];
+        }
+        {
+            // message queries are pre-stacked at model load into msg_queries_buf [12, 4, 2304]
+            // in the kernel's consumption order; add the delta rowwise in the same order.
+            if (mod->msg_queries_buf.ptr == nullptr) {
+                err = "loopbridge: msg_queries_buf not prepared (model load order problem)";
+                return false;
+            }
+            b_lb_msgq = cx->alloc((size_t)12 * 4 * 2304 * 4);
+            std::memcpy(b_lb_msgq.ptr, mod->msg_queries_buf.ptr, (size_t)12 * 4 * 2304 * 4);
+            std::vector<float> t;
+            if (!fetch("base.model.message_input.delta_query", {12, 4, 2304}, t)) return false;
+            float* dst = b_lb_msgq.as<float>();
+            for (size_t i = 0; i < (size_t)12 * 4 * 2304; ++i) dst[i] += t[i];
+        }
+
+        std::fprintf(stderr, "[ink loopbridge] cut2 decode deltas loaded: 18 layers x (qkvog+rel+olin lora + router) "
+                     "+ 12 loop layers x 4 message gates + merged attnres/message/output queries "
+                     "(%.1f MiB fp32 total)\n",
+                     (18.0 * (kLbWpreAFloats + kLbWpreBFloats + kLbWolinAFloats + kLbWolinBFloats + kLbRouterFloats)
+                      + 12.0 * (kLbGateAFloats + kLbGateBFloats)
+                      + attnq_merged.size() + mlpq_merged.size() + 2304 + 12.0 * 4 * 2304) * 4 / (1024.0 * 1024.0));
 
         float amax = 0.0f;
         size_t nonzero = 0;
