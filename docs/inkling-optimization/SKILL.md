@@ -4807,3 +4807,31 @@ Operational rules added:
 Verification: exactly one memwatch (pid chain), exactly one lbfull-v6 screen,
 leg2 gsm8k base33 running cleanly with engine uptime > 3min and zero
 freeze-guard events since the zombies were cleared.
+
+## ctrlgate production eval confirmed + cloud asset inventory (2026-12-02 audit)
+
+ctrlgate_bias.safetensors (converted 12-02 01:31 from the A800 Paddle v11 final
+adapter, 1450 steps, loss 5.29) canonical gsm8k n150 results, same binary:
+
+| arm | lenient acc | strict acc | tok/s | coverage |
+|---|---|---|---|---|
+| base33 | 95.3% | 67.3% | 37.2 | 1.0 |
+| ctrlgate | 96.7% | 71.3% | 38.0 | 1.0 |
+
+Verdict: +1.3pp lenient / +4.0pp strict / +2% speed — production judgment CONFIRMED
+at canonical scale (previously only probe-level). Engine integration INK_CTRLGATE_BIAS
+already exists; default-on decision pending GPU queue (interaction check vs
+LoopBridge decode-pass reduction is the one remaining unknown — both are additive
+decode-path biases/weights and were never run in combination).
+
+Cloud asset inventory audit (12-02 morning):
+- A800 paddle ctrlgate final adapter DOWNLOADED 12-01 12:42 to research/ctrlgate/
+  (pdparams + ckpt + safetensors conversion + both eval jsons) — safe.
+- ModelScope vigil was watching a DEAD instance id (dsw-v8mqsxuc9cxja6vcxr no
+  longer in account). Retargeted to dsw-kynfsllasvpr7tjxmk (V100-16G, quota
+  100009s, currently Stopped — user must click 启动 once, captcha-gated).
+  vigil restarted as ms-vigil3. NOTE: the transformers>=5.25.0 relay fix
+  (commit ec67246) is already in the ms-relay repo so bootstrap will pick it up.
+- LoopBridge canonical bench running locally: leg1 lb32 was contaminated by the
+  memwatch zombie incident (0/150) and is queued for auto-redo after leg2;
+  legs 2-4 (gsm8k base33, mmlu x2) running clean under lbfull-v6.
