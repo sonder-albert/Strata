@@ -5295,3 +5295,32 @@ acceptance on the same runs). Corrected interpretation:
    discounted by the weight-streaming amortization factor of the actual serving
    configuration**. This is the second time a tokens-per-batch style metric overstated
    a wall-clock outcome (first: probe-protocol gsm8k 80% vs canonical 45.3%).
+
+## Wave 16e — quantitative contradiction in the acceptance→wallclock mapping; UNRESOLVED, measurement target identified (2026-12-02 14:20)
+
+Reconciling wave16d's +7% speedab result against the wave12 cost decomposition produces
+a contradiction neither story survives:
+
+- Measured cycle costs (11-27, TPROF): verify M8 ≈ 81ms (25 + 7×8 marginal), draft ≈ 9ms.
+- Acceptance gain 62.7%→86.5% implies verify rounds per token drop ~1.9×. Even with
+  width-dependent verify cost, predicted throughput gain is ~1.3-1.5×, NOT +7%.
+- For +7% to be true, the per-cycle cost must be dominated by a component independent
+  of BOTH acceptance and verify count. Candidates, in decreasing plausibility:
+  1. **beam-tree verify bucket escalation**: accepted chains deepen the tree, pushing
+     verify passes from the M8 bucket (81ms) into M16-M32 buckets (200-340ms). Higher
+     acceptance = wider effective batches = costlier passes. The throughput math then
+     depends on the bucket distribution, which was never measured per-arm.
+  2. draft-chain LENGTH grows with acceptance (chain extends until first rejection),
+     raising draft cost per cycle in exact opposition to the verify savings.
+  3. output-length divergence (6/8 requests legitimately diverge) confounds the
+     8-request comparison at the noise level — +7% may not even be the true sign.
+
+Resolution measurement (queue for a future GPU window, cheap): run the speedab protocol
+with INK_VERROW_DUMP on both arms and extract (a) verify-batch width histogram, (b) mean
+draft chain length, (c) GPU ms per verify pass by bucket. 8 requests suffice — the
+question is cost decomposition, not quality. Until then ALL acceptance→speed claims stay
+scoped to batch-1 interactive decode where the arithmetic is trivially correct.
+
+Lesson upgraded to hub-level rule: **spec-decoding throughput claims require per-bucket
+verify cost decomposition; acceptance rate alone predicts nothing on batch-variable
+serving paths.**
