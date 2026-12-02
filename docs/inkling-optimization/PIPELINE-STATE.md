@@ -1008,3 +1008,20 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
   触发——三臂并行首次撞上。已计入设计注释：要么串行接受延迟，要么下次发射改 2+1 批次。
   dimuon 两臂 8/28 步，lo 臂 reward -0.52→-0.28、mid 臂 -0.49→-0.18 爬坡中，think_tok
   2500-3100 未塌缩。
+
+## 2026-12-02 18:25 GPU 队列竞态修复 + LoopBridge 决策链插队（arch 适配优先级兑现）
+
+- **竞态 bug 修复**：math500full 与 run5eval 都等同一个 `/tmp/canon_chain_done` marker——
+  canon 链结束时两条链会同时抢 GPU（违反单权重进程铁律）。已给 run5eval 补等
+  math500_full_done，串行序恢复唯一。
+- **LoopBridge 决策链插队到 math500full 之前**（arch 适配 = 用户第一优先级，LoopBridge
+  是 wave48 头条验证门）。新链 `/tmp/loopbridge_chain.sh`（screen lbbench）：
+  - phase1 决策腿（gsm8k n150 canonical，base33 锚点已存在）：tf32（training-free 崩盘
+    对照=anti-vacuity）→ lb32（fold active）→ lb33noloop（adapter 消融：3-pass+LoRA）
+  - 判决门：lb32 strict 与 base33 差距 ≤2pp 且 coverage ≥0.95 → **FULLROUND**：
+    mmlu n500 + arc-c n300 + humaneval n164 双臂（lb32 vs base33）——满足用户"主流
+    bench 测一轮再提交"规则；否则 STOP，不进 phase2
+  - tf32 崩盘若与 lb32 正收益同现 = fold 训练必要性的直接证据（论文 TF 对照复现）
+- **串行序定稿**：canonchain（c2-c5 跑中）→ lbbench → math500full → run5eval
+  （leg0 mmlu-ctrlgate 发布证据 → run5 候选 5×gsm8k+loopstress → prefill-passes 门）
+  → sf4chain → verrowchain。每条链 done marker 唯一，无竞态。
