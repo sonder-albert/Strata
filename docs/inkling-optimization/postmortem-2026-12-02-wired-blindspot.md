@@ -59,3 +59,19 @@ that never exceed 2k, and investigating whether weight buffers can be
 created non-wired (MTLResourceStorageModePrivate + demand paging is NOT
 paged on Metal — private-mode GPU buffers are still wired; the real lever
 is smaller KV/batch footprint or unified-memory pressure relief in engine).
+
+## Addendum 2 (21:20): merge/pack memory concurrency fixed at the source
+
+The reactive throttle experiment (v1-v3: SIGSTOP merge workers at memory-pressure
+thresholds) was abandoned after three observed failure modes: boundary oscillation
+(pause/resume churn every few seconds), starvation deadlock behind the multi-day
+GPU queue, and self-defeating resumes (resuming a 4-5GB resident worker itself
+breached the resume condition). Root insight: memory_pressure free-pct is a
+performance signal, not a deadlock predictor — wired memory is the deadlock
+metric and it has ample headroom (14.3GB leg steady-state vs 24GB reset zone).
+
+Final policy: merge_adapter.py now serializes machine-wide via mkdir mutex
+(/tmp/merge_serialize.lock, 3h stale-steal). Exactly one merge runs at a time,
+overlapping GPU legs freely; memwatch v6 wired ceiling remains the deadlock
+backstop. Harvest's own best-2-per-arm selection keeps pack count bounded
+(~6x16GB worst case); merged intermediates are deleted after each successful pack.
