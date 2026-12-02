@@ -35,13 +35,18 @@ class EngramAdapter(nn.Module):
     def __init__(self):
         super().__init__()
         self.key_proj = nn.Parameter(torch.randn(E_DIM, D_HID) * 0.02)
-        self.value_proj = nn.Parameter(torch.randn(E_DIM, D_HID) * 0.02)
+        # Memory Grafting / engram-paper zero-init discipline: BOTH the value path AND the
+        # ShortConv start at exact zero so the graft is a strict identity at init — the frozen
+        # backbone's loss is unchanged at step 0, and the first gradient decides which memory
+        # direction is useful. (Conv-as-identity + out_scale=0 also works, but the bypass term
+        # U = alpha*v is then hidden behind a second zero parameter and trains slower.)
+        self.value_proj = nn.Parameter(torch.zeros(E_DIM, D_HID))
         self.norm_k = nn.Parameter(torch.ones(D_HID))
         self.norm_q = nn.Parameter(torch.ones(D_HID))
-        conv = torch.zeros(D_HID, 4)
-        conv[:, -1] = 1.0
-        self.conv_w = nn.Parameter(conv)
-        self.out_scale = nn.Parameter(torch.zeros(1))
+        self.conv_w = nn.Parameter(torch.zeros(D_HID, 4))
+        # non-zero init out_scale: with v AND conv zeroed the whole branch is exactly zero
+        # regardless, and a free scale lets the first useful direction enter at full magnitude.
+        self.out_scale = nn.Parameter(torch.ones(1))
 
     @staticmethod
     def rmsnorm(x, w, eps=1e-6):
@@ -61,6 +66,108 @@ class EngramAdapter(nn.Module):
         cv = sum(vp[:, 3 - i:3 - i + T] * self.conv_w[:, i][None, None, :] for i in range(4))
         return self.out_scale * (v + cv)
 
+
+# ---- Sparrow optimizer (inline vendored from strata-fork tools/sparrow.py; paper CC BY,
+# reimplementation, NOT copied from the unlicensed repo) — used for gate_value/spectral matrices
+import torch
+
+
+def _zeropower_ns(G, steps=5):
+    """Newton-Schulz orthogonalization (same quintic as Muon reference implementations)."""
+    a, b, c = (3.4445, -4.7750, 2.0315)
+    X = G.to(torch.bfloat16)
+    transposed = G.size(-2) > G.size(-1)
+    if transposed:
+        X = X.mT
+    X = X / (X.norm(dim=(-2, -1), keepdim=True) + 1e-7)
+    for _ in range(steps):
+        A = X @ X.mT
+        B = b * A + c * A @ A
+        X = a * X + B @ X
+    if transposed:
+        X = X.mT
+    return X.to(G.dtype)
+
+
+def _row_norm(X, r):
+    """Rescale each row of X to norm r (rows already at zero stay zero)."""
+    n = X.norm(dim=-1, keepdim=True)
+    return torch.where(n > 0, X * (r / (n + 1e-12)), X)
+
+
+def _row_clip(X, r):
+    """Clip each row of X to norm <= r."""
+    n = X.norm(dim=-1, keepdim=True)
+    scale = torch.clamp(r / (n + 1e-12), max=1.0)
+    return X * scale
+
+
+class Sparrow(torch.optim.Optimizer):
+    def __init__(self, params, lr=0.02, momentum=0.95, nesterov=False, ns_steps=5,
+                 weight_decay=0.0, s='muon'):
+        defaults = dict(lr=lr, momentum=momentum, nesterov=nesterov, ns_steps=ns_steps,
+                        weight_decay=weight_decay, s=s, kind='spectral')
+        super().__init__(params, defaults)
+
+    def _scale_s(self, p, s_cfg):
+        m, d = p.size(-2), p.size(-1)
+        if isinstance(s_cfg, (int, float)):
+            return float(s_cfg)
+        if s_cfg == 'muon':
+            return max(1.0, (m / d) ** 0.5)
+        if s_cfg == 'mup':
+            return (m / d) ** 0.5
+        if s_cfg == 'rms':
+            return float(max(m, d)) ** 0.5
+        raise ValueError(f'unknown s preset {s_cfg}')
+
+    def direction(self, G, kind, s, shape, ns_steps=5):
+        m, d = shape
+        r = s * min(1.0, (d / m) ** 0.5)
+        if kind == 'row':
+            return _row_norm(G, r)
+        if kind == 'gate_value' and m > d:
+            X = _row_norm(G, r)
+            X = _zeropower_ns(X, ns_steps) * s
+            return _row_clip(X, r)
+        # spectral (default; also the degenerate gate_value when m <= d)
+        return _zeropower_ns(G, ns_steps) * s
+
+    @torch.no_grad()
+    def step(self, closure=None):
+        for group in self.param_groups:
+            for p in group['params']:
+                if p.grad is None:
+                    continue
+                if p.ndim != 2:
+                    raise ValueError('Sparrow is for 2-D matrix params only; use AdamW for the rest')
+                g = p.grad
+                state = self.state[p]
+                if 'momentum_buffer' not in state:
+                    state['momentum_buffer'] = torch.zeros_like(g)
+                buf = state['momentum_buffer']
+                buf.mul_(group['momentum']).add_(g, alpha=1 - group['momentum'])
+                eff = g.add(buf, alpha=group['momentum']) if group['nesterov'] else buf
+                m, d = p.size(-2), p.size(-1)
+                s = self._scale_s(p, group['s'])
+                upd = self.direction(eff, group['kind'], s, (m, d), ns_steps=group['ns_steps'])
+                if group['weight_decay']:
+                    p.mul_(1 - group['lr'] * group['weight_decay'])
+                p.add_(upd, alpha=-group['lr'])
+
+
+def assign_kinds(named_matrix_params, attn_gate_names=(), swiglu_gv_names=()):
+    """Convenience: split named 2-D params into sparrow groups by name matching.
+    attn_gate_names / swiglu_gv_names: substrings identifying the special matrices."""
+    groups = {'spectral': [], 'row': [], 'gate_value': []}
+    for n, p in named_matrix_params:
+        if any(k in n for k in attn_gate_names):
+            groups['row'].append(p)
+        elif any(k in n for k in swiglu_gv_names):
+            groups['gate_value'].append(p)
+        else:
+            groups['spectral'].append(p)
+    return [{'params': v, 'kind': k} for k, v in groups.items() if v]
 
 class Muon(torch.optim.Optimizer):
     """Muon optimizer (momentum orthogonalized by Newton-Schulz iteration)."""
@@ -234,6 +341,27 @@ def main():
     for p in model.parameters():
         p.requires_grad_(False)
     log(f'backbone loaded in {time.time()-t0:.0f}s')
+    # fp8 expert quantization: bf16 experts alone are 48.9GB and NF4 never touches
+    # bare 3D parameters - this halves the footprint and is the only way training
+    # activations fit in 80GB. See engram_fp8_experts.py docstring.
+    try:
+        import sys as _sys
+        _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from engram_fp8_experts import quantize_experts_fp8
+        quantize_experts_fp8(model)
+        torch.cuda.empty_cache()
+        log(f'fp8 experts active; gpu mem {torch.cuda.memory_allocated()/1e9:.1f}GB')
+    except Exception as e:
+        log(f'fp8 expert quantization failed ({e}) - memory risk!')
+    # activation memory is the binding constraint on 80GB cards: the MoE expert
+    # activations of layers 4..23 must be stored for the backward pass down to the
+    # injection point. gradient checkpointing recomputes them instead (~30% slower,
+    # ~10x less activation memory). Backbone params are frozen so no param-grad cost.
+    try:
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={'use_reentrant': False})
+        log('gradient checkpointing enabled')
+    except Exception as e:
+        log(f'gradient checkpointing unavailable ({e}) - memory risk!')
 
     # transformers maps model.llm.* -> model.language_model.* on load
     inner = model.model if hasattr(model, 'model') else model
@@ -247,7 +375,9 @@ def main():
     adapter = EngramAdapter().to(first_dev).float()
     mat_params = [p for p in adapter.parameters() if p.ndim >= 2]
     vec_params = [p for p in adapter.parameters() if p.ndim < 2]
-    muon = Muon(mat_params, lr=args.lr)
+    # wave29/wave-dec: Sparrow drop-in replaces plain Muon (vendored above already;
+    # Halpern-iteration convergence framing, arXiv 2611.31513), AdamW unchanged for vectors
+    muon = Sparrow([{'params': mat_params, 'kind': 'spectral'}], lr=args.lr)
     adamw = torch.optim.AdamW(vec_params, lr=args.lr * 0.1)
 
     tables = load_engram_tables(args.tables)
@@ -256,7 +386,8 @@ def main():
     from tokenizers import Tokenizer
     hy4t = Tokenizer.from_file(args.tokenizer)
     # id mapping table must be supplied on cloud too (engram_serving_sim artifact)
-    id2cid = np.load('/data/hy4_id2cid.npy') if os.path.exists('/data/hy4_id2cid.npy') else None
+    _idc = os.environ.get('ENGRAM_ID2CID', '/data/hy4_id2cid.npy')
+    id2cid = np.load(_idc) if os.path.exists(_idc) else None
     assert id2cid is not None, 'copy hy4_id2cid.npy to the instance (built by engram_serving_sim)'
 
     texts = []
@@ -347,9 +478,28 @@ def main():
         log(f'liger unavailable ({e}); using naive fp32-logits CE - expect slower, more memory')
 
     tlosses = []
+    # resume: adapter state + completed step count survive instance restarts
+    state_file = args.out + '.state.json'
+    start_step = 0
+    if os.path.exists(state_file) and os.path.exists(args.out):
+        try:
+            blob = torch.load(args.out, map_location=first_dev)
+            if isinstance(blob, dict) and 'adapter' in blob:
+                adapter.load_state_dict(blob['adapter'])
+                if 'muon' in blob:
+                    muon.load_state_dict(blob['muon'])
+                if 'adamw' in blob:
+                    adamw.load_state_dict(blob['adamw'])
+            else:
+                adapter.load_state_dict(blob)
+            start_step = json.load(open(state_file)).get('step', 0)
+            log(f'resuming from step {start_step} (optimizer state restored)')
+        except Exception as e:
+            log(f'resume load failed ({e}); starting fresh')
+            start_step = 0
     log('training...')
     rng = np.random.default_rng(0)
-    for step in range(args.steps):
+    for step in range(start_step, args.steps):
         batch = [samples[rng.integers(len(samples))] for _ in range(args.batchsize)]
         maxlen = max(len(s[0]) for s in batch)
         ids = np.full((len(batch), maxlen), inkt.pad_token_id or 0, dtype=np.int64)
@@ -368,7 +518,8 @@ def main():
             shift_h = hidden[:, :-1].contiguous()
             shift_t = tgt.clone()
             shift_t[shift_t == pad] = -100
-            loss = flce(lm_w, shift_h, shift_t)
+            out = flce(lm_w, shift_h, shift_t)
+            loss = out[0] if isinstance(out, tuple) else out
         else:
             out = model(input_ids=x)
             logits = out.logits.float()
@@ -385,13 +536,20 @@ def main():
         tlosses.append(float(loss))
         if step % 20 == 0:
             log(f'step {step}: loss {float(loss):.4f} (mean20 {np.mean(tlosses[-20:]):.4f})')
-        if step % args.eval_every == 0 and step > 0:
-            torch.save({k: v.detach().cpu() for k, v in adapter.state_dict().items()},
-                       f'engram_adapter_step{step}.pt')
-            log(f'checkpoint step {step} saved')
+        if (step + 1) % 20 == 0:
+            blob = {'adapter': {k: v.detach().cpu() for k, v in adapter.state_dict().items()},
+                    'muon': muon.state_dict(), 'adamw': adamw.state_dict()}
+            torch.save(blob, args.out + '.tmp')
+            os.replace(args.out + '.tmp', args.out)
+            json.dump({'step': step + 1, 'loss': float(loss),
+                       'mean20': float(np.mean(tlosses[-20:])), 'time': time.time()},
+                      open(state_file, 'w'))
+            log(f'checkpoint step {step+1} saved (mean20 {np.mean(tlosses[-20:]):.4f})')
 
     handle.remove()
-    torch.save({k: v.detach().cpu() for k, v in adapter.state_dict().items()}, args.out)
+    blob = {'adapter': {k: v.detach().cpu() for k, v in adapter.state_dict().items()},
+            'muon': muon.state_dict(), 'adamw': adamw.state_dict()}
+    torch.save(blob, args.out)
     log(f'final loss curve: {tlosses[0]:.3f} -> {np.mean(tlosses[-20:]):.3f}; adapter saved to {args.out}')
 
 

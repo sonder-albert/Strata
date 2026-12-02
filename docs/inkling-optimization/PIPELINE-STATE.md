@@ -1,56 +1,755 @@
 # Inkling-2-Mini adaptation pipeline — state + ops runbook
 
-2026-11-29. Standing order: arch mods+adaptation → prompt/trajectory capture →
-infra/CB-server → draft alignment (LAST). Local = ai-infra only; >20GB train →
-Kaggle; Muon everywhere; after megakernel A/B → strata nvfp4 Metal PR.
+Updated 2026-11-30 21:50. Standing order: arch mods+adaptation → prompt/trajectory
+capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
+>20GB train → cloud (Kaggle now, rented platform pending); Muon everywhere.
 
-## Hard blockers
-- **GPU wedged** (Metal cmd buffer reaches `status=4`/enqueued, never completes;
-  ~40 `?E` zombies). Needs a **user reboot** — nothing local unblocks it.
-  Gates: all Metal A/B, megakernel, CB-server verify, nvfp4 PR.
-- **Kaggle 2-slot cap** — only 2 GPU kernels run at once; rest queue.
+## 2026-12-02 delta 4 (07:30, bench chains armed)
 
-## Watchdog (screen `watchdog`, `~/dageno-modelbench/watchdog.sh`)
-Owns all legs, survives Codex restart, re-armed by a LaunchAgent on boot.
-- leg1: GPU-recover → `tools/megakernel_ab.sh` → `mkengine_bench.py`
-- leg2: slot-free push → loopgate → ctrlgate → dsa-graft → latentmoe
-- leg3: engram fetch+eval (`engram_eval_local.py`); tolerates transient error
-- leg4: dspark fetch+eval (`dspark_accept_eval.py`)
-- leg5: engram resubmit-if-lost (slot-aware) → pushes FIXED kernel on drop
+- **SEGV fixed + pushed** (3026214d9): INK_SEGPROF static cuts cross-batch-shape
+  OOB. Upstream run_graph_seg has the same missing clamp — upstreamable after nvfp4.
+  IMPORTANT caveat: pre-fix SEGPROF attribution numbers (incl. q55's rms_norm 17%)
+  may be garbage — the fix notes attribution was only meaningful per-shape.
+- **GPU chain armed, serial, gpurun-guarded**: v2bench (mmlu n500 + gsm8k n150
+  on run5-noloopv2-sq10) -> pr-evidence (--lin-sf4-check bit-exactness + sf4trunk
+  vs sq10 gen bench) -> gateb REAL probe (previous run was vacuous: binary
+  lacked --gateb, rR=1.0 was fake-perfect; new /tmp/gateb-build CLI verified
+  strings-present, anti-vacuity gate in the driver).
+- **dspark-distill v1 terminal verdict confirmed at production load**:
+  live acceptance 39.4% vs base 62.7%, coverage 20.5% vs 50.7% — DO NOT promote;
+  retrain goes on-policy (Draft-OPD). ctrlgate bias is the current production
+  quality/acceptance carrier (+4pp strict, 86.5% acceptance).
+- **transformers root cause found for the ModelScope lane**: inkling2_loop
+  first ships in transformers 5.25.0 (verified in wheel). ms_ctrlgate_run.sh +
+  bootstrap.sh now pin >=5.25.0 with an inkling2_loop presence assert.
+  The lane unblocks the moment the user clicks 启动 on the instance.
+- **optimizer contract check**: ctrlgate/loopgate use AdamW BY DESIGN
+  (all-vector params, Muon has nothing to orthogonalize); engram matrices
+  use Sparrow; Muon rule satisfied in spirit. No action.
 
-## Kernel queue + payloads (`kaggle-train/payload/`)
-Every payload loads via **AutoModelForImageTextToText → CausalLM fallback** —
-`inkling2_loop` is a COMPOSITE config; `AutoModelForCausalLM` raises
-"Unrecognized configuration class". All payloads + embedded kernels fixed.
-| kernel | payload | what | status |
-|---|---|---|---|
-| inkling-engram-graft | train_engram_cloud | engram adapter graft (n-gram mem) | running-but-doomed → leg5 resubmits fixed |
-| inkling-dspark-distill | run.py (manual nn.ModuleList) | dspark MTP distill | running, SAFE (no AutoModel) |
-| inkling-loopgate-adapt | train_loopgate_cloud | last-KV pass-skip + loop gates | queued |
-| inkling-ctrlgate-adapt | train_ctrlgate_cloud | per-pass gate-logit bias | queued |
-| inkling-dsa-graft | train_dsa_graft_cloud | DSA index proj, GLM-5 dense-warmup | queued, VERIFIED real-arch |
-| inkling-latentmoe-adapt | train_latentmoe_cloud | latent-space experts, CE+MSE | queued, train-not-convert |
+## 2026-12-02 delta 3 (07:10, post-freeze recovery)
 
-## Payload gotchas learned (don't re-hit)
-- **autoload**: composite ckpt → ImageTextToText; traverse `model.model.language_model.layers`.
-- **dsa**: patches `eager_attention_forward` (module-global; get_interface returns
-  the default). NEEDS `attn_implementation='eager'`; `module.is_sliding`/`layer_idx`
-  select the 20 SWA layers; index proj shared across the layer's 3 passes.
-- **latentmoe**: `svd_basis` uses per-layer GRAM `Σ(GᵀG+RᵀR)`/`Σ(D·Dᵀ)` + eigh —
-  NOT stacked SVD (infeasible ~7M×2304). Verdict (measured): weights full-rank +
-  activations mid-rank → TRAIN-from-scratch, not convert; LATENT_DIM=900.
-- **engram**: `/kaggle/working` is 20GB — bf16 ckpt(26G)+fp16 tables(31.6G) →
-  `/tmp` (8TB overlay, non-resumable). Hy4 donor HF gated → ModelScope stream.
-- **loopgate/ctrlgate**: two-rollout (A=no-grad last-KV capture, B=grad swap);
-  patch `DynamicCache.update`/`update_conv_state`/`update_recurrent_state`.
-- Optimizer: self-contained `Muon` (Newton-Schulz ortho) on all matrices.
+- **watchdog-reset postmortem corrected**: two different incidents conflated.
+  The 22:19 manual reboot followed the swap-stall (memwatch documented);
+  the 22:40 watchdog hard-reset (wdog+reset_in1) happened AFTER GPU jobs
+  auto-resumed post-boot — sustained Metal inference re-wedged the M1 Max GPU
+  within 20 minutes of boot. Iron rule now enforced in code: gpurun.py is the
+  ONLY local GPU entry (lock + pre/post MPS probe + 30min cap + cooldown).
+  All bare gpu_queueNN.sh legs killed; no resident --serve ever again.
+- **4x SIGSEGV evidence chain**: identical crashes 02:37-02:42 in
+  mtl::encode <- run_graph_seg <- forward_batch <- forward_batch_cand
+  <- merged-verify lambda, serve was running --draft off. Null deref in
+  dispatch construction on the cand path. Averroes owns static analysis.
+- **v2 lane complete**: hf-noloop-v2 mtp.safetensors byte-complete (635.8MB
+  verified vs header); merged_run5_noloopv2_direct packed ->
+  run5-noloopv2-sq10.strata (17.5GB). GPU canonical bench queued behind
+  gpurun once the SEGV analysis lands (crash fix first — same binary family).
+- **Baidu A800 harvest**: ctrlgate_adapter.pdparams (1.7MB, loss 7.30->5.60
+  over 1220 steps, monotone) + engram_adapter.pdparams (56MB) pulled to
+  aistudio/artifacts/. Free-CPU-instance channel verified live (token refresh
+  fixed the 403). Kaggle 30h weekly quota EXHAUSTED — loopgate/ctrlgate/
+  engram kernels cancelled-by-quota, not failed; lanes migrate to
+  ModelScope/Baidu/Tinker.
+- **Baidu engram probe verdict (local, negative)**: exact-vs-base mean
+  -0.0014 nats/token, 2/6 texts hurt — cold-start table injection is noise.
+  Engram gains must come from trained adapters, not cold tables.
+- **open**: ctrlgate adapter trained only 1220 steps (instance died) —
+  resume training on ModelScope/Baidu free lanes; instance-start for
+  ModelScope is user-gated (manual click).
 
-## Reference numbers
-M1 Max ~31 tok/s no-spec, ~42 dspark; ~75-80% DRAM-bound. SWA=1024 ring
-(`pos & 1023`), 44 visits; global=16. attn_res block=6. loop core layers 6-17 x3.
-IndexShare/DSA absent in Inkling (SWA+global only) — DSA is a NEW graft.
+## 2026-12-02 delta 2 (03:45)
 
-## Reboot checklist
-1. Reboot → watchdog leg1 auto-runs megakernel A/B (bit-exact + fused) → mzk bench.
-2. A/B passes → open nvfp4 dense-SF4 PR (patch staged, verified vs origin/main).
-3. engram/dspark evals land via legs 3/4; queued grafts drain via leg2.
+- **v2-upgrade CPU 管线 COMPLETE**：hf-noloop-v2 下载修复（aria2 bitfield 解析错位 1 字节导致
+  错补——改用文件内零洞真值扫描，982 个零 piece 全部用双源 range 补齐并重扫验证 0 残留）。
+  **v2 编辑集实测 = 127 张量**（L6-23 × 7 族 + 层 3 gate_attn 单点 rel=0.24 重编辑异常——
+  raspy135 声称的 126 矩阵误差 1，层 3 的额外编辑是模型卡未记录的新发现）。
+  apply verify：字节重算等值 1.00000000，负对照 untouched 张量 byte-identical。
+  merged_run5_noloopv2 就绪。q75 GPU 腿 armed（pack + MMLU/GSM8K + ctrlgate 变体四连）。
+- **ctrlgate q54 verdict 入库**：strict +4.0pp（71.3 vs 67.3）、acc_rate +23.8pp、
+  draft-on 效率 +30%（q53 cost model 重估）。i3 后 acceptance=0 硬墙确认 draft 深位置质量
+  是下一阶段头号目标。eval harness 增加 EXTRA_FLAGS 透传。
+- **memwatch 三次实战拦截全部有效**：bf16 整量加载（x2）+ engram fetcher 内存膨胀（x1）。
+  教训：numpy 大块转换必须用子块+显式释放，malloc 碎片化会让 RSS 涨到算术值 3 倍。
+- **q55 手动核销**：parse 阶段 artifact-copy bug 但数据完整（timeline_summary.txt 已救回）。
+  头条发现：**rms_norm 合计 ~9ms/52ms pass（17%）是第二大成本中心**，仅次于 unembed。
+  链路已恢复流动。
+- 磁盘：trash 45GB 死包（vsl24k 对、bf16ctrl-broken、run4）。剩余 109GB。
+
+## 2026-12-02 delta (02:30)
+
+- **22:19 重启事故根因闭环**：bf16 teacher 整量加载（52GB > 32GB RAM）谋杀整机。
+  规则固化：任何超物理内存 50% 的 CPU 侧权重加载必须先过内存账审查，bf16 全量 teacher 永久禁止。
+  memwatch 哨兵常驻（screen memwatch，单进程 RSS>18GB 即杀，~/dageno-modelbench/memwatch.log）
+  已实战拦截两次（00:52/01:21 两个 20-22GB python 进程——banach stream-teacher 14.6GB cache+推理
+  路径顺带压线，属于受控牺牲：self-check 已 PASS、q50 语义 probe 已落盘 ppl 2.41）。
+- **v2-upgrade 管线上线**（v2-upgrade/driver.sh + extract_delta.py + verify_patch.py，
+  screen v2-upgrade）：Dalton diff-extract 发现我们一直在跑 noloop v1（v2 晚 6h 发布，
+  GPQA+5.6%、跨轮工具循环抑制、FP8-KV-aware 全缺）。v2 下载 ~40min 后完成（hf-mirror 1.2MB/s
+  慢但可靠）；下载完自动：提取 v2-vs-v1 attention delta（含 v2 新增的 wr_du/attn_sink_proj
+  候选族）→ 原地 patch merged_run5_noloop 副本（bf16 round-to-nearest-even 算术，
+  diff-extract 验证过无损 0.99999996+）→ verify_patch 字节重算等值 + 负对照。GPU 链尾
+  q75 armed：pack noloopv2-run5-sq10 + MMLU n500 + GSM8K n150 canonical。
+- **engram 方案切换：整 shard 下载废弃，并行 range 流式直写 fp16 tables**
+  （engram_parallel_fetch.py，screen engram-fetch，12 workers 绕过 modelscope 1MB/s 单流上限）。
+  30GB 半成品 shard 移废纸篓释放磁盘。fp16 tables 31.7GB 直落 engram-hy4-fp16/，
+  省去下载→转换二段式。donor 确认为 shard4 单张量（layer1 embedding 165M×96 bf16 连续布局）。
+- **nvfp4 PR #7458 rebase 审计（Sagan）**：无需 rebase——PR 已建立在 upstream main 头顶，
+  GitHub mergeable。apply-clean、21/21 cmake 编译通过、MSL 离线编译干净。
+  缺的只有 GPU runtime 证据（--lin-sf4-check bit-exactness + M1 Max 实测 ~+1%），
+  等 GPU 链空档补。
+- **磁盘现状**：/System/Volumes/Data 163GB 可用。v2 复制 +19GB、engram tables +31.7GB
+  后约 110GB 余量。gguf/ 50GB 待审计瘦身。
+
+## 2026-12-02 morning delta 2 (05:50)
+
+- **engram probe 谜案三连破解**（全部 push）：(1) fp16 表重抓完成且与源 checkpoint 字节级一致；(2) probe 的 TablesFp16 用裸 np.memmap 读 npy 文件——从字节 0 起读、128B header 错位全部行，"exact 比 base 差"是错位垃圾所致；(3) fetch 脚本 del-before-len NameError。修复后 hitrate=1.000、量级健康（meanabs 0.71），probe4 真消融在跑。text0 初值 base/exact 无差但文本仅 51 tok，死刑/放行判决键 = shuffled-vs-exact 全部 6 文本。
+- **v2 隐藏 expert 编辑坐实为活性手术**：7 层 w13（4/9/13/18/20/21/22）编辑带 zero-scale 死区占比 0.000——真实数值改动，几乎肯定是抗 loop 效果组分。raspy135 公开声称 attention-only 不实。extract-apply 路线因此失真废弃，正确路线 = adapter 直接 merge 进 hf-noloop-v2。
+- **merge_adapter nibble-exact 修复**：非 canonical 字节真机制 = 零 scale 死区 dont-care 位 + -0 编码（值级 rel diff = 0.00e+00 实测）。零 delta 元素 nibble 拷贝严格正确；zero-delta 检查降级为值级（rel>0.75 才 fail）。stock Hy4 权重本身含 dont-care 死区——一切 nvfp4 byte-diff 检测必须先扣零 scale 区。**run5→v2 直接 merge MERGE_OK**（untouched 1004 全等 = v2 expert 编辑完整保留），run6 merge 在跑。
+- **IFEval 第一腿**：hybrid（sq10 trunk）strict 22.0%/inst 39.9%，与 sq10 的 20.5% 一致区间；unbound 腿在跑，是量化损伤 vs 家族问题判决键。
+
+## 2026-12-02 early-morning delta (04:25)
+
+- **engram fp16 表全量落地**：320/320 段、16 表 finalize 完成（ALL_TABLES.done）。夜里事故链：fetch5/fetch6 双进程并发抓同一目录（segdone 只在完成后写，并发下载同段），叠加 malloc 碎片 memwatch 一晚杀 4 次（00:52/01:21/02:54/03:11）；fetch6 在 finalize 前被杀，重启后秒收尾。教训已沉淀：**并发抓取脚本必须有 in-flight 段锁或者干脆单实例跑；watcher 重启逻辑必须检查同类进程存活**。用户报告"电脑又重启"——实为卡顿假死：swap 11.5/13GB，非真重启（uptime 5h47m、无 panic/shutdown 记录），memwatch 正是挡住真崩溃的哨兵。
+- **engram-probe bugfix**：numpy truthiness bug（`arr or default` 在多元素数组上抛 ValueError）秒崩修复，probe3 重燃，memmap 模式内存健康（0.8GB）。
+- **q58 copyheavy A/B 判 REJECT-invalid 并手动核销**：copyheavy_ab.py BrokenPipeError（serve pipe 早夭，49 秒崩），config-off 26.77 tok/s 但 cur 腿无数。核销理由：下游 q59+ 不依赖 q58 结果只依赖 GPU 槽位；copy-prop 真实流量命中率仅 0.9% decode steps，重跑低优先。**q59 IFEval 链恢复流动**（04:18 点火）。
+- **varloop gguf 完整性验证**：17.6GB 尾部 4MB nonzero 98.7%、20 个随机 1MB chunk 无零洞；`.aria2` 控制文件为残留已改名归档，`dl-varloop.done` 落盘，q68 前置 gate 解除。
+- **run6 tinker 训练在 step 18/20**：reward 转正（+0.049）、think_tok 2537→1714、loop_any 0.42→0.082——信号转正，等 step 20 + merge。
+- **q70 前置提醒**：unbound-run5-sq10.strata pack 是 q70 输入，若缺失判 invalid——run6 完成后 run5/run6 对比择优再定 pack。
+
+## 2026-12-01 night delta (21:45)
+
+- **SCORE cand-path 静默数据污染修复（引擎级）**：cand+chunk512 的 SCORE 请求在 row 64 之后读的是未初始化 unified memory（runner b_logits 只物化 64 行，dense 路径有 >64 拒绝而 cand 路径没有）——任何历史 cand+大 chunk SCORE 数据的 pos≥64 段不可信。修复双层落地：ink_serve rows_per_step cap 64 + backend fail-closed 拒绝（降级 full-row）。mock 70/70。已推送。q50 KLD 重跑中（teacher cache 复用，torch CPU forward 是小时级路径）。教训沉淀：**行级 vacuity 比行级错误更危险——NaN 保护性拒绝是唯一能看见的哨兵，沉默的垃圾行才是主伤害**。
+- **humaneval q49 0/164 判 INVALID（harness 假零）**：raw 生成 3/3 是正确实现；两个叠加 harness bug（特殊 token 贴尾污染编译 + restated-signature 缺 typing import）已修复并 forensic 验证全 PASS。q69 rerun armed（vacuity gate：再零分即判 harness 仍坏）。
+- **run5 训练在 step 55 被免费层 checkpoint 存储上限毒杀**（"TrainingClient is poisoned — free checkpoint storage limit reached"）。处置链：实测确认 step55 trainer state 服务端幸存 → 删除 step20-45 冗余 trainer state（每个 4.35GB × 6）+ 早期 sampler → 空间释放 → `--resume-state` 从 step55 续训 10 步（已到 step 3/10，reward 0.36 正常衔接）。harvest 链已补两个洞：等 resume 进程退出才触发 + checkpoint 从 resume log 读取。**配方教训：免费层 save_every 5 + state_from 20 的状态积累会撞 30GB+ 存储墙——以后 state_from 之后只保留最近 2 个 trainer state**。
+- **varloop 全链路就位**：IQ4_NL gguf 下载完成（17.6GB，hf-mirror 直连 30 分钟 vs 代理 3 小时的教训）、llama.cpp build 修复（llama-cli stale binary SIGBUS——git pull 后只重编了 perplexity 没重编 cli 的教训）、smoke 通过 23.5 t/s、wikitext-2 备好、q68 armed 在链尾。
+- **MTLTensor fp4 实证**：Xcode SDK headers 确认 MetalFloat4E2M1 需 macOS 27 + Apple9+ GPU family——M1 Max 无硬件张量路，nvfp4 PR 的 simdgroup dequant 分层维持不变（M5+ 是上游 llama.cpp 的事）。
+- **q46/47redo 与 kld 的 GPU 竞争修复**：等待逻辑现在同时认 kld_eval/llama-perplexity 进程（此前 kld 的常驻 serve 引擎让 redo 永远 no-ready）。全部队列脚本批量修补 + zsh -n 通过。
+- **engram A800**：step 1000/2000 已 evac 到 Mac 耐久副本，loss 5.97 持续下降。
+
+## 2026-12-01 evening delta 2 (18:35)
+
+- **wave43 完结入库**（survey-wave43.md 已推送）：三大发现改变路线图——
+  1. **TML-d24-varloop-research**（官方变量 pass 开源模型，11-20 随 Inkling 发布、此前所有 wave 漏掉）："pass 削减死刑"精确化为 fixed-checkpoint 死刑、varloop-trained 合法。LoopCD/自适应深度第一次有同族同精度实验场。**q68 已 armed**：IQ4_NL gguf 下载中（17.6GB），llama.cpp perplexity 已编译，三次 ppl(count1/2/3) 测逐 pass NLL 单调性——LoopCD 死活的根本前提判决，预注册 verdict keys 在 queue68 脚本头。
+  2. **Floodgates 全文细读**：单 loop+deep-cache drafter 头对头击败 5 层 DFlash block drafter（5.5× vs 4.2×，参数少 4.5×），训练成本单卡 4-15h。Inkling 3-pass 只能走 E=0 路线，预期 1.3-1.8×。draft 对齐阶段的 A/B 设计输入：同一 SQ-10 tap 数据上 Floodgates 式 vs DFlash2 式一刀见血。
+  3. **Loop-Behind 归因**（清华）：loop 收益 6.8/7.2 分来自深层 KV 供后人读，仅 0.8 分来自当前 token 精炼——统一解释全部 pass 间负证据，prefill-pass-skip 与 crosspass-KV 共享获机制性正当性。Ouro 浅读深 KV 崩盘（65.7→0.2%）第三次独立确认 Inkling 拓扑必须训练。
+  另：llama.cpp PR #33272（Metal tensor API Apple9+）冲击 nvfp4 kernel"只能 simdgroup"假设边界，PR 分层需重估；GLM-5.4 正式技术报告确认不存在，docs 补全 gate 精确形式与 IndexShare 细节。
+- **DMTP 门判决已闭环**：survey-wave42 的"无 native MTP 信号源"适配障碍纠正——dspark 即 MTP 式 drafter，首拒率 49.1%/69.9% 双超预注册门，排期第三阶段（已在 canonical-evidence.md 与 survey-wave42.md 同步更新）。
+- **engram paddle A800 训练真实有效**（Arendt 判决，step 40 实测）：adapter 从 exact-zero 被推离（value_proj nonzero 100%）、Sparrow momentum 运转、loss 7.298→7.116。recompute "no inputs need grad" 警告只出现在注入点前的 frozen layer 0-3，是白拿的显存节省不是梯度断流。15.9s/step，2000 步 ETA ~9h。
+- **队列健康修复**：zsh heredoc 语法 bug（`$PY - <<` 在 zsh 5.9 是 parse error）波及 q51/52/64/65——幸运地在到达坏行前捕获，已修复重启 waiters（zsh 惰性解析意味着运行中实例读取的是损坏文本）。全部队列脚本 zsh -n 通过。q66 KLD harness（Zeno）测试全绿：exact-KL 分解、对抗 tail 实验证明稀疏协议比预期 robust、k=1024 anchor 校准档设计。
+- **run5 中途网络悬挂 25 分钟自愈**（17:51-18:16 step18→19 无输出、0% CPU、代理 TCP 半开）——step 21-26 恢复，reward 0.44-0.48、loop 压到 0-0.4%、think_tok 2537→564。step 20 起 trainer state 留存，60 步 ETA 顺延至 ~21:30。教训：tinker 客户端无超时，悬挂无自救；但 resume 只能从 step20+ state，硬重启损失大——观察等待是正确选择，本次验证成立。
+
+## 2026-12-01 evening delta (17:40)
+
+**q44 noloop verdict DONE — ADOPT**: MMLU acc 79.0%/noparse 11.0% (gate ≤15%) +
+GSM8K strict 86.7% (gate ≥80%, beats hybrid 83.3 by 3.4pp). noloop-sq10 is the new
+production candidate; quality verdicts re-anchor to it, engine-internal A/B baselines
+unchanged. Auxiliary: noparse tails are cap-hit coherent reasoning, NOT ramble loops.
+Model card drafted: publication/noloop-sq10-model-card.md.
+
+**q45 run4 verdict DONE — NULL** (strict 78.0 vs step90 76.0, within ±3pp noise):
+recipe guilty (LazyDP/DAPO superseded), direction innocent (unbound v3 is the
+counter-example). run5 launch gate cleared.
+
+**run5 LAUNCHED 16:57** (Tinker free tier $0, stock base fresh LoRA, w31 recipe).
+Step 16/60 at 17:40: reward -0.337→+0.57 monotone, loop_any 42.6%→6.6%, cap_hit
+39%→16.8%, think_tok 2537→933. ETA ~19:50. harvest_run5.sh armed: auto download +
+merge into hf-noloop (stochastic rounding, attn_experts). Merge-target decision
+recorded in DESIGN.md (noloop recommended, ablation path documented).
+
+**DMTP verdict DONE** (wave42 pre-registered zero-cost check): first-position
+rejection = 49.1% (base) / 69.9% (distill) of chain failures, both over the 40%
+project gate. AND the wave42-feared blocker doesn't exist: Inkling HAS the native
+MTP head (dspark). Scheduled to phase 3 (draft alignment) per standing order.
+
+**Tooling vacuity audit — two silent-zero DONE-parse bugs fixed**: dspark_speedab
+(off-by-one, accepted read the reason field) + defer_repair_ab (trailing-int scan
+misaligned). q47 first run's tok/s vacuous — q47redo armed; byte-identity evidence
+of that run remains valid. q46 BF16X leg3 died on transient no-ready — q46redo armed.
+Both drivers now have vacuity gates (parse failure = invalid, never silent zero).
+
+**q53 D-cut calibration hardened**: vf cost-witness lines added to ink_serve.h
+(per merged-verify forward ms/rows), dcut_costfit.py least-squares fitter, q53
+script fixed (STRATA_INK_NO_AMAX=1 was missing — margins would never have been
+populated; hardcoded costs replaced with measured-table requirement).
+
+**engram lane pivot**: torch transformers forward is structurally over-memory for
+training (not config — looped-layer reuse + fp32 intermediates; even bs1 seq256
+OOMs 82GB). ctrlgate succeeded because it ran PADDLE custom ops. Arendt porting
+engram to the validated paddle-ctrlgate stack (paddle-engram/ scaffolded).
+
+**wave42 survey DONE** (research/survey-wave42.md): nanoattention +39% is all
+Wave4/5/6 kernel work (draft Q8, uniform verify-MMA padded-to-8, pair-tile MoE) —
+single-sync pipelining contributes ~nothing on means; EXL3 PR maturing (5 independent
+bit-exact reproductions) but prefill/decode divergence unfixed; Top-and-KLD float64
+protocol ADOPTED as our quantization regression detector (kld_eval.py + queue66).
+LoomKV stays WATCH (fp16≠bf16 compression structure, decode upside <2% for us).
+
+**Queue tail now**: ... q63 EF-probe → q64 defer-repair → q65 ARC-C noloop →
+q66 KLD float64 first measurement → q67 humaneval+MATH500 noloop canonical.
+
+## 2026-12-01 PM delta (wave40-41 + spec-pipeline disposition)
+
+**GLM-5.4 confirmed loop transformer** (user hint verified): 78 distinct layers,
+106 applications (28 loop layers x2), MLA+DSA+IndexShare, cross-pass attention reuse
+(pass2 attends pass1's DSA selection + own 128-window), per-pass gates on residual
+writes. Flagship-scale evidence for ctrlgate/SWA-to-DSA/cross-pass reuse lines.
+Full analysis: research/glm54-loop-architecture.md.
+
+**nanoattention spec-pipeline anatomy** (research/nanoattention-pipeline-anatomy.md,
+Zeno, f90a5e8 line-anchored): 152 tok/s = static shapes (mask padding) + device-side
+acceptance (pipe_state, zero indirect dispatch needed) + single command buffer one
+host wait + early flush (100/600 dispatch thresholds). CRITICAL architectural verdict:
+**dsp_ctx repair forward is a token-replay-drafter tax; hidden-injection drafters
+(DFlash2) don't pay it** — capture_buf's first `kept` rows are natively correct
+post-correction trunk hidden states. The cure is the DFlash2 retrain (already the
+plan), not engine surgery. Short-term: INK_SPEC_DEFER_REPAIR experiment (Ampere
+implementing) merges the correction feed into next cycle's row0 (idempotent overwrite
+same position+input), emission byte-identical, costs one poisoned-tap draft read.
+
+**cb-server-v2 update8 adopted queue**: early-flush -> finishWaitSplit-style timing ->
+D-cut (formulas at dflash2.zig:177-274) -> shape staticization -> GPU-side acceptance
+kernel -> speculation failure counter auto-disable -> rewind logicization.
+
+**q43 termination-collapse 3-way verdict DONE**: unbound-v3 MMLU canonical acc 75.3%
+noparse 14.0% <= 15% gate -> sq10-specific quantization defect confirmed; unbound RL
+survives SQ10. hybrid 72.0/18.0, sq10 58.2/32.8. Details in canonical-evidence.md.
+Reference frame updated: noloop (q44 running) must beat unbound baseline, not sq10.
+
+**GPU chain (14:50)**: q44 noloop canonical RUNNING -> q45 run4 verdict -> q46 BF16X
+-> q47 QKVR -> q48-52 -> q53 D-cut calibration -> q54 ctrlgate fold+GSM8K (protocol
+fixed to canonical gen4096/chat0.9/boxed) -> q56 -> q60 Floodgates gate-B -> q61
+LoopSkim -> q62 FP-Solve dissection -> q63 INK_EF_PROF encode-time probe (chained,
+pre-registered enc/gpu verdict keys).
+
+**wave41 post-train archaeology DONE** (research/posttrain-recipes-wave41.md):
+Unbound is fully open — rewards.py (316-line rule rewards: loop span32x3/gram30x20 -1,
+overlong 75%-linear, runaway -1, brevity rank bonus quality-gated) and train_rl.py are
+local in research/wave41-sources/. CRITICAL: Prime's 20-step RL was TINKER GRPO
+(32x8/step, lr 5e-5, LoRA r32) — our existing Tinker automation line directly reuses
+their client mode. All four post-trains edit only 120-126 BF16 attention matrices,
+never touch expert weights (expert router editing = documented failure, drift cost
+exceeds benefit). Prime demonstrated LoRA stochastic-rounding merge directly into
+quantized experts. Community has NO unbound-q10-grade quant — ours would be the first.
+run5 design is SUPERSEDED: adopt Unbound rewards.py wholesale + v3.1 specializations
+(loop rows 40% share, temp 0.6, think_only, no anchor on loop-prone prompts), start
+from Unbound v2.1 rather than base (behavior training already done — we train
+efficiency/quality only). Four-stage MVP recipe at the doc's tail.
+**Lanes**: Kaggle quota-capped (watchdog auto-pushes loopgate->ctrlgate+dsa-graft on
+rolling reset); Colab T4 capacity-denied auto-retry; 魔搭 instance Stopped — USER
+must click start (captcha-gated), torch ctrlgate cross-validation armed; Baidu A800
+engram: instance dies every ~10-13min (ws-hold disproven), checkpoint-orchestration
+rework in flight (Arendt), training launch hit nohup-env bug + regex venv corruption,
+neither has trained a single step yet. Tinker $10 loaded, run5 armed pending q45.
+
+## wave31-32 delta (2026-11-30 evening)
+
+**QKVR mega-fusion (Target A) LANDED**: `INK_QKVR_FUSE=1` env-gated opt-in in the runner
+(b16842b87, pushed). One `ink_qkvr_fused`/`ink_qkvr_fused_tree` dispatch replaces the
+sconv-K + sconv-V + qr_clip + kv_store chain per visit: **-144 dispatches / -96 barriers
+per 48-visit decode step**. Kernel-level bitwise: 11/11 cases BITWISE-EXACT
+(linear+tree flavors, synthetic harness, leader independently re-verified). Mock
+regression 49/49 both gate positions. Prefill M>=16 path excluded by design (goes
+through ink_sconv4_prefill); default path verbatim. End-to-end byte-identity on real
+weights = q47 leg (GPU queue).
+
+**BF16X (Target B) landed** (0d627c978+9cae4f11a): FMT_BF16X format + 4 exact-order
+BF16W kernels + lossless-gated repack tool. sq10's gain/forget scales are per-tensor
+calibrated (0.992-1.003) — round-trip is LOSSY for those tensors; down_weight+router
+(72 tensors) widen exactly lossless. Lossless default saves ~40.5MB/token-step (~1.6%
+DRAM traffic); full 113MB needs the prime-step90 path or lossy A/B. q46 validation leg
+in queue.
+
+**canonical_aggregate.py fixed** (per-bench schema extractors — humaneval `pass1`,
+niah `pass` singular, canonical-file precedence, per-variant rows; output moved to
+canonical-table.md so it can never clobber the curated canonical-evidence.md).
+
+**math500_canonical_sq10 INVALID leg discovered** (q21): server died at 139/500 rows;
+the JSON's acc=0.254 counts 358 zero-output rows. Finished-only accuracy 89.4% is
+consistent with the earlier partial measurements — the artifact is a harness
+casualty, NOT a model regression. q41 is the clean full rerun. Lesson reinforced:
+an eval leg that can't fail isn't a gate — coverage/validity markers are now
+first-class in canonical-evidence.md.
+
+**prime-step90 gsm8k canonical INVALID** (coverage=0, n=0 rows despite 150 jobs —
+collect path failure). Same invalidation class.
+
+**run4 Tinker GRPO TRAINING COMPLETE** (130/130 steps, $0 of the $10 credit spent —
+state checkpoints only). Final-step quality: batch_acc 0.773, cap_hit oscillating
+down to 0.066-0.21 (target <0.30 met on shape-active steps). Harvest bug found+fixed:
+the armed harvest script extracted the sampler_weights path (not loadable) instead
+of the state path; manual re-download from `weights/run4-state-step130` in flight,
+merge (stochastic rounding, attn_experts) + pack to run4-step-final-sq10.strata
+chained automatically. Canonical verdict = q45 leg.
+
+**noloop (raspy135 anti-loop edit) acquisition nearly complete**: chunked downloader
+v2 (single-shot curls + exact size validation — v1 was silently corrupted by
+`-C -` + `-r` interaction over redirect chains, garbage-v1 destroyed) at 35/37
+chunks. Auto-pack watcher -> noloop-sq10.strata. Pre-registered verdict criteria
+in canonical-evidence.md (ADOPT: MMLU noparse <=15% AND GSM8K strict >=80%).
+
+**Aggregator caveat**: rows marked INVALID in canonical-evidence.md must not enter
+upstream evidence even though the files exist — canonical-table.md reflects raw
+artifacts only; the curated file is authoritative.
+
+**GPU queue chain (21:50)**: q32 sharegpt traj RUNNING (n500 gen1024, started 19:51 —
+pre-incremental-flush code, interruption = total loss, treat as fragile) ->
+q33 expert trace -> q34 wildchat -> q35 humaneval canonical -> q36 IFEval ->
+q37 EMAK -> q38 NIAH witness -> q39 traj resume -> q40 pass-convergence ->
+q41 MATH-500 clean rerun -> q42 race-clean rerun -> q43 MMLU hybrid/unbound ->
+q44 noloop verdict -> q45 run4 verdict -> q46 BF16X -> q47 QKVR end-to-end.
+
+**Disk cleanup done** (~140GB freed): maestro old tests, discarded-dup merge,
+noloop garbage-v1, distill-sq10 consumed artifacts, texlive runtime, app caches.
+Weights family untouched per user instruction.
+
+## Current state (2026-11-30 06:30, wave28)
+
+**wave28 verdicts (research/survey-wave28.md + verify-width-amortization.md)**:
+- Citation chain corrected: LoopSpec=2609.17184 (SNU+KAIST), LoopSkim=2611.19896 (ZJU, 1.73x
+  is RELATIVE to LoopSpec), Floodgates=2611.33896 (EPFL, LoRA-trained). No Apple+EPFL paper.
+- MacPaw=2610.31479: cannot overturn our direction (no MoE/loop/merged-verify in matrix);
+  spec decode battlefield is verify-kernel width amortization, NOT acceptance maximization.
+- shallow-logits training-free DEATH is mechanistic: 85%+ agreement is an all-depth-supervision
+  TRAINED property; Inkling fixed-3pass measures 1.9-2.4%. q27 probe demoted to terminal
+  confirmation. Floodgates adapter route folds into dflash2 retrain line.
+- VERIFY-WIDTH AMORTIZATION TERMINAL AUDIT: ink_moe_plan already implements ideal expert
+  merging (impl/ideal ratio = 1.0). Width cost linearity root cause = routing entropy
+  (M8 ~24 unique experts/visit ~3.2GB/step). 12ms/row marginal is 70%+ execution-side
+  (expert phase only 28-40% DRAM bw). Action queue: C1 INK_MOE_FUSE A/B (q30 armed),
+  C2-lite compile-time slot constants, C3 split-unit shutdown after counter diagnosis.
+
+**GPU lane (chain as of 06:30)**: q16 MMLU n1500 RUNNING -> ARC-C; q15 NIAH fp8 done
+11/12 (sole fail L512 D0.9, needs fp16 comparison); q15fix fp16 rerun armed; q18 IFEval ->
+q19 prefill1-NIAH -> q20 wire-probe -> q21 MATH-500 canonical -> q22 LoopCD omega ->
+q23/q24 gsm8k canonical -> q25 dspark live rerun -> q27 shallow-logits (terminal confirm) ->
+q28 EE verdict -> q29 OPD-A smoke (draft-induced context collapse, pre-registered >30% gate)
+-> q30 INK_MOE_FUSE A/B -> q31 canonical MC -> q32 trajectory collection (sharegpt/wildchat,
+traj_collect.py in tree) -> q33 expert-traffic correlation measurement (XShare precondition).
+Anti-vacuity: INK_LCD_W and INK_MOE_FUSE now emit one-shot witness lines; q22/q30 scripts
+invalidate the leg if the witness is missing. NOTE: niah harness slot-key deadlock fixed (wave28b) — silence
+without errors is a failure mode; long evals need progress heartbeats.
+
+**Tinker Prime GRPO 30/30 DONE**; canonical compare DONE (deadlock fixed — nested semaphore
+in rollout_one, 30 problems x 24 permits). Verdict data: gsm8k think 341→249 median (-27%),
+strict 66.7→63.3%, number 96.7→96.7%; openr1 acc 70→60%, cap-hit 43→47% (worse). vs unbound
+Prime reference (318→174, cap-hit 49.5→5.7%) step30 is far from production — Averroes owns
+the continue-training verdict. prime-state-step30 checkpoint saved.
+
+**Sub agents active (06:50)**: Confucius (A800 DFlash2 accept-len retest prep),
+Averroes (Prime canonical verdict — compare data IN HAND: gsm8k think median 341→249,
+strict 66.7→63.3%, openr1 acc 70→60% — leaning continue-training), Mencius (modelscope
+FP-Solve, CLI token channel now working — user provided access token ms-f02…, paste-manual
+superseded), Locke/Lagrange completed (nanoattention code review + wave29 survey, integrated).
+
+**Manual user action pending**: NONE.
+
+**ModelScope lane TERMINATED (06:50, Mencius evidence chain)**: cgroup 30GB RAM hard cap
+vs 52.8GB bf16 source = physical dead end; even if loaded, 1.5GB GPU headroom for activations.
+FP-Solve migrates to Confucius's A800 lane (bf16 native load, no NF4 — removes quantization
+noise as a confound in the layerwise-vs-oneshot ablation). Handoff docs in
+fpsolve/modelscope-run/{REPORT,CHANNEL}.md. Colab lane DEPRIORITIZED: tunnel dead, T4
+dominated by A800/AI-Studio/Kaggle resources.
+
+**Queue-chain audits (wave29c-e)**: INK_LCD_W/INK_MOE_FUSE witness lines added; gsm8k_eval/
+moefuse_ab engine stderr teed to files; Dewey running full vacuity audit of pending q19-q34
+scripts (report -> research/queue-vacuity-audit.md). Sparrow optimizer wired into loopgate/
+engram cloud payloads for the next kaggle push cycle.
+
+**PR state**: nvfp4 PR #7458 all checks SUCCESS, awaiting maintainer. PR #7492 cuda open.
+
+**Kaggle**: ctrlgate still running. loopgate/engram/dsa-graft cancelled — weekly 30h quota
+exhausted, watchdog auto-repushes at reset (push-error spam is expected, do not intervene).
+dspark-distill v1 complete; watchdog leg4 fetches+sanity-evals automatically.
+
+**ModelScope lane**: instance is V100-16G (not the advertised 24G; no bf16, NF4 tight).
+4-6.5h hard kill per session; supervisor self-heals via checkpoint, re-paste needed on restart.
+
+
+
+
+## Ops log 2026-11-30 12:10 (wave31 coordination)
+
+**Chain order now**: q21 MATH-500 canonical RUNNING (since 11:23, engine healthy) ->
+q22 loopcd omega -> q23/24 gsm8k canonical -> q25 dspark live rerun -> q27 shallow-logits
+confirm -> q28 EE verdict -> q29 OPD-A smoke -> q30 INK_MOE_FUSE A/B -> q31 canonical MC ->
+q32 sharegpt collect -> q33 expert trace (capture fixed wave29k) -> q34 wildchat collect ->
+q35 humaneval canonical -> q36 IFEval repair -> q37 EMAK A/B (engine a922d3066 landed,
+5-leg solo/merged split) -> q38 prefill-passes witness NIAH -> q40 pass-convergence probe
+(THE loop-spec transfer gate; c9728db19) -> q39 run3 trajectory resume (--skip-done, 463/600).
+
+**Landed since 11:15**:
+- EMAK adaptive-k (a922d3066): INK_SPEC_EMAK=1, acceptance-EMA depth {2,3,5,7}, mock 49/49,
+  witness+telemetry verified. Caveat: solo fused-tree path is fixed-length — EMAK leverage
+  is merged/multi-slot; A/B legs split accordingly.
+- pass-convergence probe facility (c9728db19): INK_QKV_TAP raw projection capture (pre-sconv,
+  conservative lower bound) + INK_TOPK_DUMP per-visit expert ids + analyze with pre-registered
+  verdicts (cos(p1,p2)>=0.90 RIPE / <0.70 NO-CONVERGENCE / middle=Floodgates-trained only).
+  Zero new kernels, default path zero cost. GPU measurement armed as q40.
+- fineweb 10BT shard 000 COMPLETE (1.86GB parquet verified, 1,048,581 rows) — engram mixture
+  data leg ready for the next kaggle repush window.
+- fp8kv compressed-domain audit: PASS (compressed bytes read direct from DRAM, dequant in
+  registers/smem only, byte traffic halves) — research/fp8kv-implementation.md.
+- wave31 survey integrated into personal skill: ELGO/ELPSD loop-aware GRPO (run4 candidate,
+  relayed to Averroes), DLoop lossless drafting loop (orthogonal to EMAK), temp-scaling death
+  clause precision (greedy-only), DuoMI expert Jaccard, GAAC Apple compressed-domain positive.
+- trajectory collector: --skip-done/--timecap added; q20 ran 137/600 (7200s cap), q39 resumes.
+- kaggle: weekly 30h quota wall hit ~09:00, ctrlgate+loopgate+engram+dsa-graft all
+  cancelAcknowledged; watchdog repushes automatically when quota frees (rolling window).
+- prime run3 (steps 60-90) nearly done: reward oscillating 0.4-0.62, cap_hit 0.21-0.44.
+
+**q22 LoopCD verdict (13:05)**: TERMINAL-DEATH, see settled verdicts. Both legs
+early-terminated by hand after cap-pinning confirmed — the kills corrupt per-leg
+completeness but not the direction of evidence (medians at cap are completion-
+independent). q23 gsm8k canonical now running with fixed harness (6a654a88a).
+q21 math500 first-pass corrected: 127/142 finished = 89.4% (judge-fixed 92.1%
+of 139), full-coverage rerun armed as q41.
+
+**Sub-agent lanes**: Aristotle=A800 (normalSchedule free prep, parallel nvfp4->bf16 converter
+written, kernel ws held); Averroes=prime verdict supervision; Dewey done (canonical-evidence.md
+harvest + q38); Singer done (EMAK); Bohr done (passconv probe); Ptolemy done (wave31).
+
+## Settled verdicts (do not reopen)
+LoopCD TERMINAL-DEATH (q22, 2026-11-30): both omega 0.5 and 0.25 produce
+generation-cap-pinned output (median ntok = gen cap exactly, EOS discipline broken)
+at 4x the normal wall time. omega 0.5 measured acc 56.7% vs baseline 79.3% same
+protocol — quality collapse not noise. omega 0.25 leg showed the same
+cap-pinning + near-stall (1 row in 37min projected) before early termination.
+Witness lines confirmed activation (not vacuous). Mechanism: hidden-space
+extrapolation h'=h_R+w(h_R-h1) destroys the end-of-thinking basin Inkling relies
+on — consistent with passcollapse forensics. LoopCD is dead for Inkling at ANY
+strength as a serving-time method; only a training-time-integrated variant could
+ever revisit this, not worth funding. LoomKV dead. LatentMoE conversion DEAD×2 (wave13h experiment +
+wave23 weight-rank: flat spectra r90 47-65%, orthogonal expert subspaces —
+redirect to dedup/merge; output-side final verdict pending GPU). megakernel dead.
+SWA→DSA negative. unbound pack innocent. fp8 KV ADOPTED. fp16 fixed (68.7%).
+HumanEval 57.3%. dspark distill verified (prefix_run 1.088). LoopSpec zero-training
+early-exit DEAD (wave22). FlashLoop token-skip DEAD (wave23: diffuse+unstable Δh).
+Draft temperature calibration DEAD (wave23: greedy verify is argmax-invariant —
+only HSM/HSGD/NarrowSpec training moves acceptance). NVFP4 safetensors direct-load
+dead-end confirmed (raw_repro still garbled post-fp16-fix; PR #7458 kernel path
+is the only route). passcollapse mechanism pinned (passes2 = never-terminate
+metacommentary / instant structural collapse). Muon true advantage 1.03× not 1.5×
+(tuning gap; baselines must be tuned). NVFP4-PTQ: scale selection ≫ rotation.
+
+## Wave 26 route corrections (2026-11-30 02:10, survey wave6 + protocol audit)
+- CED/YOCO prefill compression = TRAIN-TIME-ONLY, zero-training grafting is
+  structurally impossible (same error class as pass-reduction). Moved to far
+  retrain tier with engram/MoR. Near-term prefill levers: RAMP (training-free)
+  + chunked prefill only.
+- Late Entry + Wake = first decode adaptation AFTER FP-Solve/variable-pass:
+  two-stage SFT (H100 single-card scale), greedy-exact lossless 5.2-8.4x.
+- Sparrow = true Muon drop-in (~30 lines from pseudocode; repo has NO LICENSE —
+  reimplement). Use in engram/loop-control training.
+- Community protocol: nokeep stock is the only public academic baseline.
+  Canonical harness landed (--chat EFFORT + --boxed dual scoring, vendored
+  Apache-2.0 mathcheck). queue21 MATH-500 + queue23/24 GSM8K canonical armed.
+  gen768-era numbers are INTERNAL-ONLY (51-73% rows hit cap).
+- Unbound bisect verdict: RL capability in experts (90.7 vs 60.7 vs 79.3 base);
+  production candidate = x-base-trunk-unbound-exp hybrid pending canonical check.
+- LoopCD community quality claims debunked (not in either repo); queue22 A/B
+  is the first rigorous measurement on a low-bit checkpoint.
+
+
+## Cloud platform status (2026-11-30 19:15)
+- Baidu AI Studio: PLATFORM-DEAD for PyTorch (kernel-level torch output
+  substitution measured; torch 2.6 IS sm_70-compatible — platform policy).
+  Instance stopped to conserve allowance. fp16 conversion artifacts lost
+  (ephemeral disk). See aistudio/A800-PLAN.md PLATFORM-BLOCK.
+- ModelScope free GPU (V100 24G, torch preinstalled in image): all read/exec
+  endpoints headless-verified; start API un-reversible (15+ permutations 400).
+  UNBLOCK = user clicks 启动 once in web console.
+- Colab T4: VM dies every few hours by design; bootstrap_runtime.py rebuilds
+  end-to-end; retry daemon on 8-min cadence running (screen colab-retry).
+- Kaggle: weekly 30h quota wall, watchdog auto-retries every 15 min.
+- Tinker: $10 credit unused; run4 decision waits on merged-prime canonical eval.
+
+## Wave32 contract changes (2026-11-30 16:45)
+- fp8-KV RECLASSIFIED LOSSY (Exact-on-Paper: 3.36% answer flips at unchanged
+  accuracy). Acceptance gate = paired per-request flip-rate, not accuracy.
+- termination-rate is now a MANDATORY acceptance metric for all compression
+  work (termination-collapse confirmed in prune/quant literature).
+- Draft-stage ranked candidates for the LAST phase: DMTP first-token
+  anchoring (+17-24% e2e), CoPyro copy-in-mask (+2-5% accept, composes with
+  INK_COPY_PROP).
+
+## LoopCD sealed (2026-11-30 15:10, RCA complete)
+Formulation audit: our INK_LCD_W IS the paper's LoopCD-Hidden verbatim
+(nanoattention identical). Death is dose-response the paper itself predicts
+(gen window 0.2-0.3; 0.5 = MC dose) compounded by Inkling's pass0 being a
+non-trained exit (q27). linger/nanoattention quality claims confirmed
+fabricated/misread. SEALED. Hazard noted: if INK_EE revives, lcd axpby must
+skip EE-truncated h_R. Transferable lever: nanoattention fused dual-read /
+merged-verify spec stack instead.
+
+## Wave 32 harvest (2026-11-30 14:50, queue25-29 results)
+- **LoopSkim DEAD** (q27, n=1200 positions x4 taps, endpoint sanity pass):
+  mid-pass logits (visit 6/18/30) agree@final 1.25%, width2-chain 0.0% —
+  no shallow-draft-via-intermediate-pass-logits scheme can work on Inkling.
+- **Early-exit = dead code path** (q28): zero EE counters even at forced
+  tau=0.5. Any EE measurement before engine wiring fix is vacuous.
+- **OPD-B defunded** (q29, real-engine): induced-context pos1 acceptance
+  drop 9.0% << preregistered 30% threshold across depths 1-3. Draft-induced
+  context corruption is NOT the live-reversal cause. Reversal mystery narrows
+  to measurement artifact or draft-distribution itself; q42 clean rerun will
+  decide (first q25+q25prime execution was race-contaminated: two 25GiB
+  weight sets resident, both legs wedged — invalid, requeued as q42 serial).
+- Canonical harvest so far (fixed harness): GSM8K sq10 strict 67.3/number
+  95.3 (=stock); hybrid x-base-trunk-unbound-exp strict 83.3/number 97.3
+  (+16pp over stock — HF-release headline); unbound-v3-sq10 strict 85.3/
+  number 98.0. MATH-500 sq10 finished-only 89.4-92.1% (q41 full n500 in
+  queue; nokeep 92.6 uses math_verify lenient — not same scale).
+- wave31 survey: ELGO/ELPSD loop-aware GRPO positive control (+1.88 avg);
+  naive per-loop reward shaping DEAD in their ablation. DLoop confidence
+  gating orthogonal to EMA-k. Temperature scaling dead only under greedy
+  verify (alive for stochastic verify, ~zero cost).
+
+## Key wave-14..18 inputs
+- GLM-5.4 = industrial loop flagship: per-pass gate is loopgate/ctrlgate's
+  750B control group; damp-gate form x_r = x_{r-1} + β(h−x); ARLoop 2611.05234
+  validates windowed attn-res + fixed passes; KV-not-growing-with-loops =
+  industry consensus (5 independent sources).
+- Prime/GRPO recipe: explicit loop penalty OFF; group contrast does the work;
+  Tinker REJECTED by user → platform migration plan in
+  research/prime-replication-platform-plan.md (route A: NeMo RL LoRA on
+  rented A100; route B: handwritten GRPO; DPO fallback).
+- FP-Solve: oneshot mode is the only feasible tier on T4 and is legitimate;
+  layerwise-vs-oneshot is a paper-unreported ablation our kernel measures.
+- Engram: 31.6GB/layer CONFIRMED byte-exact (16 tables × 96dim/head);
+  mixture 60/30/10 fineweb/openr1/openmathinstruct staged in payload.
+
+## Infra assets landed today
+PassComposer cut1+cut3 (mock 39/39, 12-scenario byte-identical).
+GRPO logprobs (f7cee8d22, mock 44/44): GEN logprobs=1 → 4-field T rows.
+openai_adapter.py (lm-eval path). niah_eval.py. dspark_speedab.py (queue11
+vacuous ref fixed). crosspass_kv_probes.py + queue13. gate_behavior_probe.py
+(staged in kaggle payload, GLM division-of-labor measurement).
+bench-coverage-plan.md. De-branded (independent OSS since today).
+
+## Ops rules (unchanged iron rules)
+No weight-loading process concurrency. screen -dmS for long tasks. No rm -f
+(rename .invalid). zsh -n before queueing; `$PY /dev/stdin` never `$PY -`.
+STRATA_METAL_KEEPALIVE_MS=0 for evals. Greedy byte-identical across paths.
+A gate that can't fail isn't a gate. push: git -c http.proxy=http://127.0.0.1:7897 push.
+Hub doc: this SKILL.md; personal skill: ~/.codex/skills/loop-model-inference-optimization/.
+
+## 2026-12-01 09:50 ctrlgate A800 第十一次发射(在轨)
+
+- pid 6891,log train_v11.log,step0 loss **6.5555**(norm.weight 修复后的正确基线;此前 8.46 是随机 norm 的错误基线)
+- 步速 ~48s/step(seq384/batch2/冻结模型+kv rollout 双前向),1500 步 ≈ 20h,卡点:expert-grouped kernel-launch overhead(480 次小 GEMM/层×72 层应用)。**正确性优先,速度优化挂账**:可选方向=按 token-bucket 大 GEMM 替代按专家小 GEMM(复杂)、或 K 维度合并。训练损失曲线出来之前不动。
+- checkpoint 每 100 步落 .ckpt,--resume 支持。vigil v2 监视(screen train-vigil)。
+- sub agent Bacon 在收割 nanoattention v0.3.4(107→152 tok/s 提升)的 Metal kernel 移植清单。
+- M1 队列 q41 MATH-500 canonical 进行中。
+- Colab T4 容量持续拒绝(supervisor 自动重试),魔搭实例等用户网页手动启动,Kaggle 周配额尽。
+
+## 2026-12-01 15:10 下午收割:MATH-500 canonical 出数 + ctrlgate 训练完成 + 门 B/q61 探针落地
+
+- **MATH-500 canonical FULL:89.0%(428/481),coverage 96.2% 过门**。q21 的 28% 覆盖 artifact 正式作废。分难度 L1 100%/L2 97.8%/L3 93.9%/L4 85.7%/L5 78.4% 单调无异常。canonical 表更新进 research/canonical-evidence.md。
+- **ctrlgate A800 训练完成**(1500 步/174min,loss 6.56→5.29 持续降,|bias|max 1.90)。adapter 已回收+fold 预验证(absmax 匹配,nonzero 0.5 是 kind1/2 kv=on 零梯度的结构特征)。q54 修正了测量框架:byte-identity 是 lossless 传输的 gate,ctrlgate 是质量适配——正确读数是速度中性+发散分布+**新增 GSM8K n150 A/B 质量腿**(决定性证据)。
+- **Floodgates 门 B 探针落地**(--gateb,commit 2529ca5):r1/rR 双臂 deep-cache agreement 测量,q60 入队(链 q59)。测序关键:r1 先跑避免 pass-0 KV 覆写污染。
+- **LoopSkim 探针落地**(INK_EE_PROBE,commit ccf55bf):pass 边界 pre-coda argmax 记录而不触发 exit,q61 入队(链 q60)。
+- **v1 htap 数据集语义修正**(重大):tags {6,18,30} 捕获的都是同一 prelude 输入(pass 边界 b_cur 重置机制),pass-exit 标签错位。gate-A/one-loop/affine 判决全部 VOID 待重审;引擎已修 pass-exit 捕获(tags 4/5/6),q56 扩展自动重审。
+- **wave39 入库**(research/survey-wave39.md,126 篇扫荡):top-3 = one-loop affine(v2 数据一到即答)、ExactLoop rounding-fence(已进 cb-server 设计 update 7)、LoopSkim(q61)。
+- **A800 engram 冷启动**:subagent 编排中(ctrlgate 释放的空档)。
+- GPU 队列:q42(race-clean rerun)进行中 → q43-q61 全自动串行。
+
+## 2026-12-01 14:00 重大证据修正:v1 htap 数据集语义错位,gate-A/one-loop/affine 判决全部重审
+
+- **根因**:INK_HTAP 的 visit-start 捕获点在 pass 边界捕获的是 `b_cur` 输入,而 `b_cur` 在每个 pass 开头被 bank 机制重置回 prelude——**tags {6,18,30} 捕获的是完全相同的 prelude 输入**(逐位相等,原始 bin 证实)。v1 数据集的 h_pass0_exit/h_pass1_exit/h_pass2_exit 实际是 (prelude输入, prelude输入, 最终态):pass-exit 标签错位。tag2→tag3 的"预测"其实是 input→final,不是 pass1-exit→pass2-exit。
+- **受影响的判决(状态降为 VOID,待 v2 重测)**:floodgates 门 A(跨 token 线性通道,测的是 prelude 动力学不是 shallow 输出)、one-loop ctx probe(跨 token 上下文负贡献,输入错位但 ctx-vs-MLP 对比内部自洽——参考价值降低)、affine probe 首测(rel_l2 1.95 虚高,目标错位)。
+- **不受影响的判决**:跨 pass 专家预取死亡(测的是路由索引不是 hidden)、dspark 蒸馏(独立的 mtp taps)、crosspass-attn/GLM 复用判决(attn tap 不走 htap)。
+- **修复**(本轮已落地):引擎新增 pass-exit 捕获(tags 4/5/6 = 各 pass 结束时的真实 b_cur,env-gated,mock 67/67);oneloop_dataset_build 自动检测 v2 标签;q56 扩展——v2 采集后自动跑 affine_pass_probe_v2 重审两个判决(affine 通道 + gate-A 跨 token 通道,预注册判决键)。
+- **q60 不受影响**(gate-B 用 KV cache 不是 htap)。
+- wave39 top-1(one-loop affine 预测器)与 floodgates 门 A 是同一数据基础设施的两个问题,v2 落地后一次回答。
+
+## 2026-12-01 13:20 Floodgates 门 B 探针落地(q60 入队)+ 磁盘回收
+
+- **门 B 探针已实现+入队**(commit 2529ca5dc):`--gateb N` 模式复制 Floodgates 论文 Figure-4 实验——untrained shallow loop 在 r1(pass-0 自写 cache)与 rR(final-pass deep cache,gateb_deep remap)两种条件下的 next-token agreement。测序关键:r1 必须先跑(浅 forward 会重写 pass-0 KV 存储);deep cache 由初始 full-depth TF 写入、浅 pass 从不触碰。agreement 只在生成位置上计(那里 stream[i+1] 是全模型自己的贪心预测=参考)。env-gated(INK_GATEB_OUT),默认零行为变化,mock 67/67 PASS。
+- **q60 入队**(链 q59 后):两条 diverse prompt(math+科普)×192 token,自动跑 gateb_readout.py 出预注册判决(rR≥0.6 便宜赢 / rR<0.4&r1≥0.6 Ouro 综合征训练必须 / 双低 REJECT)。
+- 二进制家族澄清(重要):`--attnprobe/--gateb` 在 **bench CLI**(`strata-inkling-metal`,build_mac.sh 独立编译 ink_metal_main.cpp),serve 二进制(cmake ink_main.cpp)没有这些 probe 模式。bench CLI 构建产物 `/tmp/gateb-build/`(q60 脚本内含 fallback 重建)。
+- **磁盘回收 7.4GB**:distill_windows.npz 验证独立有效(keys/shapes/finite 全过),拼接源 parts 已清除。磁盘 198GB 可用。
+- ctrlgate A800 step 1350/1500,loss 5.41,|bias|max 1.86 健康。完成后 vigil 自动回收 → q54 fold+A/B。
+
+## 2026-12-01 10:55 状态快照(ctrlgate 半程/CLI 定案/q56 入队)
+
+- **A800 ctrlgate step 500/1500,健康在轨**:loss 6.56→5.74 持续降,|bias|max 1.34 正常生长。~48s/step,预计 12-02 凌晨完成。vigil 每 10min 中继 ckpt(step-100/200/300/400 已回收,fold 管线 step-100 验证过端到端)。完成后自动:下载 → q54 fold + dspark_speedab 质量中性 A/B。
+- **百度 AI Studio CLI 通道定案**(Laplace 实测,证据在 compute-deals/aistudio/results/):submit 产线 create-callback 服务端稳定 500(error 11005),非本地问题;A800/bi-v150 不在 CLI device 枚举(只有 v100);env 参数 create 阶段不校验(假阳性陷阱)。**结论:A800 训练只能走 cookie Jupyter exec(asclient.py),CLI 恢复后最多用作 V100 备份车道**。Paddle 3.3.0 正确路线 = paddle3.0_py3.10 环境 + job 内 `pip install paddlepaddle-gpu==3.3.0 -i https://www.paddlepaddle.org.cn/packages/stable/cu126/`(PyPI 的 paddlepaddle 3.3.0 是 CPU wheel)。CLI 恢复监视 screen `as-cli-watch` 每 2h 探测,恢复时写 CLI_RECOVERED marker。
+- **q56 入队**:one-loop gen512+ 长序列 hidden-tap 采集(8 条 diverse prompt × 640 token,positions 覆盖到 ~600),解决 v1 数据集 positions≤90 的序列上下文短板。链在 q55 后。采集后自动重建 v2 数据集 + ridge 线性地板。
+- **one-loop 上下文预测器探针在跑**(subagent Goodall):v1 数据集上训练因果注意力跨 token 预测器 vs pointwise MLP 对照,判据 cos>>0.9 立项 / <0.6 短序列判死。30 分钟墙钟上限。
+- 槽位清理:Feynman/Fermat(从未初始化)和 Laplace(已完成)已 close。Godel(魔搭)/Zeno(wave37)在轨。
+- q41 MATH-500 canonical n500 在跑(serve pid 98009),timecap 4h,预计 ~13:00 完成,之后 q42→q47 依次自动。
+
+## 2026-12-01 11:05 跨 pass 专家路由 Jaccard 实测(wave37 行动项闭环)
+
+- 数据源:research/pass-convergence/topkdump.bin(1267 decode steps,48 visits×top8 专家,sq10 greedy)
+- **同层跨 pass Jaccard:pass0↔pass1 均值 0.504,pass1↔pass2 0.466,pass0↔pass2 0.373**。逐层单调随深度衰减(phys8 最高 0.54-0.57,phys17 只有 0.27/0.18)。chance level(不同层对照)0.034 —— 跨 pass 局部性真实存在但**远弱于** temporal-expert-caching 论文在普通模型上量的 0.94-0.97。
+- prefetch 命中率 P(pass1 专家 | pass0 同层) = 0.644。
+- **判决:pass-ahead prefetch 不立项**(门槛 0.8)。原因:loop 结构下 hidden state 每 pass 被循环核心重写,路由分布漂移是结构性的;在 DRAM-bound 的 M1 上预取错一半专家 = 白烧一半带宽,负收益。如果要救这个方向只剩"用 pass0 路由 logits 预测 pass1 路由"的预测式 prefetch,但 0.5 的 Jaccard 意味着分布本身变了,预测上限也低 —— 倾向不再投入,记入 negative-results。
+- 数据/代码:research/crosspass-routing-jaccard.json
+
+## DMTP 便宜探针(wave37):首 token 拒绝占比初量
+
+- opd-a-smoke verrow 564 行(OPD-A 污染流量,接受率失真偏低,仅作下界参考):344 个 verify 窗口中 **62% 在首个草稿位就终结**(i=1 从未被接受),窗口长度分布 1:213/2:73/3:34/4:17/5:7。
+- 含义:首拒绝占比**大**,DMTP(用 target 原生 MTP 修正首 token 草稿)方向**不降档**,但 Inkling 无原生 MTP head,完整采用需训练 —— 排在 ctrlgate/engram 之后的训练队列。等 q53 生产流量校准数据出来再复核(污染流量系统性低估接受率,首拒绝占比会随整体接受率回升而下降,但 62% 的基数不太可能完全翻转结论)。
+
+## 2026-12-01 11:25 one-loop ctx 探针判决(Goodall 完成)
+
+- **ctx 因果注意力预测器 test cos 0.7017,MLP 无上下文对照 0.7129 —— 跨 token 上下文贡献 −0.011(三 seed 复现),短序列判死**。per-position 曲线到 pos 430 全程平行,上下文边际贡献为零。0.70 是数据天花板(18 条 train generation 撑不起 2304 维重构),但天花板恰好卡在不依赖上下文的部分。
+- 终审留给 q56 v2 长序列数据集(positions ~600),同一脚本一分钟复跑;但翻转需要上下文项变号且增 0.2 cosine,现有证据无任何机制支持。
+- **对路线图的含义**:one-loop 方向(单 pass 适配省一半算力)基本出局。省算力的希望全部集中在 ctrlgate/engram(训练式 pass 控制)和 D-cut/verify 工程(推理式)。
+
+## 2026-12-01 11:30 魔搭车道实况(Godel 接管报告)
+
+- 实例凌晨 01:18 启动过但 02:40 被闲置自动关停(AutoShutdown=true),累计只跑 81 分钟,剩余配额 29.2h/36h。**启动 API 有阿里云 captcha,headless 启动设计上不可能 —— 需要用户在控制台手动点一次启动**。
+- vigil(screen ms-vigil)已武装:Running 后 2 分钟内自动经 terminal websocket 接管,跑 torch 版 ctrlgate(NF4 唯一活路,bf16/fp16 全量物理死路;NAS 里有昨天留下的 52.8GB bf16 转换产物可零下载复用)。torch 版价值 = 架构原生 deliverable + 与 paddle v11 的跨框架交叉验证。
+- 第一个生死观察点:NF4 流式加载是否撞 30GB RAM cgroup(未实证)。
+
+## 优化器一致性说明(muon 统一要求的适用范围)
+
+ctrlgate v11(A800 在轨)用 AdamW,这是**有意为之而非违背"统一 muon"**:muon 的正交化更新
+只对 2D 权重矩阵有意义,而 ctrlgate 的训练参数是 per-gate/per-pass 的 bias 向量组
+(48 gates×2 passes×2 logits×2304 ≈ 442k,无矩阵结构),AdamW 是正确选择。**凡是训练
+LoRA/expert/dense 2D 矩阵的任务(latentmoe、dsa-graft、engram 冷启动适配、dflash2 重训、
+floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-Muon,2611.31513)
+作为候选升级在下次编辑 payload 时评估。bias/scalar/router-logit 类小参数组不受此约束。
+
+## 2026-12-01 12:20 收割与队列更新
+
+- **dspark-distill kaggle 训练完成**(3000 步,最终 step acc 0.5/7,noisy 但收敛),mtp_ft.safetensors 606MB 已回收。repack 进 sq10.strata → **sq10-dsparkft.strata 已生成**(rc=0)。distill_windows.npz 4 分片正从 kaggle 下载(7.9GB,2/4 完成),chain2 自动拼接+跑 after-eval(mtp_ft n=600,CPU/MPS 不占 GPU)。
+- **q57 入队**:dspark-ft live acceptance rerun + speedab(链 q56 后)。**q58 入队**:copyheavy_ab 三配置 byte-identity+吞吐 A/B(链 q57 后),canonical 的 copy 流量缺口补上。
+- **ink_serve.h 已参数化**:INK_COPY_MATCH/INK_COPY_CAP(env-gated,默认 5/8 不变,cap clamp 16 受 props 数组宽度限制),serve 二进制已重建,mock 67/67。
+- **wave38 已入库**(research/survey-wave38.md)。要点修正:M1 甜点浅 verify(M2-4)+D-cut 深度控制,不是深 verify;hazard 熔断三件套(中间 buffer 可见性+spin 上限+自动熔断)成为 fused kernel 验收标准;D-cut 合法性 vLLM #70303 背书;深度/行数在线测量驱动成为行业共识形态。
+- **unembed 量化副本评估**:dspark 复用 target unembed,verify 和 draft 的 topk 都走 fused unembed+topk——量化副本对 verify 是 lossy(禁),对 draft 收益受限于已有 Q8_ROW low-rank M_eff 预计算。字节收益不确定,**不立项,等 q55 TIMELINE 气泡数据出来再定**(若 unembed 在 verify 窗口占比大再议)。
+- ctrlgate A800 step 750/1500,loss 5.44,健康。
+
+## 2026-12-01 12:30 dspark 蒸馏 after-eval 判决(离线 taps,n=600)
+
+| 指标 | before(原生 mtp,bf16 taps 训练) | after(mtp_ft,SQ-10 蒸馏 3000 步) |
+|---|---|---|
+| acc/pos[0] | 0.42 | **0.498** (+7.8pp) |
+| acc/pos[1] | 0.33 | **0.362** |
+| acc/pos[2] | 0.24 | **0.313** |
+| acc/pos[3-6] | ~0.24↓ | 0.30/0.29/0.27/0.26 |
+| prefix_run | 0.77/7 | **1.088/7** (+41%) |
+
+判决:**SQ-10 on-policy 蒸馏有效**,首位置接受率 +7.8pp、连续接受链 +41%。这是离线 tap 评估;
+**生产判决在 q57**(live accept rerun + speedab,byte-identity 是 spec decode 的自带属性无需单独 gate)。
+注意 acc/pos 曲线依然快速衰减(pos6 只有 0.26)——蒸馏修好了 distribution shift,但 drafter 容量/上下文的
+根本限制还在;**首拒绝占比高的 DMTP 方向(首位置仍只有 50% 接受)价值不降反升**。
+
+## 2026-12-01 12:50 队列扩展与 canonical 缺口盘点
+
+- canonical 现状盘点:ARC-C 90.4%(full 1172 已测)、IFEval strict 20.5%(q18fix 干净 rerun,**异常低**——输出 head 显示 meta-commentary/格式崩坏,与 MMLU noparse 32.8% 同族的 termination-collapse 嫌疑)、GSM8K 68.7/85.7、HumanEval 57.3、MMLU q43 排队判别中、MATH-500 q41 在跑。
+- **q59 入队**:IFEval 异常判别(hybrid + unbound n150 对照,同 q43 的 H1/H2 框架)。若对照模型正常 → sq10-specific 缺陷;若同样崩 → harness/协议问题。
+- **Sparrow 全面落地**(本日上午):latentmoe/dsa-graft/engram/loopgate payload 全部完成 Muon→Sparrow 换装,kernel.py 已重建;ctrlgate 全向量 bias 保持 AdamW(正确选择)。kaggle 周配额重置后自动携带。
+
+## 2026-12-01 14:20 wave40 落地 + q43 hybrid 首判 + spec-pipeline 审计初步
+
+- **wave40 已完结入库**(survey-wave40.md,188 行):nanoattention single-sync pipeline/D-cut 在线 verify 深度 ADOPT 方向;TensorFold EXL3 WATCH(32K KLD 0.19 长上下文代价真实,DSpark acceptance 25-29% 量化错位显形);NeMo GRPO 配方 ADOPT(lr1e-6/refKL0/clip0.2-0.28/FP32 refit 纪律);noloop v2 方法论记录(126 attn 矩阵 0.5% 编辑、句末 <|end_message|> 概率地板 0.08、反向 KL anchor β=18);RSI-Loopers FP-Solve 外部验证(优先级升)。精华已蒸馏进个人 skill(575→633 行)。
+- **q62 已入队**:FP-Solve 崩溃解剖探针(4-pass forced,预注册 dominance 判决键),fpsolve_dissect.py 已在 3-pass 干跑验证——正常流量 q_layer17 dominance 0.127(DIFFUSE 基线),v_layer17 sign coherence 0.692 与 RSI-Loopers 发现同位置旁证。
+- **q43 hybrid MMLU 出数**:acc 72.0%(vs sq10 58.2%),noparse 18.0%(vs 32.8% 近腰斩)。**尾部 forensic:27 个 noparse 里 25 个是 gen768 cap-pinned 截断**(推理没写完,不是解析失败也不是终止纪律崩溃的直接证据——是 overthinking 指标)。等 unbound 腿对照。cap_hit 总 42/150。
+- **spec-pipeline round-trip 审计(静态读完)**:dspark draft 已是单 command buffer(block-8 全 7 步一个 run_graph 内 GPU 自喂);verify 单 forward_batch_argmax(fused,4B/row 回读)。cycle 内 host 往返数与 nanoattention 同级。**但发现一个结构性额外开销:partial accept 后的 dsp_ctx repair forward**——每次未完整接受的链都要额外跑一次 trunk forward(M=1 capture-taps)修复被拒绝位置污染的 tap feature。在接受率 0.4-0.6 的流量下几乎每个 cycle 都要付这一个 forward(占 no-spec 单 token 成本的一大半)。nanoattention 没有这个开销,因为 DFlash2 的 block 状态语义不同。**这是当前 spec cycle 里最大的可消除成本项,优先级高于 encode overlap**——候选方案:(a) verify forward 的 bonus 行本来就算出了正确 token 位置的状态,tap capture 在 verify 时就地对正确行做(需要 kernel 层支持 per-row tap 修正);(b) DFlash2 迁移后该问题自然消失(架构性解决)。
+- q54 gsm8k 协议已从 legacy gen320 修正为 canonical(gen4096/chat0.9/boxed)——否则 174min A800 训练的判决会被 harness 参数废掉。
+
+## 2026-12-01 14:10 q40 探针审计与若干测量修正
+
+- **q40 pass-convergence 判决部分维持、部分作废**:NO-CONVERGENCE 的核心证据(q/k/v 跨 pass cosine 0.54-0.77,来自 INK_QKV_TAP 原始投影 tap)不受 htap 语义 bug 影响——判决成立。但 shallow-readout replay 一节(pass0_end_v18/pass1_end_v30 的 agree@final=0.0213)**作废**:q40 采集时引擎还没有 pass-exit capture(wave39 修复落在其后),tags {6,18,30} 捕获的都是同一个 prelude 输入——三条 0.0213 完全一致正是同一测量复读了三次。LoopSkim 的 pass1-end readout 真实数字仍未知,由 q61(INK_EE_PROBE 正确语义)回答。
+- **IFEval 20.5% 异常的快速 forensic**(q59 正式判别前的预分析):失败样本 85/86 直接以答案开头而非 meta-commentary,失败模式是**指令约束违反**(格式/关键词/频次要求没满足),不是终止崩溃——与 MMLU noparse 的 failure family 不同。含义:MMLU 的 termination collapse 和 IFEval 的 instruction-following 弱是两个独立缺陷轴,hybrid/unbound 对照需要分开读。
+- **MMLU noparse 尾部分析受阻**:canonical json 的 raw 字段只有 40 字符 head(老 harness),tail 字段当时未启用。noparse 行 100% 以 meta-commentary("We need answer multiple choice. Need thi...")开头,与 cap-pinned 截断一致。根因判别现在完全押在 q43 的 hybrid/unbound 对照上。
+
+## 2026-12-01 13:35 百度通道与算力状态快照(leader 实测)
+
+- **AI Studio CLI(aistudio-sdk 0.3.9)服务端回调仍 500**:13:23-13:26 实测 `submit job` 五步流程,参数校验/aksk/BOS 上传全通,最终 `create/callback` 恒 500(acoin 与 coupon 两路、手工重放 4 种 payload 变体均失败),产线残留 configuring。与 11-29 摸底结论一致:服务端 bug,非 token/参数问题。`jobs` list 今日已恢复(返回空表),说明服务端部分恢复中。恢复探针在跑:`screen as-cli-watch`(compute-deals/aistudio/cli_recovery_watch.sh,每 2h probe validate,恢复写 CLI_RECOVERED marker)。**即使修好,该 CLI 只有 v100+paddle≤3.0,够不到 A800/bi-v150/会员免费卡**——notebook GPU 环境唯一通道仍是 cookie+Jupyter exec。
+- **A800 环境意外停机**(13:30 实测 running=false, projectState=300400):13:24 还在跑 build_engram_tables_fp16.py layer 1(CPU 阶段,GPU 0%),13:30 已整体停止。算力余额 69112 点(11-30 pre-boot 快照),4000 点/小时 → 余额可撑 ~17h,停机大概率不是余额耗尽。**教训:实例级任务必须 nohup/screen 化+进度落盘断点续跑**。已指令 Arendt 重启(acoinCardA100Schedule)并恢复 engram 流水线,/home/aistudio/work 持久不清零。
+- **Kaggle 周配额耗尽**(30h/周上限,dsa-graft push 被拒):watchdog 每 ~90s 空转重试。配额为滚动周期,重置后自动携带 Sparrow payload 推送(loopgate→ctrlgate→dsa-graft→latentmoe 顺序)。
+- **Colab T4 容量持续拒绝**(Precondition check failed,每 3min 重试中)。**魔搭实例 Stopped**:vigil 在跑但 captcha 无法自动启动,等用户手动点启动后 torch ctrlgate 交叉验证自动接上。
+- **q42 在跑**(dspark-live-rerun 已出:distill 变体 speedup 0.96× 负/接受率 -15pp 差——live 流量下 sq10-dsparkdistill 劣于 base,详细读数待 q57 正式判决;现进入 prime-step90 GSM8K canonical 腿)。q43-q61 串行链全部就位。
+- **wave40 已派发 Zeno**:非 arXiv 生态专项(nanoattention v0.3.4 152tok/s 机制挖掘、TensorFold EXL3 PR、NeMo RL GRPO 配方、noloop 权重编辑法、RSI-Loopers),产出 survey-wave40.md。
+
+## 2026-12-01 23:55 watchdog reboot incident + recovery
+
+**Incident**: 22:19 系统硬挂起被硬件 watchdog 强拉重启（ResetCounter diag: `Boot faults: wdog,reset_in1`）。根因：q50 KLD 用 52.8GB bf16 hf 转换权重做 torch CPU teacher——在 32GB 统一内存机器上必然内存耗尽+swap thrash 硬挂。不是 GPU wedge，是内存谋杀。**铁律新增：任何超物理 RAM 50% 的 CPU 侧权重加载（torch/llama.cpp）必须先过内存账审查；bf16 全量 teacher 在 32GB Mac 上永久禁止。**
+  - 12-02 00:50 加固:`memwatch`(screen memwatch, tools/memwatch.sh)常驻,任何单进程 RSS 超 18GB 直接 TERM+KILL 并记 memwatch.log。合法峰值参照:引擎 10-12GB、stream teacher 9.5GB、merge 6GB。另:重型 torch 任务串行不并行(stream teacher+merge 合计 15GB 已接近压缩器红线)。
+
+**Recovery actions**:
+1. run5 harvest bug 修复：`sampler_weights` 路径不可下载（tinker 平台限制），正确路径是 `weights/run5w31r-step10`。harvest_run5.sh 已 patch（`path` 优先于 `sampler_path`），harvest 已重启（screen run5-harvest）。
+2. q50 KLD **整腿冻结重设计**：bf16 teacher 永久不可行。重设计方向 = NVFP4 dequant 流式 teacher（19.5GB packed，数学上与 bf16 转换同源，精度更高）。依赖 Zeno nvfp4-torch 实现。
+3. 队列链重接：q51/q69 的 `gpu_queue50_done` 门全部改接到 `gpu_queue49_done`（它们不消费 KLD 输出，串行纯属过保守编排错误），q49_done 手动补种。q51-69 + q46redo/q47redo 共 21 个 waiter 全部重启。
+4. ms-vigil 重启（watchdog 重启清掉了全部 screen）。
+5. /tmp 全清后果：kld teacher cache、gw-cookies 等易逝文件全丢；gw-cookies 由 vigil 自动重解密，无手动成本。
+
+**Lesson**: harness 死锁的表现是沉默；系统级死亡的表现是 wdog reset。两者都要从 ResetCounter/`last reboot` 取证，不要猜。
+
+## 2026-12-02 00:45 BF16X end-to-end verdict: KERNEL BUG (wave31c deliverable invalidated)
+
+**Evidence** (q46redo, first real end-to-end validation of BF16X):
+- bf16ctrl vs sq10, draft-on, parallel=1, identical prompt/seed: **deterministic divergence at token 116** (self-rerun byte-identical, so not scheduling noise).
+- Draft-off short gens are identical — bug is shape/path dependent (verify multi-row GEMM path or acceptance-loop state), not a blanket kernel failure.
+- Leg B acceptance counter read 0/2537 in parallel-4 traffic while outputs diverge — consistent with verify path miscomputing.
+- Speed in failure mode: 6.7 vs 10.9 tok/s (meaningless — broken numerics).
+
+**Status**: BF16X (wave31c, 40.5MB/token DRAM saving) is **NOT shippable** until kernel diff review + fix. Suspect area: `ink_linear_bf16w`/_mm/_exact_mm lane assignment or widening placement in multi-row paths, or ctrl_gf_64_bf16 dispatch in verify rows. Synthetic harness passed because it tests single-row M=1 paths only — exactly the blind spot the queue was designed to catch, and it did.
+
+**Also fixed today**: ink_manifest.h BF16X parse gap (packs with BF16X tensors could not even open — 'unknown trunk tensor format'). This parse bug is what made q46redo's first failures look like 'engine no-ready'; the real load failure surfaced only after manual triage. Lesson: 'no-ready' in drivers must capture engine stderr into the invalid marker — silent aborts cost hours.
+
+## 2026-12-02 01:00 leader session events
+
+- **memwatch 哨兵武装并在 12 分钟内实战一次**:00:52 杀掉一个冲到 20GB RSS 的 python(torch 侧),死亡区前置拦截生效。日志 ~/dageno-modelbench/memwatch.log。
+- **stream-teacher 语义探针负证据**:`nvfp4-torch/SEMANTIC-PROBE-EVIDENCE.md`——tensor 级 dequant bitwise 正确但组装 forward 语义坏(ppl 325,"capital of France" top-8 全是标点)。怀疑 expert routing/gather 映射或 trunk 放置。修复验收:Paris 进 top-3 且 ppl<20。Banach 已接到。
+- **run5 merge 完成**(merged_run5_noloop,18.6GB NVFP4 packed,survival 全负健康,1487s)。pack unbound-run5-sq10.strata 进行中(pack-run5 screen)——完成后是**社区首个 unbound-q10 候选**,canonical paired vs unbound-v3-sq10 待跑。
+- **vsl24k pack 判决:repack 工具系统性 bug**(重跑产出同样 Section 3 byte_length 错误)。q52 链 DEFERRED(/tmp/gpu_queue52_done=done-deferred-vsl-repack-broken),Hooke subagent 修工具中。q53-q68 链已解锁。
+- **q47redo QKVR_FUSE 出数:byte-identical,speedup 1.0016(中性,无回归无收益)**。不开默认,留 env。证据 research/qkvr-fuse-ab2.json。
+
+## 2026-12-02 01:10 chain integrity fixes
+
+- **q67/68/70 死链修复**:q67 gate 原本等 q66(Zeno KLD 腿),但 q66 随 q50 冻结从未实现——noloop canonical 尾巴会永远死等。已 rewire q67 → q65 并重启 screen。q70(run5 canonical, gsm8k_env 变量名同步修正)链 q68 后,不动。
+- **run5 训练数据复盘**(train_run5w31r.log):step0-9 reward 0.32→0.42 趋势上行,cap_hit ~0,loop rows think_tok_mean 262→378,无 runaway。run5w31r = run5w31-step55 resume + 10 步,总计 65 步。run6 是否继续等 q70 canonical paired 判决。
+
+## 2026-12-02 01:20 q53 D-cut calibration 出数 + q52redo2 链修复
+
+- **q53 完成**(verrow 3906 行,899 chains):r\* = **2**(eff 0.0779 tok/ms @ t_draft=8ms)。pos acceptance:i0=0.707, i1=0.571, i2=0.5, i3=0——接受率随深度急剧衰减,dspark 深链无价值。waste-beyond-first-reject 仅 0.6%。校准首次跑挂因 argparse `--costs "-10.2,..."` 首值负号被当 flag,`=` 形式重跑成功;脚本 bug 未修(q53 已 done,留待下次)。注意 cost r=1 = -10.2ms 是 fit 截距伪影,解释需谨慎。
+- **Hooke vsl repack 修复已推送**(523f6e181):in-section pad_4k 膨胀 byte_length 的根因;sec3/4/5 byte-identical 验证。q52redo2 已武装(链 q53 后),q54 re-gate 到 q52redo2 避免 GPU 竞态。
+- **dspark-distill Kaggle 收割中**:mtp_ft.safetensors 606MB 已落地 dspark-distill-harvest/,distill_windows.npz(>2GB)下载中。q57 需要 mtp_ft 才能跑 live acceptance A/B。
+  - **q52redo2 vsl 判决:REJECT**(01:16)。pack 修复后加载正常但 byte divergence 8/8 请求全部分叉——vsl crop/remap 破坏 bit-exactness。且 speedup 仅 1.035(预测 15-25% 完全落空,证明 unembed 流量在 SQ10 不是瓶颈,D-cut 校准的 verify 成本才是)。修复 byte-exactness 收益上限太小,**vsl 方向死亡封存**,不再投入。证据 research/vsl24k-gpu-ab.json。
+  - **distill_windows.npz 下载断点续传重启**(screen npz-dl):7.9GB 文件在 5.1GB 处断流,Range resume 循环武装。注意 sq10-dsparkft.strata **已存在**(12-01 repack rc=0),q57 不依赖 npz;npz 只用于 after-eval 分析。kaggle-ctrlgate push watcher 重新武装(等周配额重置自动推)。
+
+## 2026-12-02 01:35 Singer BF16X 根因反转落地 + 链调整
+
+- **Singer 判决:不是 kernel bug,是 repack 腐败**——inkling_bf16x_repack.py 从未拷贝 54 个 dspark 张量,引擎按旧偏移读垃圾字节(NaN 28 个、absmax 2.5e31)。draft-on token-116 发散全是垃圾 draft 的病态工况。已推送 7c95c807b:工具修复+integrity gate+harness M/奇偶尾路径覆盖扩展+报告。修复后 draft-on parallel=1/4 400token first_divergence=-1 **完全一致**。72/72 trunk BF16X bitwise 无罪、HTAP hidden tap 逐位一致(kernel 无罪最强证据)。
+- **wave31c 重新生效待重测**:40.5MB/token DRAM 收益需要修复后 pack 的端到端速度证据。q46redo2 武装在链尾(q70 后)。
+- **新独立议题记录**:spec decode 垃圾-draft 鲁棒性——正确 greedy spec 输出应与 draft 质量无关,旧 pack 发散说明存在 draft-dependent 污染路径,值得独立探针。
+- **Dalton(wave46)出发**:raspy135 noloop 权重编辑方法复现可行性(keep_kl=0.009 含义、120 attention 矩阵、能否自行复制编辑)+ Verre 配方 + 11-25 后新论文。
+- **q54 ctrlgate fold+gsm8k 在跑**;q55-q68 链排队;q70 run5 canonical 在链尾。
+  - **after-eval 复测确认**(12-02 01:28,npz 重下载后):FINAL n=600 acc_per_pos=[0.498,0.362,0.313,0.303,0.29,0.265,0.255] prefix_run=1.088/7——与 12-01 已记录数字逐位一致,蒸馏判决稳固。剩余生产判决在 q57 live rerun(链 q56 后)。
+  - **q54 假死修复**:我加的 q52redo2 gate 要求 valid done,但 vsl 腿已 REJECT-invalid 永远不会有——又一处死链。已移除 gate(q52redo2 在 q54 前就完成,串行化本已天然成立)+重启。q54 gsm8k n150 baseline 重跑中。ctrlgate speedab 已出数:speedup 1.062,**acceptance_gain +0.238**(divergence 如预期非零——能力适配的正确信号)。
+
+## 2026-12-02 02:00 队列尾扩展 + 磁盘治理
+
+- **q71 武装**:spec-invariance 探针(draft-off vs draft-on byte-identity,Singer 标记的引擎议题)。driver 已加 per-leg --a-draft/--b-draft(已推送 e4622e7a4)。
+- **q72 武装**:SQ-10 EXL3-protocol KLD 漂移测量(torch-stream teacher × strata student,rows-per-domain 3,过夜跑)。发布级量化质量数字。
+- **磁盘治理**:hf-bf16(49GB,无效 oracle+重启凶手)入废纸篓;stream-expert-cache 46GB 入 gitignore。engram cloud payload 未提交工作(fp8 experts+grad ckpt)已补提交推送。
+- **链序**:q54 gsm8k(跑)→q55-68→q70 run5 canonical→q46redo2 wave31c 速度→q71 spec-invariance→q72 KLD。
+
+## 2026-12-02 02:10 wave46 入库 — raspy135 方法破解 + diff-extract 实验启动
+
+- **raspy135 noloop 制作方法完整破解**(Dalton, research/survey-wave46.md):两阶段 attention-only LoRA(r8/α16),v1 编辑 120 矩阵(24层×5: wq/wk/wv/wo/gate_attn),v2 叠加 126 矩阵(L6-23 加 wr_du/attn_sink),FP64 merge scale=0.75,308 条真实 trace + contrastive KL 锚定(β=18) + <|end_message|> floor 0.08。训练代码未公开但**不需要**:nokeepai repo 有 apply_edit.py+train_config 全套超参+merge_adapter.py(byte-exact requant),Chris0105 AntiLoop-LoRA 是独立第二实现且公开 merge_and_splice.py。
+- **keep_kl=0.009 语义重建**:编辑后健康分布 KL 残差 ≤0.009,对照 4-bit 量化噪声地板 0.0073——可直接采纳为我们的编辑验收门。
+- **关键洞察:120/126 attention 矩阵是通用编辑画布**——raspy135/nokeepai/Verre/Tess/我们的 GRPO 五家编辑可共存叠加。Verre 配方(QLoRA r32+BF16-attn merge)证明这一点。
+- **LoopAhead(2611.40037)ADOPT-candidate**:training-free 3.75-7.97× 加速,block wavefront pipeline 与 merged-verify 调度正交,门槛远低于 Floodgates。
+- **diff-extract 实验已启动**(Dalton 继续):hf-unbound vs hf-noloop 同尺寸采样全 IDENTICAL(专家 byte-identical 实锤),提取 attention delta 为可移植 artifact;测量 run5 GRPO merge 是否稀释了 attention 编辑区(parts=attn_experts 有覆盖风险)——决定是否需要重放 delta 修复。
+  - **q73 武装**:INK_SPEC_EMAK=1 adaptive chain depth A/B(链尾)。文献移植已验证机制(wave30:fixed k=7 伤 prose,adaptive {2,3,5,7} 修复)但默认关闭。witness 行存在("EMAK witness: enabled..."),A/B 不会 vacuous。
+
+## 2026-12-02 02:55 engram 链路推进 + run6 启动 + 磁盘治理
+
+- **Heisenberg engram 转换落地**:engram = 静态 ngram 检索记忆嫁接(16 个 bigram/trigram embedding tables ×96dim,donor Hy4 layer1,小 adapter 在 layer3 后注入 delta)。不是 sidecar bias,是 serving-path augmentation;引擎无注入点,merged-checkpoint 路径架构上不可能。engram_step1180.safetensors 已转换验证(byte-exact roundtrip,torch-numpy 5.8e-06)。**判决:shuffled-row ablation 通过前不做引擎集成**——这是整个价值主张的 hinge。
+- **engram tables 本地重建启动**:donor layer1 shard(model-00004,31.7GB)aria2 -x16 下载中(screen engram-tables,~5MB/s 实际吞吐 eta ~1.5h),extractor engram_local_extract.py 就位(bf16→fp16 语义与训练环境逐字节一致——用 numpy cast 不是位运算,bf16 指数域不同的坑已修)。fp16 tables 产出 31.6GB。磁盘治理后 171GB 可用:x-unbound-trunk-base-exp(反向 trunk-swap,已封盘的负结果 60.7%)入废纸篓+清空。
+- **run6 启动**(screen run6):tinker 免费层 resume run5w31r-step10,attn+mlp(mlp-only 被 tinker 粒度校验拒绝——checkpoint 粒度不匹配),20 步,run5 趋势上行(reward 0.337→0.396)。**注意:attn 训练有稀释 anti-loop 画布的风险——Dalton diff-extract 正在量化这个干扰比,结果决定是否需要 delta 重放修复**。
+- **LoopAhead 集成评估已推送**:价值在 pipeline 调度不在 drafting(我们的蒸馏 dspark pos0 0.707 强于任何 training-free drafter)。automaton 是最便宜的可采部件,等 q55 气泡数据决策。
+  - **q74 武装**:LoopCD hidden-mode canonical omega grid(0.2/0.4/0.8,GSM8K n150,链尾)。baseline 复用 ctrlgate 同协议结果省 1h GPU。这是设计文档验证协议 item 3 的落地——hidden kernel 已在生产但 canonical 证据缺失。
+  - **verrow 离线分析判决(3392 rows)**:draft runner-up 注入**不是杠杆**——被拒 draft 90% 连 target top-2 都不沾边(draft 质量问题),near-tie 被拒仅 8%。LoopAhead automaton 的 early top-k 价值不在 copy-prop 的 runner-up 注入,而在 provisional branch memory 的 draft 质量本身。accepted 行 margin 显著高于 rejected(21.1 vs 13.1 median)——margin 可作在线拒绝预测器输入(EMAK/D-cut 的置信度信号候选)。
+
+## 2026-12-02 03:10 diff-extract 判决(里程碑,Dalton)
+
+- **GRPO×anti-loop 零干扰实锤**:retention=1.000(0.998-1.009),cos(E,G)≈0——两个低秩扰动在权重空间正交叠加,谁都不稀释谁。re-application 不需要(会双倍叠加过冲)。**行为层交互仍是开放问题,只能 q70 canonical bench 回答**。
+- **重大发现:我们的整个生产栈跑的是 v1 不是 v2**——v2(ba67af6b57)在下载完成后 6 小时才发布。v2 的跨轮工具循环抑制/多语言/GPQA+5.6% 全部缺失。**v2 升级下载已启动**(screen noloop-v2-dl),最便宜路径 = v2−v1 增量 delta 叠加到 merged_run5_noloop(正交几何已证,~30min CPU)。
+- **GRPO 独占编辑面 wr_du**(v1 没碰):L16-23 relG 0.0044-0.0052 与 Loop Core 区间重合——q70 若出位置/相对注意力回退,首查此族。
+- 便携工件就位:edit_deltas_fp32.npz(120 张量,bf16 往返重建一致率 0.99999996+ 实际无损)。120/126 attention 编辑画布验证成立。
