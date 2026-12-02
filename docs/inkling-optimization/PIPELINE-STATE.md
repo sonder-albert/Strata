@@ -902,3 +902,10 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **softband 实现**:rewards.py 新增 `underthink_term`(线性惩罚,floor=400 处 -0.3,1500 处归零,镜像 overlong 的两侧形状),`RewardConfig(use_underthink=True)` 开启,**默认关闭不影响 run7 复现**。inline checks 全过(含边界数学+开关验证)。
 - **反事实验证**(真实 run7a 轨迹重放):step16 塌缩起点,softband 把甜点区对<400 区的组内奖励优势从 **0.052 拉大到 0.178**(3.4×)——GRPO 组内相对优势系统性反对过压缩,正是缺失的刹车。step27 优势同样保持(0.038 vs 0.140)。同时全量均值下移(-0.18)确认惩罚不在质量样本上加税(甜点区上部不受影响)。
 - **run8 待决项**:floor/top 参数(400/1500 当前取自 step16 甜点区边界,可考虑以 step0 分布的 p25/p75 重新标定)、anchor 权重递增方案(第二处方)、dimuon lr 扫描 {3e-4,1e-3,3e-3}——等 Mendel wave47 文献对照后定稿发射。
+
+## 2026-12-02 16:45 math500 canonical 首测落地——但 coverage 36%,不算 canonical,完整重跑已排队
+
+- **结果**(sq10 base, n=500 计划/181 完成, temp 0.6 seed 42 parallel 4 chat 0.9):**78.5%**(142/181), 40.2 tok/s, 3698s。by_level: L1 94% (17/18), L2 95% (40/42), L3 78% (29/37), L4 80% (33/41), L5 53% (23/43)。难度分布无抽样偏倚(L1-L5 均匀),但**coverage 只有 36.2%**——math500_eval 内置 timecap=3600 在 1 小时处截断,rc=0 静默落地。
+- **判决:这不是 canonical**。用户规则"测主流的bench测一轮"意味着完整覆盖;36% 抽样只能当指示值。按实测速率(~20s/q),500 题全程 ~2.8h。已排队 math500full 链(timecap 14400, cap 240min)接在 canon 链尾,产出 /tmp/math500_full_base.json。
+- **纪律固化**:带 timecap 的 eval harness 在判决前必须检查 coverage==1.0,timecap 截断是静默降采样,不是完成。canon 链其余腿(ifeval/mmlu/gsm8k)timecap 9600 的 gsm8k 历史腿 coverage 均 1.0,ifeval/mmlu 待落地后同样审计。
+- 指示性对照(非同 protocol 不可判):q31 时代 gsm8k strict 65.3-67.3% vs 现在 math500-L5 53%——难题档仍然是最弱环,与 run7 think_tok 塌缩甜点区证据一致(过压缩首先丢难题)。
