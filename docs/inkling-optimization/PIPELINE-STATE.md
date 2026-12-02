@@ -1113,3 +1113,16 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
   Ouro 随机 loop-count 入 fold-training 设计;Scion 优化器入下次 payload 的 muon-A/B;
   **loop-count-aware RL reward(惩罚 pass 数而非 token 数)确认无发表先例=可首创空车道**。
 - **distill 教训**:scout brief 必须附内部死刑清单+硬件带宽换算,已写入 skill 方法论节。
+
+## 2026-12-02 19:15 Ampere rms_norm→attnproj 融合交付（默认关闭,GPU 验收排队）
+
+- **改动**:ink_attnproj_fused_norm_mv1/_mv 两内核(codecs +404 行)+ runner.h 装配(+86/-25)。
+  Phase-A 归约逐 token 复制 ink_rms_norm 的 fp32 算序,y=(x*inv)*nw[d] 镜像写回 b_in3,
+  下游消费者零感知。INK_RMSFUSE_ATTN=1 门控默认关,has_msgs 路径限定(!has_msgs 路径
+  pre-norm 不在 b_cat,Ampere 自抓修复)。编译双 build 通过,mock 70/70。
+- **动机修正(wave49 教训)**:价值不是减 dispatch 数(0.55-1.78% 级别),是消掉
+  rms_norm 4.4ms/pass 的独立 glue kernel GPU 时间(TIMELINE 量级与 expert matvec 同)。
+- **验收门槛(未过不开默认)**:ink_attnproj_bitwise_check 的 run_norm_case 全绿
+  (M∈{1,2,3,5,8}×SWA/global×Q8/F32/SF4,投影+XN 双路 memcmp)。Ampere 诚实声明的
+  残余风险:dot() 内部舍入顺序跨 kernel 上下文的编译器选择,结构论证无法 100% 封闭——
+  harness 裁决,失败则 threadgroup 物化兜底。
