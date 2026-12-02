@@ -821,3 +821,9 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 
 - **险发错误判决**:`/tmp/mmlu_base33_n500.json` 在 leg6 仍在运行时已存在且内容灾难性(acc 0.8%,196/200 空响应)—— 查明为**今早 09:13 一次崩溃腿的残留文件**,当前 leg(运行 53min)从未写出。规则补记:**canonical 输出文件必须先验 mtime 对 chain log 时间戳再读数;发现早退型输出(elapsed 6s、大面积空响应)先问是不是旧文件,不是先悲报**。这在 q21 已有先例(math500_canonical_sq10 INVALID leg:server 139/500 死亡)——同一陷阱的第二种形态,输出文件应带 pid/时间戳后缀或先写 tmp 再原子 rename。
 - run7 双臂分化观察(未判决):step15-16,run7a(adam) reward 0.621 上行健康,run7b(dimmuon) -0.326 —— 但 anchor_loss 都稳定在 0.43-0.49,单步噪声大,判决等 28 步全程。
+
+## 2026-12-02 15:05 run7 中期读数(step20/28):双臂分化确认,非噪声
+
+- **adam 臂健康轨迹**:reward -0.50→+0.62 峰值(step16)后 0.36-0.49 平台,think_tok 2887→875-1400 黄金区,loop_any 0.52→0.03-0.13。anchor_loss 缓慢爬升 0.38→0.57 需要盯住(哨兵线 1.2 远未到)。
+- **dimuon 臂系统性低迷**:reward 20 步全程为负(-0.03~-0.42),think_tok 卡在 2500-2900 下不来,loop_any 0.4-0.5 不降。分化幅度远超单步噪声。**初步归因(未终审)**:dimuon 在相同 lr 下对 LoRA 的更新几何不同,大概率是 lr 标定问题(muon 类优化器有效 lr 通常需要上调)而非方法死刑——NeMo 配方实证 muon 家族在 GRPO 上是可用的。**对"优化器统一 muon"指令的执行注记:muon 需要自己的 lr 扫描,不能直接继承 adam 的 lr 点;run8 设计必须含 dimuon-lr 梯度**。
+- run5 塌缩归因更新:adam 臂在相同 reward 结构下 20 步无塌缩(run5 同期已现塌缩前兆),若 28 步走完仍稳,则塌缩主因更可能是 run5 的 60 步过长+后期漂移,而非 reward 结构本身——run8 的 reward 修改必要性降级。
