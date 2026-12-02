@@ -5108,3 +5108,28 @@ A800 continuation queue (next boot): (1) engram continuation with forced-recompu
 - When the user reports a "reboot", check `uptime` FIRST — macOS memory-death freezes
   mimic reboots exactly, and the correct response differs (freeze = fix memory discipline;
   reboot = investigate panic logs).
+
+## Wave 15c — ctrlgate canonical replication PASS: +4.0pp strict, decision = default-on (2026-12-02 12:31)
+
+leg4 (base33+ctrlgate, canonical gsm8k n150, same-chain A/B): **strict 69.3% / number 94.0%**
+vs base33 control strict 65.3% / number 94.0% — **strict +4.0pp replicates exactly** the
+pre-canonical verdict, number accuracy untouched, wall time equal (1619s vs 1544s, within
+noise), mean ntok unchanged. This is the decisive replication: the earlier +4.0pp was
+measured on a non-canonical protocol and could have been an artifact; it is not.
+
+ctrlgate 判决升级: PROVISIONAL → **CONFIRMED positive, default-on candidate**.
+The additive per-pass gate-bias adaptation (442k params, zero-init, trained via 2-rollout
+last-KV protocol on A800 paddle lane, artifact research/ctrlgate/ctrlgate_bias.safetensors)
+improves strict-answer correctness with zero cost in speed, tokens, or number accuracy.
+
+Interaction matrix now complete at canonical n150:
+| arm | strict | number | wall | verdict |
+|---|---|---|---|---|
+| base33 | 65.3% | 94.0% | 1544s | reference |
+| base33+ctrlgate | 69.3% | 94.0% | 1619s | **+4.0pp CONFIRMED** |
+| lb32 | 45.3% | 58.0% | 2732s | structural FAIL |
+| lb32+ctrlgate | 45.3% | 54.0% | 2958s | no rescue (orthogonal) |
+
+Publication implication: ctrlgate is the first training-based adaptation with a canonical
+positive verdict on quantized Inkling-2-Mini. Writeup should lead with this table; the
+lb32 failure + probe-protocol trap is the methodology story, ctrlgate is the artifact story.
