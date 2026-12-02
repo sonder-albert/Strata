@@ -5499,3 +5499,35 @@ Ablation logic: tf32 isolates "just drop pass 3" from "fold + drop pass 3".
   "fold cost" from "skip cost". If lb33noloop also degrades materially vs base33,
   the fold operation itself is lossy even without pass reduction, which would
   weaken fold-integrated training designs too.
+
+## Wave 51 — pass-reduction/expert-overlap/Yoco/FP4 survey verdicts (2026-12-02 23:20, Lorentz subagent)
+
+Full report: research/wave51-survey.md. Verdicts that change the roadmap:
+
+1. **Wake verification (arXiv 2611.24576) — the first structurally sound pass-reduction
+   mechanism for fixed-count checkpoints**. Cache fully-finished pass-3 hidden states of
+   committed tokens as "wake state"; new tokens ENTER at pass 2; greedy-exact verification
+   (tau=0) preserves exactness by construction. Ouro T=4: 5.2x exact; for Inkling T=3 the
+   bound is -33% loop-layer weight traffic (skip pass 1). Composes with ctrlgate, DSpark,
+   copy-verify — all are "more tokens per weight-read" mechanisms. Critical caveat:
+   pass-2 hidden states of the committed prefix must be reconstructible — recurrent/
+   ShortConv state must stay a pure function of the committed prefix. Probe: tap-collect
+   a decode window, replay prefix at pass 2, compare wake-entered logits vs full-3-pass
+   greedy at tau=0 over ~200 tokens. If argmax-agreement high → engine project.
+2. **Yoco/CED prefill — REJECT**: from-scratch architecture, nothing transferable to a
+   fixed checkpoint; looped-CED composition evidence (2611.13378) reconfirms KV sharing
+   must be trained in. The real training-free fragment for prefill is LoopDuet (2611.07211,
+   phase-dependent prefill loop depth) — probe only if TTFT matters; decode DRAM floor
+   is unaffected.
+3. **Expert overlap — probe stands, literature favorable**: GLM-5.2 (same 8-of-many
+   fine-grained class as Inkling) measured 34.1% mean adjacent-token overlap, depth-graded
+   to 52%. Route-probe leg in queue measures unique/(8xM) per verify window; verdict
+   boundary: ≥0.85 unique → dedup already at floor, pivot to AcceptMoE verifier sizing;
+   ≤0.66 → fused union gather has real headroom.
+4. **Rotated-SF4 unembed — highest-value kernel probe identified**: naive SF4 requant died
+   at 9.4% rms_err because no rotation; NVIDIA/FP-Quant/FlashRT converge on Hadamard
+   rotation before quant. Unembed S6_K (~358MB/token) is the single largest per-token
+   weight stream — bigger than the whole attn trunk. Probe: offline rotated-SF4 repack,
+   rms_err vs fp16 + q30 drafter acceptance gate; lossless 12-bit re-encode is zero-risk
+   fallback (1.33x). Metal pattern: Modular BK=32 cooperative dequant-to-smem.
+5. Two papers named LoopCD exist (2609.24196 EMNLP independent lineage) — citation care.
