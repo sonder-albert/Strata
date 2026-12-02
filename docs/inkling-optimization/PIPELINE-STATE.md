@@ -827,3 +827,10 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **adam 臂健康轨迹**:reward -0.50→+0.62 峰值(step16)后 0.36-0.49 平台,think_tok 2887→875-1400 黄金区,loop_any 0.52→0.03-0.13。anchor_loss 缓慢爬升 0.38→0.57 需要盯住(哨兵线 1.2 远未到)。
 - **dimuon 臂系统性低迷**:reward 20 步全程为负(-0.03~-0.42),think_tok 卡在 2500-2900 下不来,loop_any 0.4-0.5 不降。分化幅度远超单步噪声。**初步归因(未终审)**:dimuon 在相同 lr 下对 LoRA 的更新几何不同,大概率是 lr 标定问题(muon 类优化器有效 lr 通常需要上调)而非方法死刑——NeMo 配方实证 muon 家族在 GRPO 上是可用的。**对"优化器统一 muon"指令的执行注记:muon 需要自己的 lr 扫描,不能直接继承 adam 的 lr 点;run8 设计必须含 dimuon-lr 梯度**。
 - run5 塌缩归因更新:adam 臂在相同 reward 结构下 20 步无塌缩(run5 同期已现塌缩前兆),若 28 步走完仍稳,则塌缩主因更可能是 run5 的 60 步过长+后期漂移,而非 reward 结构本身——run8 的 reward 修改必要性降级。
+
+## 2026-12-02 15:15 dimuon 低迷根因实锤(官方文档)+ run8 lr 处方
+
+- **Tinker 官方 changelog/optimizers 文档明示:Dimuon 需要 AdamW 的 10-100× 学习率,1e-3 是官方建议起点**。run7b 用的 1e-4 = adam 同点 → 等效 adam 1e-5 级,20 步低迷不是 muon 方法的失败,是 lr 欠了一个数量级。这验证并坐实了 15:05 的"lr 标定"初步归因。
+- **run7b 的处理**:不改跑(改了就破坏 A/B 对照完整性)——它现在的身份从"dimuon 实验臂"变成"dimuon-lr-1e-4 欠训练对照臂",数据照样有信息量(证明 lr 敏感度)。
+- **run8 处方**:dimuon 臂 lr 扫描 {3e-4, 1e-3, 3e-3}(官方区间中段+两侧),预算优先级高于 reward 结构修改——adam 臂 run7 若 28 步无塌缩,reward 结构修改降级为第二批。
+- **Kaggle 云端 muon 换装交叉检查**:12-01 Sparrow 换装(payload Muon→Sparrow)时使用的 lr 是否也按 10-100× 标定?翻 payload 核对,若沿用了 adam 区间,云端 latentmoe/dsa/engram 全部有同样的欠训练风险——这是比 run8 更紧急的修正项。
