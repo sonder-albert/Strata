@@ -5415,3 +5415,35 @@ Assessment for Inkling-2-Mini (writing down so nobody re-litigates blindly):
    rounding error on real workloads. Skip.
 4. They report "uncovered host-management overhead" as a real cost — matches our
    TPROF-over-tok/s discipline: host scheduling is not free in pipelined designs.
+
+## LoopBridge fold — gsm8k length-stratified damage map (2026-12-02 22:10, DECISIVE-leaning)
+
+lb32 (tf32-trained fold adapter, INK_LCD off) vs base33 anchor, both n=150 gsm8k,
+coverage 1.0, greedy, same serve-pool engine generation:
+
+| bucket (by base ntok) | n   | base33 | lb32  | delta  |
+|-----------------------|-----|--------|-------|--------|
+| <400                  | 108 | 1.00   | 0.69  | -0.31  |
+| 400-800               | 27  | 0.96   | 0.26  | -0.70  |
+| 800-2000              | 15  | 0.47   | 0.40  | -0.07  |
+
+overall: base33 0.94 vs lb32 0.58. matched pairs n=150, agree 88, base-only-correct
+58, lb-only-correct 4. Failure morphology: 63 failures, 53 long/loop-type
+(ntok>=800 or repeated-30gram tail), only 10 concise-wrong. Correct rows mean
+476 ntok vs base 215-540 — lb32 meanders before converging when it converges at all.
+
+Readings:
+1. Damage is NOT monotone in length the way the SWA-ring-eviction story predicted
+   (mid-length 400-800 worst at -0.70, not the 800+ bucket). The fold corruption
+   hits reasoning coherence per se, not just long-KV freshness.
+2. 53/63 failures are degeneration (loop/overlong), not wrong-reasoning. Fold
+   damages the model's stopping/convergence behavior — consistent with KV fold
+   perturbing the pass-3 message-gate input distribution that training never saw.
+3. tok/s 49.3 vs base 40.0 is a misleading win: it reflects fewer attention ops,
+   while time-to-correct is far worse. Verdict metric must be accuracy-at-length,
+   never raw tok/s (TPROF discipline applies).
+4. tf32/lb33noloop ablation legs still queued — they separate "fold at all" from
+   "fold trained at 32 vs 33 passes". But the -0.31 hit even in the <400 bucket
+   (where base is 100% correct in 215 avg tokens) says inference-time fold without
+   pass-aligned training is dead on arrival for this checkpoint. Fold must be a
+   training-time adaptation target (run9 design input), not a serving trick.
