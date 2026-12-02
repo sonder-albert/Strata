@@ -5712,3 +5712,61 @@ gsm8k-pf1（INK_PREFILL_PASSES=1，canonical n=150）vs base33：
 **对 SpecMoE 的修正记录**：wave52 说的"dedup 可能在亏钱"在本数据下**不成立**——
 unique frac 估计 0.40 远低于带宽比区间上界 0.75，dedup 方向活着；判决收窄到
 kernel 实现质量，而非路由统计。
+
+## 2026-12-03 02:30 — wake-probe 数据作废:harness 装好但模型装载坏,判决退回
+
+Boole 在 ModelScope A10 上跑完的 wake-probe(bypass/zero 两臂,10 窗口)数据已拷贝
+归档到 research/wake-verify/,但**全部判决价值作废**:
+
+**证据链**:
+1. smoke.json 显示 `ok:false, agree 0.5`——深挖 harness(wake_probe_v3.py)后确认
+   wiring 其实是对的(pass2_invocations=24=loop_end-loop_start,offsets {18,30}
+   只是 cache_offset 直方图不表示错位),FAIL 来自 teacher-forced hit-rate 腿
+2. hitrate.py 复测:fineweb 8 窗口 teacher-forced hit rate 均值 **0.077**——正确
+   装载的 27B 模型应在 0.55-0.85。参考前向输出基本是垃圾
+3. 根因候选:`load_checkpoint_manual`+JIT nvfp4 dequant 手工路径错误(scale 布局/
+   transpose),或 Inkling2LoopTextConfig 手工构建层映射错位——**又一个"手写
+   dequant 每次必错"案例**,与 sq10 时代的教训同构
+
+**方法论沉淀(重要)**:这类 counterfactual probe 的第一道门必须是参考前向本身
+的健全性(teacher-forced hit rate),而不是 wiring 统计。wiring 对只证明开关
+接到了线上,不证明灯泡是好的。bypass vs zero 的相对比较在系统性坏模型上也不
+可信——坏模型的 pass 间交互结构不代表真模型。
+
+**后续**:已指示 Boole 用 transformers 5.25 原生 nvfp4 加载做 5 分钟对照实验
+定位手工装载的错误步骤,修好 harness 后重跑(10 窗口约 30-40 分钟),并补
+linear-proxy 臂。在重跑数据出来前,run9/DESIGN.md 的 wake 判决带保持未判状态,
+pass 削减的唯一可信路径仍是训练侧(run9)。
+
+## 2026-12-03 02:30 — ModelScope 免费实例生命周期事实(保活问题的答案)
+
+用户问"为什么实例一直下线/能不能保活",查明:
+- **平台强停**:免费 GPU 实例(A10)连续运行约 10 小时被平台回收,与用户操作
+  无关。实例 ID 每次手动启动轮换(本 lane 已轮换 4 次:dsw-v8mq→kynfs→hqr153)
+- **无法 API 保活**:启动按钮有人机验证(captcha),纯 CLI 拉不起来,每次重启
+  需要用户在网页点一下"启动"
+- **vigil 自动接管已闭环**:实例一 Running 就自动重连、注 bootstrap、续跑;
+  ckpt-bf16、engram fp16 表(31.7GB)、fpsolve 工作区全在 NAS 不丢
+- **本轮补强**:19.5GB nvfp4 主权重已拷入 NAS(fpsolve-work/nvfp4-model-00001.
+  safetensors),下次重启免去 1 小时重下载。重启实际成本=用户点一下+几分钟恢复
+- 12-02 22:03-23:45 另有 cookie 过期导致的 1.5h 401 盲区,cookie 刷新后自愈
+
+## 2026-12-03 02:30 — engram 训练在 A10 上从未跑起来过:加载链两连崩
+
+ TABLES-ABORT 循环(00:19 起空转 2h)排查发现 fp16 表其实早已 ALL DONE(46 分钟
+ 建完,31.7GB 全在 NAS)——真正的阻塞是 train_engram_cloud.py 的模型加载链:
+
+1. `AutoModelForImageTextToText` 能识别 Inkling2LoopConfig(已注册),但 fp16
+   加载时 device_map='auto' 把权重卸载到磁盘,抛 offload_folder 缺失
+2. 异常被吞后回落 `AutoModelForCausalLM`——**composite config 没注册进
+   CausalLM mapping(注册的只有 Inkling2LoopTextConfig)**,直接 crash
+3. NF4 路径同样崩:experts 是 3D tensor bnb 不量化,48.9GB bf16 experts 装不下
+   23GB,bnb 拒绝 cpu/disk offload
+
+**显存硬约束**:A10 23GB vs bf16 experts 48.9GB(fp8 后 24.5GB 仍超)——脚本
+原注释设计目标是 80GB 卡,直接搬上 24GB 免费实例从第一天就不可能跑。要跑必须
+experts int4 级量化(frozen backbone 不影哬梯度正确性)。已派 Leibniz 专修,
+目标是在剩余实例时间内看到真实训练 step+loss,或给出不可能的精确数字证据。
+
+**教训**:云端 lane 启动时必须先用最小 forward 验证模型能加载,再排队长任务——
+crash-loop 在无人值守时烧掉的是最稀缺的资源(实例时间)。
