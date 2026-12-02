@@ -5531,3 +5531,14 @@ Full report: research/wave51-survey.md. Verdicts that change the roadmap:
    rms_err vs fp16 + q30 drafter acceptance gate; lossless 12-bit re-encode is zero-risk
    fallback (1.33x). Metal pattern: Modular BK=32 cooperative dequant-to-smem.
 5. Two papers named LoopCD exist (2609.24196 EMNLP independent lineage) — citation care.
+
+## Rotated-SF4 unembed probe — NEGATIVE (2026-12-02 23:40, same-day wave51 follow-through)
+
+Details: research/unembed-sf4probe/PROBE-RESULTS.md. Hadamard rotation does NOT fix
+weight-only 4-bit on Inkling's unembed: error floor is representation capacity, not
+outliers (block absmax/rms 2.63 ≈ flat gaussian). e2m1+rotation 9.3-9.4% both ways;
+int5 5.1%; int6 2.5% (≈current format). Rotation's documented wins are W4A4 activation
+quantization — irrelevant to memory-bound weight streaming. Roadmap consequence:
+unembed compression is CLOSED below ~6 bits lossless; the -33% loop-traffic prize
+(wake verification) is now unambiguously the top structural item. The q30-killing
+naive SF4 requant failure is explained as representation floor, not missing rotation.
