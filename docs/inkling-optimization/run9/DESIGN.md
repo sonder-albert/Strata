@@ -97,9 +97,14 @@ Anti-hacking constraints (run7/8 lessons): correct-only floor, think_tok band
 [1500, 3500], EOS micro-reward retained. The dense variant risks length-collapse
 hacking — start sparse-only in arm 1, add dense only if loop rate barely moves.
 
-### Wake-probe interaction (no change to priority)
-wake-probe running on ModelScope A10 (Boole). Verdicts and consequences:
-  r0 >= 0.85 → wake becomes the inference-side path, run9 reprioritizes to quality
-  r0 0.70-0.85 → conditional on linear-proxy arm, run9 unchanged
-  r0 < 0.70 → run9 pass-count training is the SOLE remaining pass-reduction path
-Either way run9 proceeds; only its framing changes.
+### Wake-probe interaction — RESOLVED 2026-12-03 04:00: band suspended indefinitely
+The HF-transformers probe lane is dead: three hand-load attempts all failed on
+non-obvious semantics, and the final bit-verified dequant (meanrel 0.0 vs golden)
+still produced a broken forward — the residual fault is runtime execution
+semantics (loop/KV/conv/gate), not weights. Native transformers cannot load the
+pre-quantized nvfp4 checkpoint at all. The wake hypothesis is neither confirmed
+nor refuted; the only remaining viable probe is engine-side surgery in the SQ10
+production stack, which changes the cost structure from "free cloud experiment"
+to "local engine work" and does not gate run9.
+Consequence: **run9 pass-count training is unconditionally the sole remaining
+pass-reduction path.** No further inference-side shortcut exists.
