@@ -4916,6 +4916,20 @@ Estimated work: half a day of Metal kernel work. Sequencing: AFTER the current
 bench chain verdicts land (LoopBridge canonical + interaction), since it is a
 research measurement not a production change.
 
+## survey wave49 (2026-12-02, ecosystem consolidation wave)
+
+Full report: docs/inkling-optimization/survey-wave49-1202.md. Headlines:
+- **Pi LoRA merged into affine-8bit attention rows** (cowWhySo/pi-oQ4e-mtp): static merge of a LoRA
+  adapter into QUANTIZED attention weights works at 8-bit affine granularity — merge-feasibility
+  boundary refinement: attention-plane merge at 8bit affine YES (proven in production artifacts),
+  NVFP4-expert merge NO (stochastic-rounding erases ~99.8% deltas — Tinker recipe note).
+- Adapter ecosystem consolidating: harness-hub pi-adapted, JMNI-Labs FLARE/WARMIND, multiple
+  independent LoRA post-trains on the same base. oMLX >=0.8.1 is the community-default MLX serving path.
+- Loom (AMD Strix Halo ROCm) serving package with dflash tagged — draft heads becoming standard
+  across serving stacks; their AMD acceptance numbers are a cross-check source for ours.
+- arXiv API 403 on this network — scan pending; FTL 2612.02112 confirmed from 12-01 sweep.
+- Verdict: no new optimization ideas needing import this wave; ecosystem consolidation only.
+
 ## Within-pass attention concentration — DSA economics measurement (2026-12-02 10:30)
 
 Reanalysis of the 11-29 attn_tap dumps (no GPU needed): per-head per-query-row mass
