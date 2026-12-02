@@ -1126,3 +1126,25 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
   (M∈{1,2,3,5,8}×SWA/global×Q8/F32/SF4,投影+XN 双路 memcmp)。Ampere 诚实声明的
   残余风险:dot() 内部舍入顺序跨 kernel 上下文的编译器选择,结构论证无法 100% 封闭——
   harness 裁决,失败则 threadgroup 物化兜底。
+
+## 2026-12-02 19:45 Tinker 配额中毒抢救 + dimuon 续训 + sf4-tglut 交付
+
+- **事件**:run8 三臂全部被 Tinker"poisoned"关闭——免费 checkpoint 存储配额打满
+  (39 ckpts 79GiB,run7 独占 49GiB)。死亡顺序:dimuon-lo/mid 在 step24 保存时(18:47/18:49),
+  adam-control 在 step12 保存后(19:22)。**教训:三臂 × save-every-4 × state_from_12 的
+  checkpoint 生成速率超过免费配额,设计时就该算这笔账。**
+- **抢救**:run5 资产确认全部本地化(5 packs + 5 adapters)后远端全删;run8 内部冗余
+  (旧 sampler/旧 training weights)删除 24.3GiB;run7 缺失 adapter 补下载中
+  (step16/20/24 完成后远端再清 ~30GiB)。净效果 99.4→61.5GiB(usage API 有缓存延迟,
+  list 实测为准)。
+- **续训**:dimuon-lo/mid 从 step24 检查点重启(screen run8-*-r2,--start-step 24
+  RNG 快进保 batch 调度一致);adam-control 串联在 dimuon 完成后+GC 后自动发射
+  (从 step12,quota 纪律:并发第三臂正是超配根源)。
+- **sf4-tglut 交付**(Epicurus,commit c0eb66e8a):INK_SF4_TGLUT 变体——qwegn 硬件规则
+  兑现,divergent constant 索引串行化问题用 1KiB threadgroup fp4-pair LUT 消除。
+  逐位论证:e2m1 值全 fp16 精确可表,LUT 以精确位模式构造,转换回 float 后值序列
+  与 stock 逐位一致;codegen 级残余风险待 memcmp harness 裁决。审计副产品:kS2Lut/
+  kS4Lut/kIq* 等其他发散索引 constant 数组清单(未动,scope 纪律)。
+  验收链 tglutaccept 已武装(rmsfuse 后自动:bitwise 6 形状 + 双 A/B tok/s + 逐位输出)。
+- **run9 设计草案**:`tinker-run8/RUN9-DESIGN-DRAFT.md`——pass-count reward(首创空车道)、
+  L1-vs-Prime 长度控制矛盾裁决实验、fold-training 数据采集复用 RL rollout 基础设施。
