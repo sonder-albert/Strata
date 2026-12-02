@@ -5387,3 +5387,31 @@ first attempt consumed one cheap training-client creation each, no training toke
 ## 2026-12-02 muon-in-RL lr calibration (run7 live) — see PIPELINE-STATE same-date entries
 
 Tinker Dimuon: needs 10-100x AdamW lr, official start 1e-3. run7 A/B proof: adam lr1e-4 healthy vs dimuon lr1e-4 flat-negative 20 steps, same reward structure — isolates optimizer x lr. Rule: never transfer adam lr points to muon-family; sweep {3e-4,1e-3,3e-3}. Kaggle Sparrow payloads already correct at 3e-3. Muon mislrinflation signature = complete flatness (not instability) after 5 steps.
+
+## LoopAhead / "Meet the Future Halfway" (arXiv 2611.40037, 2026-11-29) — recon wave50
+
+Training-free pipelined self-speculation for looped transformers: early-loop (q1)
+logits extend the draft lookahead, block wavefront pipelining overlaps shallow
+drafting with deep verification, plus an online n-gram automaton supplement.
+Claims 3.75-7.97x over SGLang AR across Ouro/Huginn/Raven/TinyLlama-loop, beating
+tuned LoopSpec by 1.25-1.34x on thinking checkpoints — WITHOUT training or an
+auxiliary draft model.
+
+Assessment for Inkling-2-Mini (writing down so nobody re-litigates blindly):
+
+1. q1/final agreement is the whole ballgame. Their models show 86-90%; ours is
+   structurally worse — Inkling is fixed-3-pass trained and every pass-reduction
+   probe (p2 fact 5/8, LoopBridge fold decay at long chains) says early states are
+   poor predictors of final states. Before ANY pipelined-self-spec work: measure
+   pass-1-vs-pass-3 top-1 agreement on committed contexts (cheap: INK_VERROW_DUMP
+   already produces per-row logits; a pass-agreement probe is a small harness).
+   If agreement <60%, this entire family is dead for us without fold training.
+2. The transferable part regardless of agreement: block pipelining alone gave
+   them +18-22% throughput. That is a CB-server scheduling insight (overlap
+   shallow-pass compute of future tokens with deep-pass verify of current ones),
+   not a drafting bet. Consider when PassComposer lands.
+3. n-gram supplement only added 2.3-2.8% — consistent with our negative evidence
+   (nanoattention real-agent traffic 22.8 tok/s) that model-free drafting is a
+   rounding error on real workloads. Skip.
+4. They report "uncovered host-management overhead" as a real cost — matches our
+   TPROF-over-tok/s discipline: host scheduling is not free in pipelined designs.
