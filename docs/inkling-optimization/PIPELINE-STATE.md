@@ -1163,3 +1163,17 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **LoopBridge writeup 修订**:长度分层证据推翻粗糙的"adapter 不可零样本迁移"归因——
   新归因=fold 保鲜度随 decode 长度衰减(SWA ring 逐出),修复路线变为 fold 训练混入
   长链/周期 re-fold/长度感知混合解码。三个可发表发现成型。
+
+## 2026-12-02 20:10 队列排序修正 + PR#7458 证据链加固 + adam-control 续训发射
+
+- **adam-control-r2 已发射**(从 step12,16 步剩余):原串联 watcher 设计失误——后台
+  子 shell 随父 screen 退出被杀,dimuon 完成后无人点火。手动补发射,教训记录:
+  screen 内的后台 watcher 不是持久进程,链式逻辑必须整个留在 screen 前台脚本里。
+- **dimuon 双臂全完成 28 步**:lo 末期 reward -0.1~-0.4 振荡(step24 -0.104 最佳),
+  mid r2 step26 -0.11——两臂均未归零,think_tok 健康。muon lr 安全区间初步确认。
+- **GPU 队列排序二次修正**:sf4chain 的 A/B 对照引用了数据不可用的 base 腿
+  (mmlu_lb32 noparse 302/500 + base33 超时未完成)。补 mmlubase33 canonical 控制链
+  (cap 150min),sf4chain 改等 mmlu_base33_canon_done—— nvfp4 PR 的主流 bench 证据
+  将是完整对照:mmlu n500 sq10-vs-sf4trunk + niah 长上下文。
+- **竞态教训泛化**:凡"等待同一 marker 的多条链"必须用 marker 串联而非并联——
+  已两次踩中(math500full/run5eval,现在 mmlubase33/run5eval),纳入链设计 checklist。
