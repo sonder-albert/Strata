@@ -5018,3 +5018,21 @@ b. fold correct, LoRA injection correct, but pass-2-only decode removes the
    self-correction pass the model relies on for arithmetic verification
 c. implementation bug in injection scaling (CPU-verified 5e-08, but golden xcheck
    pos5 divergence suggests decode-time drift — leg7 will adjudicate)
+
+## Tinker Dimuon (Muon-family) optimizer confirmed available (2026-12-02 11:45)
+
+User directive "优化器统一使用 muon" is implementable on Tinker after all:
+`tinker.DimuonOptimizerConfig(type='dimuon', version=1)` is a first-class SDK type,
+accepted by `create_lora_training_client(optimizer=...)`. Per-step params use
+`tinker.DimuonParams(learning_rate, grad_clip_norm, beta1)` — note NO beta2/eps
+(Muon-family uses orthogonalized momentum, not second moments).
+
+run5 correction note: earlier hub entries said "Tinker 托管 Adam(muon 不可表达)" —
+that was wrong, DimuonConfig was overlooked in the SDK. run5 (Adam) is not
+invalidated: the w31 reference recipe it replicates used Adam, and this run's
+purpose is reproducing that recipe. NEXT training run (run6 or the ctrlgate-v2 /
+engram adaptation when cloud lanes unblock) should A/B Dimuon vs Adam as a
+first-class experiment, defaulting to Dimuon per the user's standing directive.
+Muon-family on LoRA adapters is well-supported in the literature (orthogonalized
+updates suit low-rank factor geometry); Sparrow (2611.31513, constrained-Muon for
+recurrent-depth) remains the candidate upgrade documented in wave5.
