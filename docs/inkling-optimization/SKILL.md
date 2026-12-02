@@ -5133,3 +5133,32 @@ Interaction matrix now complete at canonical n150:
 Publication implication: ctrlgate is the first training-based adaptation with a canonical
 positive verdict on quantized Inkling-2-Mini. Writeup should lead with this table; the
 lb32 failure + probe-protocol trap is the methodology story, ctrlgate is the artifact story.
+
+## Wave 15d — survey: LoopAhead pair adjudicated against pass-convergence evidence (2026-12-02 12:45)
+
+Two more entries in the loop-spec family checked against our measured gates:
+
+1. **LoopAhead proper** (arXiv 2610.21594v2, 12-01): LAD lightweight lookahead drafter
+   trained on early-loop states + deeper-loop feedback branch control, 7.82×. TRAINED —
+   belongs to the Floodgates bucket: viable in principle but requires adapter training
+   on the target model; our dflash2-retrain lane already owns this slot. No new action.
+
+2. **"Meet the Future Halfway"** (arXiv 2611.40037, 11-29, confusingly also self-named
+   LoopAhead): TRAINING-FREE — early bonus logits sustain longer drafts advanced as
+   blocks, online draft automaton refreshes candidates before verification completes,
+   shallow verification advances tokens through remaining loops in a block wavefront.
+   3.75-7.97× greedy over SGLang AR across 6 models. **The training-free claim hits our
+   measured wall**: Inkling shallow readout agreement with final = 2.13% (n=1267,
+   pass-convergence probe) — early bonus logits on THIS checkpoint carry almost no
+   final-token information. All six models in their eval are all-depth-supervised
+   looped models (the family-wide pattern documented in wave 12). Verdict: DEAD for
+   zero-training transfer to Inkling, same gate as the rest of the family. The paper's
+   wavefront pipeline engineering (block-advance scheduling, in-flight draft refresh)
+   is architecture-neutral and worth mining IF a trained shallow drafter ever exists —
+   file under dflash2-retrain design references, not under serving infra.
+
+Meta-pattern confirmed once more: the entire training-free loop-spec literature
+presupposes all-depth supervision. Inkling is not all-depth-supervised, so every
+zero-training paper in this family is inapplicable by construction, and every trained
+paper collapses into the single dflash2/floodgates retrain lane. Survey value is now
+in non-speculative directions (KV layout, training recipes, architecture edits).
