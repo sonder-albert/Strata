@@ -5832,3 +5832,18 @@ NAS 上,训练循环每 step 随机读表走的是网络存储随机 IO,单 step
 2000 步按这个速度要 3-6 天,配方不可行。修复方向已派回 Leibniz:表行 preload
 或本地 SSD 副本(vda3 有 364GB)。**教训:云端训练管线的数据面板必须测算
 每 step IO 字节数 x 存储延迟,memmap over NAS 对随机读是毒药**。
+
+## 2026-12-03 05:10 — ifeval-base 超时判死 + 生成长度分布揭示 unbound 冗余成本
+
+ifeval-base canonical(n=541, gen 4096)180 分钟 timeout 强杀,cov 0 verdict failed——
+不是因为没跑,是吞吐数学不可能:275/541 条 3 小时,中位 gen 966 tok、p90 4031
+(cap 撞顶 15%)。**IFEval 是指令遵循测试,4096 token 的回答预算本身荒谬**——
+verbose 是 unbound base 的固有行为(mode collapse 到长 chain),不代表需要。
+调整:eval_manifest 两条 ifeval 腿 gen 4096→1280, cap 180→75 分钟,预期吞吐
+3-4x。**协议偏差注记**:gen 1280 下未完成的回答strict  scoring 必输,base unbound
+会被这个 cap 惩罚——测的是"1280 token 预算内的指令遵循",不是无限预算。
+两条腿同 cap 所以 A/B 公平,但与社区报告的 ifeval 数字不可直接比。
+
+数据副产物:base unbound 在 ifeval 流量上 15% 撞 4096 cap、mean gen 1501 tok——
+为 run9 的 think_tok 带 [1500,3500] 提供了分布证据:unbound 的中位 thinking
+就在带的下沿,质量保护带位置合理。
