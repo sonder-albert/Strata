@@ -4910,3 +4910,12 @@ debug kernel writing to a side buffer, gated behind INK_ATTN_TRACE=<file>.
 Estimated work: half a day of Metal kernel work. Sequencing: AFTER the current
 bench chain verdicts land (LoopBridge canonical + interaction), since it is a
 research measurement not a production change.
+
+## memwatch v4 field-validated (2026-12-02 10:15)
+
+Live-fire confirmation of the calibration: at this instant vm_stat "Pages free"
+reads 90MB (v2 would have killed the engine), while memory_pressure reads 47%
+(healthy). The 09:02 freeze had pct in low single digits. v4 has produced ZERO
+false positives across 75 minutes of continuous heavy GPU serving since the
+zombie cleanup, while the bench chain runs uninterrupted. The vm_stat-free-pages
+metric is now formally retired as a trigger anywhere in this project's tooling.
