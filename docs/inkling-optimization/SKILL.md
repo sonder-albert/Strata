@@ -7346,3 +7346,15 @@ fp-solve 应该让位给 ctrlgate-v2/engram 重启。engram 训练 12-01 在 ste
 - 留出集:prompts_constraints_holdout.jsonl 40 行 seed43(与训练池精确零重叠)+ data/gsm8k_holdout64.jsonl(canonical n150 子集前段,训练池纯 openr1 零污染)。
 - **遗留决策点(launcher 启动前钉死)**:门参照系当前实现为 vs base checkpoint;若意图是 vs 前一 checkpoint 改一行。**依赖已补装**(absl-py/immutabledict/langdetect/nltk 进 tinker-prime venv)。
 - 未就绪:run10 验收(决定 base ckpt,eval 队列中)+ effort-sweep(0.3/0.5/0.7 ifeval,校准 run11 预期收益)。
+
+## 2026-12-04 CB-server v2 复核:剩余 cut 全部重新定价(离线证据,不占 GPU)
+
+对照 cb-server-v2-design.md 的 cut order 逐项复核当前状态:
+- **cut 0/3 已实现且 cut 0 numerics 结案**(11-29:spec_batch A/B byte-identical;near-tie 在自然流量缺失;acceptance 36% vs 23%)。剩余缺口=吞吐侧量(verify+prefill merge 的 tok/s 收益),GPU 全被 eval 链占用,排队。
+- **cut 1 PassComposer 是纯架构件**(decode+prefill row merge 已在 if-chain 里工作)——它解锁的是未来调度的干净挂点,不是当下速度。优先级下调。
+- **cut 2 SNAP snapshots 已 superseded**(rollback/pin 机制比设计文档假设的更强,11-29 记)。
+- **cut 4 prefix cache hash chain — 实测需求接近零(本条新证据)**:用 ifeval canonical 真实 serve 流量(806 行轨迹)模拟 512-token block hash-chain:**命中率 0/0 blocks——prompt 中位数只有 60 tokens(均值 66,max 390),根本到不了 512-block 门槛**;相邻 prompt LCP 均值仅 15 tokens(共享部分只有 chat template 头)。benchmark/短问答流量上任何粒度(prefix cache 收益∝共享长度)都没有可省的字节。**唯一存在收益的场景是长共享 system prompt 的 agentic 多会话**——那不是当前负载。判决:cut 4 defer(等真实 agentic 流量出现再立项),文档中"TTFT on shared sys prompts"的收益预期在当前负载下为零。
+- **cut 5 preemption**:parallel 4-8 槽位从未饱和溢出,无队列深度问题,defer。
+- **cut 6 device-side scheduler**:TPROF 时间线里 host 调度开销不可见,关闭。
+
+**结论:CB server v2 的剩余价值集中在一件事——merged verify+prefill 的吞吐测量与默认开启决策**,以及 future workload 变化时的 reassessment。infra 重构线的本地可执行增量基本耗尽,重心应回到训练侧(run10 验收/run11)与云端算力恢复。
