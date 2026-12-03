@@ -6305,3 +6305,36 @@ CB on unified memory 仅 vllm-rlt(并发 serving,单流不适用);Muon 无 loop-
 
 **执行序**:Kant 解剖 TrevorS(进行中)→ LoopFill/LoopAhead/RIVET 机制对照现有 n-gram+k3
 框架 → 训练侧 ELGO+Shallow 并入 run9+ 规划。
+
+## 2026-12-03 14:00 — TrevorS/llama.cpp-inkling2 解剖完成(Kant):TOP5 移植行动 + 正确性预警
+
+完整报告 research/trevors-llamacpp-mining-2026-12-03.md(17 commit 逐个剖析+"测过并放弃"清单对照)。
+
+**TOP5 移植序**:
+1. **n-gram 投机通道**(serve 层纯 host,3-5 天):ngram-mod 表(24-match/最长7/最少2)+
+   "n-gram 先查、落空走 DSpark k=3"串行仲裁 + 多 slot 停发新草稿。他们 edit 场景
+   47.7→113.3 tok/s,收益几乎全来自 n-gram——正是 agent 编辑负载的甜点。n-gram 命中时
+   连 GPU drafter forward 都跳过,我们全 GPU drafter 理论上限更高。
+2. **SWA ring 回滚写头审查**(P0 正确性):他们的 bug 是被拒草稿跨 ring 末端后写头归零,
+   15 token 内 logprob 差 0.2,**greedy 文本会掩盖它**——只有 seeded sampling 才暴露。
+   初审:我们是位置直接索引(pos%kv_stride)写,无 free-list 分配器,结构上不受同款影响;
+   但 window/mask 逻辑在 spec 回滚跨越 wrap 边界时的行为仍需终审 + seeded-sampling 验证。
+3. **verify 窗 M=4-8 src0 行共享审查**:若我们 verify 每行独立读专家,M=4 浪费 3×流量
+   ——可能是 42→60+ tok/s 的最大单点。他们小批量 kernel 一次读权重服务全部行且
+   每行 bitwise=batch1(dense mask ≤8 query 的 FA 同理)。
+4. **seeded-sampling identity harness**(identity.sh 移植):温度 0.8 固定种子 spec on/off
+   逐位一致,必须覆盖 ring 末端跨越——#2 的唯一验证手段,也保护一切后续 spec。
+5. **prefill ubatch 2048 + 长行二值算子拆 TG**:近零风险,prefill +12%。
+
+**反直觉修正**:
+- MXFP8 省 3.7GB 对我们不适用——SQ-10 专家是 S2/S3_K 有损码(8GiB,~2.6bit)比 MXFP8
+  小 3 倍。MXFP8 价值在随 native NVFP4 pack 走(layers 20-23 原生 mxfp8_nearest 实证)。
+  真正必须抄的是 **loader 内 roundtrip-memcmp 门禁**(SF4 trunk rms_err 9.4% 事故本可被拦)。
+- barrier 是他们的瓶颈(1701×2µs,ggml 逐节点)多半不是我们的(单 CB+大量并发标记);
+  但我们 M=1 缺可信 per-barrier 计时(INK_SEGPROF phantom),排期前先修段计时。
+- "测过并放弃"与我们死路高度互证(expert streaming/多 token NVFP4/Q4_0 draft/2CB)——
+  两家独立验证同一批死路。**新预警**:事后概率截断草稿(p_min)净亏;激活量化即使
+  训练对齐也是 PPL 净亏+decode -4%——D-cut 设计必须绕开这两个坑。
+
+**我们领先他们的**:LoopCD/pass-reduction、单 CB 48-visit 融合深度、norm→matvec 融合
+(他们 README "下一步"我们已做掉一大块)、M=2 near-tie argmax 发散诊断。
