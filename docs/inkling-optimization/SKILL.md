@@ -6235,3 +6235,24 @@ latentmoe/engram 之后,MoLA 式深度记忆排第三位。
 - **永远不要在腿运行期间用裸 socket 探 serve_pool**(修复前)——任何非 owner 连接关闭即杀引擎
 - orchestrator 吃腿时的内存副本在 ingestion 时刻冻结:**改 .done 文件不会更新在跑队列**——zzn-hybrid 腿因 repack 前旧路径在内存里而空跑失败,用 symlink 把旧文件名指向 repack 后 pack 救回(x-base-trunk-unbound-exp.strata -> -sq10repack.strata)
 - 假引擎协议测试(/tmp/reuse_repro/fake_engine.py + client_test.py)是隔离"水暖工程 vs 引擎"的标准件,排障第一步就该跑它
+
+## 2026-12-03 12:50 — pf2 canonical 落地:pf1≈pf2,prefill-pass-skip 判决定稿 + NIAH 硬门槛入队
+
+gsm8k-pf2(INK_PREFILL_PASSES=2,canonical n=150): acc 0.920 / strict 0.647 / 38.0 tok/s
+对照 pf1: 0.913/0.633/37.3,base33: 0.94/0.653/40.0。
+
+**判决定稿**:pf1 与 pf2 在数学题分布上无统计差异(均 -2~-2.7pp acc 噪声边缘),
+**prefill 深度削减的代价不随 pass 数单调增长——pass-1 prefill 已经拿到几乎全部收益**。
+结合 wave20 长 prompt ttft -32% 的实测,prefill-pass-skip 是零训练成本、任何上下文
+长度都受益的杠杆(省的是整层计算不是 KV),与 DSA 判决一致。
+
+**部署前剩余硬门槛(已入队 80-niah-prefill-gate)**:niah-pf1/niah-pf2/niah-base33 三腿
+对照——wave20 警告的"2913-token 长 prompt 输出仍乱"必须用 NIAH 矩阵定量判决,
+长上下文检索能力若随 prefill pass 数退化,pf1 只能用于短 prompt 场景(agent 多轮
+前缀复用域)而不能全局默认。
+
+**LoopCD omega 网格补全入队**(85-loopcd-omega-grid):w0.2/w0.8 两腿,与已有 w0.5 单点
+合成网格。w0.5 结果补注:acc/strict 与 base33 完全打平(0.94/0.653 vs 0.94/0.653),
+per-problem correctness 98.7% 相同——SQ-10 量化档次下 LoopCD-hidden 在 gsm8k 数学分布
+中性。社区正收益报告都是 Q2/Q3 低 bit,我们的 SQ-10 不在其作用域内属预期;
+网格点若全部中性,上游提交材料里应如实报告"Q10 中性/Q2-Q3 有效"的量化档次依赖。
