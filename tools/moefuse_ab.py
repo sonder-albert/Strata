@@ -15,6 +15,7 @@ Usage: moefuse_ab.py --out /tmp/moefuse_ab.json [--gen 256]
 import argparse, json, os, subprocess, sys, time
 
 EXE = '/Users/sonder/dageno-modelbench/strata-fork/engine/build/inkling-mac/src/inkling2/strata-inkling'
+ENVKEY = os.environ.get('AB_ENV_KEY', 'INK_MOE_FUSE')  # env-var parameterization (mma-verify-ab reuse)
 TOKD = '/Users/sonder/dageno-modelbench/hf-orig'
 MODEL = os.environ.get('MOEFUSE_MODEL', '/Users/sonder/dageno-modelbench/sq10.strata')
 
@@ -34,9 +35,9 @@ def serve_leg(model, prompts, gen, fuse_on):
     env = dict(os.environ)
     env['STRATA_METAL_KEEPALIVE_MS'] = '0'
     if fuse_on:
-        env['INK_MOE_FUSE'] = '1'
+        env[ENVKEY] = '1'
     else:
-        env.pop('INK_MOE_FUSE', None)
+        env.pop(ENVKEY, None)
     p = subprocess.Popen([EXE, '--serve', '--native', model, '--draft', 'on',
                           '--parallel', '1', '--max-context', '4096'],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
