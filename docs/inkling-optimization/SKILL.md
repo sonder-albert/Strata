@@ -6256,3 +6256,23 @@ gsm8k-pf2(INK_PREFILL_PASSES=2,canonical n=150): acc 0.920 / strict 0.647 / 38.0
 per-problem correctness 98.7% 相同——SQ-10 量化档次下 LoopCD-hidden 在 gsm8k 数学分布
 中性。社区正收益报告都是 Q2/Q3 低 bit,我们的 SQ-10 不在其作用域内属预期;
 网格点若全部中性,上游提交材料里应如实报告"Q10 中性/Q2-Q3 有效"的量化档次依赖。
+
+## 2026-12-03 13:25 — forward_batch 计数排序消除 per-step 堆分配 + 编排器 model-exists defer 门 + step24 repack 链补洞
+
+**metal hot path (dd192d55b)**: forward_batch 每个 decode step 原本为 slot 分组分配一个
+unordered_map + 每活跃 slot 一个 vector(堆抖动)。实测 host encode 只占 wall 4.7%
+(M=1: 30ms wall / 1.4ms encode),所以这不是大杠杆,但属于用户点名的"不合理分配操作"
+零风险修复:max_slots 在 alloc 时已 clamp ≤64,分组改 64 槽固定栈数组计数排序,
+slot 发射顺序变为确定性升序(per-row 计算 slot 无关,输出逐 bit 不变)。mock 75/75 PASS。
+**更大头的 per-Dispatch args 堆分配未动**——需要 step-template 缓存级别的重构,
+在 GPU 94% busy 的背景下 ROI 不成立,记录为已知非优先项。
+
+**编排器 defer 门**: 腿运行前不检查 model 文件存在性——packwatch/repack 链没落地前
+腿裸跑必失败还烧掉 verdict。新增:env 里 .strata/.safetensors 路径缺失时 defer 到队尾
+(每轮重检),文件落盘即自然点火。
+
+**step24 repack 车祸现场修复**: packwatch 13:15 给 run8-adam-control-step24(17.5GB 原始
+pack,32GB 机结构性不可加载)入队了 eval 腿,repack_chain.sh v2 名单漏了它。已:
+dropdir 组文件改写为 -sq10repack 路径 + repack24 screen 武装(等 step28 merge 完 RAM
+窗口→requant→final→轮转删除原始 17.5GB)。**纪律:新 pack 入队前必须确认在 repack
+名单里,否则 eval 腿与 repack 抢 RAM 的死结会重演。**
