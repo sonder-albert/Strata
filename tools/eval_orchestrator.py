@@ -27,6 +27,29 @@ LOG = '/tmp/eval_orchestrator.log'
 MANIFEST = sys.argv[1] if len(sys.argv) > 1 else f'{HOME}/eval_manifest.json'
 WIRED_ABORT_MB = 22000
 
+# Singleton guard (2026-12-03 incident: a boundary-restart chain launched TWO
+# orchestrators; both restored the same persisted queue and double-ran the
+# prio-0 gsm8k leg in parallel, doubling GPU load and racing one output file.
+# We got lucky — mc counters are terminal-state and the harness rewrite is
+# atomic — but the class of bug must be impossible, not lucky.)
+# macOS has no flock(1) in base; pidfile + liveness probe is sufficient here
+# because a dead pid's file is unambiguous evidence.
+PIDFILE = '/tmp/eval_orchestrator.pid'
+def singleton_guard():
+    try:
+        old = int(open(PIDFILE).read().strip())
+        r = subprocess.run(['ps', '-p', str(old), '-o', 'command='],
+                           capture_output=True, text=True, timeout=5).stdout
+        if old != os.getpid() and 'eval_orchestrator' in r:
+            sys.stderr.write(f'eval_orchestrator already running as pid {old} — refusing to start a duplicate\n')
+            sys.exit(2)
+    except (ValueError, FileNotFoundError):
+        pass
+    tmp = PIDFILE + '.tmp'
+    open(tmp, 'w').write(str(os.getpid()))
+    os.replace(tmp, PIDFILE)
+singleton_guard()
+
 def log(msg):
     line = f"{time.strftime('%F %T')} {msg}"
     print(line, flush=True)
