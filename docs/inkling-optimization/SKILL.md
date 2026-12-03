@@ -6720,3 +6720,43 @@ canonical 三腿全部 verdict=ok(cov 1.0):
    sampler weights(1.45GB)全留作选拔池。step16/20 state 已删,云端 11.6GB。
 4. 从 step24 trainer state resume(--start-step 24),4 步收尾后 run9mon 自动 harvest
    (下载 ckpt、best-2 选拔、merge 进 hf-noloop-v2、pack sq10、验收腿自动入队)。
+
+## 2026-12-03 21:00 — ★LoopDelta-TQ P0 闸门口径修正 + 项目按规则归档(不做 kernel)
+
+### P0 扰动界测量(tools/ld2_p0_attn_bound.py / ld2_p0_scan.py / ld2_p0_ablation.py)
+方法:/tmp/kvdump_xpass 真实 KV(L11 visits 17/29/41 = pass0/1/2,100 pos × 8 kv heads),
+causal softmax attention 逐 pass 模拟,exact fp64 vs 压缩重建行,query 用同 pass 精确 K 行作代理
+(分布匹配;Q/K 相关只会降低有效扰动,此处取保守上界)。全部计算在旋转空间(正交变换不改变相对误差)。
+
+结果:
+| 配置 | attention 输出 mean rel-err | max |
+|---|---|---|
+| **fp8-e4m3(质量中性基线)** | **2.71%** | 3.25% |
+| K-LD2 + V-TQ4indep | 9.73% | 13.6% |
+| K-LD3/独立TQ4 K + V-TQ4indep | 9.70%(bit 无关) | — |
+| K-LD2 + V-TQ3indep | 18.65% | 23.8% |
+| K-LD2 compressed,V exact | **0.30%** | 4.76% |
+| K exact,V-LD2 compressed | 15.31% | 30.0% |
+
+### 判决链(三锤定音)
+1. **scoping 文档的 <1% 闸门口径本身错误**:连 fp8(已验证质量中性的对照)都 2.7%,
+   照原规则"什么都不做"也包括 fp8——闸门废除,改用 fp8-parity 口径。
+2. **fp8-parity 口径下压缩链败北**:误差几乎全部由 V 压缩贡献(K 压缩 mean 0.30% 几乎免费,
+   V 压缩 mean 15.3%);codec 最短板正是 V。V-TQ4(=SNR 与 K-LD2 相同的 4-bit 独立量化)
+   端到端 attention 误差 9.7% ≫ fp8 的 2.7%,LD2 更差。
+3. **收益本就边际**:短 decode(<16K)KV 占总流量 <5%,压缩省电表;甜点位是 64K-256K。
+   而 fp8(0.5×)已质量中性,LD2 链(0.19×)要以 3.6-5.6× 的 attention 误差恶化换 2.6× 的
+   进一步压缩——质量风险高、收益场景窄。
+
+### 归档决定(执行 scoping 文档"不做的情况"条款)
+**LoopDelta Metal kernel 项目归档,不进入 P1。**省下 2-3 天 kernel 工程量。
+跨 pass KV 高相关(0.94-0.96)的科学发现依然成立且值钱——它支撑的是 Floodgates deep-KV
+conditioning(门 B 已过)和未来的 cache-transfer 类训练方案,只是**不适合推理期无训练压缩
+这条变现路径**(因为 V 通道是短板,而 V 恰是必须保真的通道)。
+若要复活:需要 V 通道残差结构出现质变证据(如训练后 V 跨 pass 相关性显著提升),
+或 fp8 在 ≥64K 上下文的实测容量/带宽收益被证明不足。
+
+### 附带资产(已入库)
+- tools/ld2_p0_attn_bound.py / ld2_p0_scan.py / ld2_p0_ablation.py:可复用的 KV 压缩
+  attention 扰动评估链(任何未来 KV 压缩提案先过这个,半天否决制)
+- fp8 attention 扰动基线数字:2.71%/3.25%(此后 KV 压缩提案的打平线)
