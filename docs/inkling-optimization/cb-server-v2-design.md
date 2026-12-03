@@ -497,3 +497,29 @@ claims) overturns two planks of this design and re-prioritizes the rest:
      batching number: decode is always 1 row in their engine. Bandwidth-normalized
      to M1 Max it is ~29–32 tok/s, i.e. parity with us. There is no scheduling
      magic to copy; the gap is draft quality (see wave53-draftalign).
+
+## 2026-12-03 update 5: nanoattention 内核解剖移植计划(Lovelace 报告 research/nanoattention-kernel-anatomy.md)
+
+### 已核实的对照事实(修正解剖报告的假设)
+- **我们的 sf4 kernel 已经是原格式 NVFP4 原位消费**(ink_metal_codecs.metal ink_linear_sf4_mv1:
+  packed nibble + E4M3 scales 直接寻址,无加载期转码)——移植清单 #1 大部已完成,剩余差距
+  在管线组织而非权重格式。 MXFP8 侧待单独核实。
+- INK_EARLY_FLUSH=N 已在 mtl_rt.mm run_graph 实现(分段 commit 不等待,queue 顺序保序)
+  但默认关闭且从未 A/B;INK_EF_PROF=1 零行为影响的 encode/gpu 时间比探针也已内置。
+- spin-wait(20ms 自旋替代 waitUntilCompleted 线程唤醒)已是默认开启。
+
+### 下一步测量链(GPU 空档时按序执行)
+1. **INK_EF_PROF=1 基线测量**:跑现有 canonical leg 的 harness env 加此变量,
+   读 stderr 的 enc/gpu 比值。若 encode 时间 >20% GPU 时间 → early-flush 有真实收益,
+   激活 INK_EARLY_FLUSH 的 A/B(exact-match gate 先行);若 <5% → 此路关闭,
+   气泡在别处(d2_gate 的 waitUntilCompleted 路径才是主战场)。
+2. **d2_gate 预编码管线移植评估**(清单 #2,高收益高工程量):nanoattention 把每 token
+   ~780µs commit+wake 气泡压到 ~0.6µs;我们的 spin-wait 只解决一半(唤醒成本),
+   没解决另一半(GPU 等 host encode 下一 token)。目标位置:M=1 fallback + 小批次 verify。
+   移植必须带失败重算路径(他们 v0.3.6.1 修过 gate 等待期 logits 被覆盖的 race)。
+3. **MoE fused topk+group+tiles 单 TG kernel**(清单 #7):CB M=1..8 decode 形态正好匹配。
+4. **scratch 单 arena + lifetime packing**(清单 #4):消灭 CB 每步 alloc。
+
+### 明确不移植
+hidden-LoopCD(原作者自测负收益,与我们 GSM8K 判决互证)、FP32 KV(我们 fp8 更好)、
+"152 tok/s"外推(那是 DFlash2 投机+M3 Ultra 自报数,非投机基线只有 55-58)。
