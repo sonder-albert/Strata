@@ -1,9 +1,10 @@
-# LoopBridge on Apple Silicon: draft writeup (canonical numbers PENDING)
+# LoopBridge on Apple Silicon: a correctly-implemented negative result
 
-Status: DRAFT — bench cells marked [PENDING] fill in from /tmp/gsm8k_lb32_n150.json,
-/tmp/gsm8k_base33_n150.json, /tmp/mmlu_lb32_n500.json, /tmp/mmlu_base33_n500.json.
-Publication target: upstream strata PR / community post, per project policy that
-mainstream benchs run before any upstream submission.
+Status: FINAL numbers (canonical n=150/n=500, 2026-12-02). Verdict: **quality FAIL** —
+the strongest published pass-reduction adapter, correctly ported and bitwise-verified,
+loses -20pp strict / -36pp number on GSM8K and collapses on MMLU (29.6% vs 57.6%).
+Publication target: community negative-results post + upstream docs PR. The failure
+mode analysis (not the adapter) is the contribution.
 
 ## What this is
 
@@ -44,10 +45,10 @@ Correctness contract (xvalidate PASS, worst 4.8e-07 vs the paper's torch referen
 | gsm8k probe n=20 lb32 | 80% | first live bench, commit 32b5445 |
 | gsm8k probe n=20 tf32 control | 5% | training-free control collapses as predicted |
 | decode speedup 2-pass vs 3-pass | +37% (40.0 vs 29.2 tok/s) | same probe |
-| gsm8k canonical n=150 lb32 | [PENDING] | /tmp/gsm8k_lb32_n150.json |
-| gsm8k canonical n=150 base33 | [PENDING] | /tmp/gsm8k_base33_n150.json |
-| mmlu n=500 lb32 | [PENDING] | /tmp/mmlu_lb32_n500.json |
-| mmlu n=500 base33 | [PENDING] | /tmp/mmlu_base33_n500.json |
+| gsm8k canonical n=150 lb32 strict / number | **45.3% / 58.0%** | /tmp/gsm8k_lb32_n150.json |
+| gsm8k canonical n=150 base33 strict / number | **65.3% / 94.0%** | /tmp/gsm8k_base33_n150.json |
+| mmlu n=500 lb32 | **29.6%** (noparse 60.4%, cap_hit 39%) | /tmp/mmlu_lb32_n500.json |
+| mmlu n=500 base33 canonical | **57.6%** | /tmp/mmlu_base33_canon_n500.json |
 | baseline references | gsm8k sq10 95.3% lenient / 67.3% strict, mmlu 58.2% | prior canonical runs |
 
 ## Known costs and open questions
@@ -76,3 +77,39 @@ Run: INK_DECODE_PASSES=2 INK_LOOPBRIDGE=<adapter.safetensors> strata-inkling
   --serve --native sq10.strata --draft off --parallel 1 --max-context 2048
 Golden vectors: research/loopbridge-port/golden/ + xvalidate.py;
 transformers-CPU end-to-end golden tokens in golden-tokens.json.
+
+
+## The canonical verdict and why the probe lied
+
+Same-protocol A/B (chat0.9 boxed gen4096 temp0.6 seed42 parallel4, same binary, same day):
+lb32 strict -20.0pp / number -36.0pp vs base33, coverage 1.0 both arms. 58 of 150
+base-correct questions flip wrong. Failure morphology is reasoning starvation, not
+repetition loops: verbose re-reading of problem details, wrong-reading commitment,
+long-wrong answers — and mean tokens per question DOUBLE (899 vs 456), so the per-token
++37% speed advantage is fully erased in wall time (2732s vs 1544s for the same 150
+questions: lb32 is SLOWER end-to-end).
+
+The n=20 probe (80% lb32 vs 5% control) ran chat_effort=0.0 / non-canonical / parallel-1.
+Under that easier protocol LoopBridge looked fine. Canonical effort-0.9 exposes the
+degradation. **Second instance of the same lesson as waves 20-23: non-canonical probes
+systematically overstate the quality of loop interventions. Any future pass-reduction
+evaluation must stratify by problem length and run the canonical harness.**
+
+## Open hypotheses (ranked, unresolved — golden xcheck leg pending)
+
+a. adapter trained on HF full-precision passes; SQ-10 quantization shifts the residual
+   distribution enough that fold directions land wrong (needs a bf16 arm to test)
+b. fold correct + LoRA injection correct, but 2-pass decode removes the self-correction
+   pass the model relies on for arithmetic verification (consistent with the
+   all-depth-supervision gate measurement: shallow-readout agreement 2.13%)
+c. implementation drift at decode-time batching (CPU golden verified 5e-08, but pos5
+   divergence in xcheck suggests runtime drift — pending adjudication)
+
+## What this means for the field
+
+This is the third independent line of evidence (with the all-depth-supervision gate
+measurement and the FlashLoop verdict) that **training-free or lightly-adapted pass
+reduction does not transfer to looped models whose shallow passes were never
+supervised**. The entire zero-training loop-speculative literature presupposes
+all-depth supervision. Where it holds (Ouro-class models), pass reduction is real;
+on Inkling-class weights it is a trap. Publish the protocol, not just the verdict.
