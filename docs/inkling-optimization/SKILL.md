@@ -6676,3 +6676,36 @@ limit reached"。盘点:103.8GB 云端 checkpoint,其中 ~96.5GB 是已死 arm
   fork 仓库(sonder-albert/Strata)自己 push 触发的 CI——Title area 检查要求标题带
   [Engine] 类前缀,Docs 检查是另一项;我们的 inkling-metal-opt 实验分支推送频繁触发,
   属预期噪音,不是上游 PR 失败。上游 PR #7458 标题已合规。
+
+## 2026-12-03 19:15 — ★noloopv2 验收通过:全面碾压 base33,判决 ADOPT 为生产基座
+
+canonical 三腿全部 verdict=ok(cov 1.0):
+| bench | base33 (sq10) | noloopv2-sq10repack | 增量 |
+|---|---|---|---|
+| gsm8k number/strict (n=150) | 94.0% / 65.3-69.3% | **96.7% / 95.3%** | strict +26pp |
+| mmlu (n=500) | 57.6% (noparse 160, termination 53.6%) | **85.0% (noparse 0, termination 100%)** | +27.4pp |
+| loopstress (n=24) | base 噪声带 0-1/24 | **0/24, think_tok_median 385 vs ~1100** | 思考长度 -65% |
+
+判决:**ADOPT**。mmlu 差距主要是终止/格式依从性而非纯知识(base33 几乎一半
+样本不能正常收尾),但这正是用户可感质量。根因链:raspy135 的 attention-only
+编辑(|ΔW|/|W|≈0.5%)在 SQ10 栈保持无损,loopstress 0/24 与作者报告一致。
+
+**采纳动作(依赖序)**:
+1. 等 run9 训练完成(~step 28,今晚)——run9 是在 stock Inkling 上训的 LoRA,
+   harvest 时 merge 目标本就是 hf-noloop-v2(run9mon 配置已如此),无缝衔接。
+2. run9 harvest 之后的所有 eval/pack 一律以 noloopv2 系为基座;sq10.strata(stock)
+   保留为对照基线,不再作为默认。
+3. 后续 sf4trunk/nvfp4 类实验若涉及重打包,基座同步切换。
+4. 用户报告的"以后都用 unbound"指令维持:noloopv2 是 unbound-v3 之上的手术版,
+   方向一致且更强。
+
+## 同日 — LorExperts delta 探针(Euler):expert 压缩转换路线彻底封死
+
+报告:research/lorexperts-delta-probe.md。判决 NO-GO 终局:
+- 聚类 delta r90 ≈ 随机配对 r90(L12: 735 vs 736/1152),权重相似度聚类零改善;
+- expert 全配对 cosine mean≈0.001/max≤0.012 —— **Inkling 没有功能社区结构**,
+  LorExperts 的 Qwen3 正证据不可移植;
+- rank-64 丢弃 82-85% delta 能量;NVFP4/MXFP8 两种量化格式独立复现一致,排除伪影。
+- 含义固化:Inkling 的 128 experts 是近乎正交的稀疏容量,压缩/合并/共享方向
+  在数学上不存在剩余结构。expert 方向唯一剩下的杠杆是**调度层**(batch 内 dedup、
+  prefetch、verify 窗口合并读取),不是表示层。
