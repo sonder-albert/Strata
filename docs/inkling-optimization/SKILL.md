@@ -6760,3 +6760,32 @@ conditioning(门 B 已过)和未来的 cache-transfer 类训练方案,只是**�
 - tools/ld2_p0_attn_bound.py / ld2_p0_scan.py / ld2_p0_ablation.py:可复用的 KV 压缩
   attention 扰动评估链(任何未来 KV 压缩提案先过这个,半天否决制)
 - fp8 attention 扰动基线数字:2.71%/3.25%(此后 KV 压缩提案的打平线)
+
+## 2026-12-03 21:15 — nanoattention 内核解剖(Lovelace)三个判决级发现
+
+报告:research/nanoattention-kernel-anatomy.md(172 行,全条目文件:行号证据)
+
+### 打假:152 tok/s 不是 decode 内核速度
+那是 DFlash2 block-diffusion 投机解码的自报数;非投机基线在 M3 Ultra 只有 55-58 tok/s(4K ctx)。
+**hidden 模式 LoopCD 连原作者机器上都是负收益(134 vs 147 tok/s)**——独立证实我们 GSM8K
+lcd=0.3 -3.4pp 的判决,LoopCD-hidden 封存案二审维持原判。只有 logits 模式的 dual-stream
+单权重流 unembed 设计值得移植(若 LoopCD 因可变 pass 复活)。
+
+### 可移植三件套(直接输入 CB-server-v2)
+1. **NVFP4/MXFP8 原格式 kernel 原位消费,消灭加载期转码**:mmap 零拷贝,kernel 内
+   `inkling_nvfp4_decode4` 位运算解包(0x3f000000+mag<<22 构造 float 位)——权重带宽 bound
+   下 ALU 免费。**"分配不合理"瓶颈的方向性答案:问题不在分配器,在转码本身不该存在。**
+   需要先核实我们 nvfp4 kernel(7458 PR 的 ink_linear_sf4)是不是已经原格式消费——若是,
+   剩余差距就全在管线组织。
+2. **d2_gate 预编码管线(消灭 GPU idle 气泡的完整方案)**:token k 还在 GPU 上跑时预提交
+   k+1 的整个 forward;buffer 首个 launch 是自旋等 host 写 token 的 GPU 线程;spin-read
+   argmax sentinel 取代 waitUntilCompleted——每 token ~780µs commit+wake 气泡压到 ~0.6µs。
+   注意 wave7 已记录他们 v0.3.6.1 修过这条管线的 logits race(gate 等待期间 logits 被后续
+   forward 覆盖)——移植时必须带失败重算路径。目标位置:CB 的 M=1 fallback + 小批次 verify。
+3. **MoE GPU 内核内路由**:单 threadgroup(256 线程)融合 sigmoid topk + atomic 计数 +
+   前缀和 + expert 排序 compact tile list,tile 尺寸自适应 16/32/64——host 零参与,
+   正好匹配 CB-server M=1..8 decode 形态。
+
+### 负面情报(省得再走弯路)
+- **looped KV 没有共享省内存的 trick**:48 个 visit 各有各的 KV,语义上必须如此——
+  与 LoopDelta P0 归档判决互证,跨 pass KV 压缩方向二审维持归档。

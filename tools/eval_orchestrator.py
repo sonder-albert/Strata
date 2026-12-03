@@ -112,7 +112,7 @@ def coverage_of(path, planned_n):
             # vacuous retry burned 2h of the run9 critical path.)
             if 'n' in d and isinstance(d.get('correct'), int):
                 return min(1.0, float(d['n']) / max(planned_n, 1)) if planned_n else 1.0
-        rows = d if isinstance(d, list) else d.get('rows', d.get('results', d.get('details', d.get('detail', []))))
+        rows = d if isinstance(d, list) else d.get('rows', d.get('results', d.get('details', d.get('detail', d.get('cells', [])))))
         if isinstance(rows, dict):
             rows = list(rows.values())
         n = len(rows)
