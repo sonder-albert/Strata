@@ -6873,3 +6873,26 @@ routing-bias span 监控;修复首选 batch-mean 减除。注意:我们的 ctrlg
 - LAQ 论文(2612.03029)机制级佐证 LoopDelta-TQ 归档判决,不翻案
 - DeepSeek V4.1-Flash 确认零 loop 内容,yoco 借鉴线正式关闭
 - 12-02 后 looped 推理潮暂缓,论文侧进入消化期
+
+## 2026-12-03 22:00 — hf-noloop-v2/mtp.safetensors 静默损坏发现与修复(下载事故取证)
+
+**发现**:hf-noloop-v2/mtp.safetensors 的 54 个 tensor 中 **26 个全零**(layers.1/2 的
+k/v_proj、norms、mlp、input/post_attention_layernorm 等全军覆没,layers.0 部分完好),
+旁边残留 mtp.safetensors.aria2 控制文件——**断点续传未完成就被投入使用,hole 区域读作零**。
+
+**影响评估(好消息)**:
+1. **生产 pack 未中毒**:pack_unbound_strata.py 的 dspark section 在无 --mtp-src 时是
+   **从 sq10.strata 逐字节复制**(stock 编码 blob),根本不读 hf 目录的 mtp——
+   run5-noloopv2 生产包的 draft 部分是完好的 stock 编码。这解释了为什么
+   canonical bench 的 draft-on 数字没有被这个损坏污染。
+2. **损坏的 mtp 也未影响 run9**:merge_adapter 只编辑 attn_experts 主权重,不碰 mtp;
+   harvest 的 pack 同第 1 条。风险敞口仅限于"未来以 hf-noloop-v2/mtp 做适配训练或
+   --mtp-src 重编码"的场景——恰好是 draft 对齐阶段的计划路径,属提前拆弹。
+
+**修复**:已用 hf-orig/mtp.safetensors(sha256 7c3b651317f01f73)覆盖。
+依据链:raspy135 模型卡声称 MTP/DSpark 与 Unbound v3 byte-identical;
+实测 hf-unbound/mtp sha256 == hf-orig/mtp sha256 == 7c3b6513——三段链条传递,
+stock mtp 即正确文件。主权重 1244 tensor 全零扫描通过(0 个异常)。
+
+**纪律新增**:hf 目录 intake 必须检查 *.aria2 残留控制文件(存在即未完成);
+重量文件投入使用前的全零 tensor 扫描应列为 intake 标准步骤(本次扫描 30 秒)。
