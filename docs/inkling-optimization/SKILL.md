@@ -7470,3 +7470,10 @@ eff05 strict 19.0%/n100(inst 41.1%——与 base 持平,inst 轴也无差异)。
 - **配方线索×2**(draft 对齐阶段备用):warm-start drafter 保接受率;parth-thakre 的 embedding-norm/loop-tap 正确性 patch。
 - RoundRobin237 重建官方 SQ-10/15/20 .strata 分配(零质量数字,REJECT 但其分配恢复笔记可对照我们的 SQ-10 位宽表);kiteteam q3a6 loop-aware 位宽佐证方向。
 - 无 unbound v4(v3.1 最新);其余 ~45 仓搬运/文风/interpretability 数据全 REJECT。
+
+## 2026-12-04 dspark tap 正确性审计结案(Laplace agent,research/dspark-neon-audit.md)——管线 SAFE,低接受率真凶锁定 distribution shift
+
+**SAFE 判决(行号证据)**:embedding norm 接线正确(runner.h:4316/4636/5013 传 embed_norm.weight,kernel 行 111-139 一致);tap 索引确为执行计数(48 次执行展开,tap[0..2] visit-start 捕获,tap3=48 取 post-final-norm),与 sglang `_capture` 逐点同构。**parth-thakre patch 揭示的两个坑我方都没有**。
+**次要缺陷登记**:INK_DECODE/PREFILL_PASSES<3 时 tap 41 静默陈旧——LoopBridge 交互实验会踩,默认 3-pass 不受影响;修复=passes 非默认时禁用 dspark 或告警。
+**低接受率(23-36% vs 社区 31.63%)真凶定案**:不是 tap 管线,是 bf16 训练 vs SQ-10 推理的 distribution shift(per-pos 0.42→0.16 链式塌缩已有量化证据)——**修复路线唯一:SQ-10 on-policy 重采 + DFlash recipe 重训**(draft 对齐阶段主线)。
+**Neon-Kernels 判决:不移植 kernel,移植机制**——其正确性定义是复刻 MLX 归约树,与我方量化格式/归约序不兼容;值得移植的只有 host 侧 32-token 接受率滑动门控+自适应退避(重复内容防浪费)。**M1 减速矛盾解释**:MLX verify 8× 权重重读+未编译 eager drafter 是框架性成本,我方 verify 行共享单次权重流,同 acceptance length 下正收益,不矛盾——dspark-on 维持生产默认。
