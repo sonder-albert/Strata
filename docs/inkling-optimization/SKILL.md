@@ -7190,3 +7190,63 @@ run10 的 correct-only 格式罚项(−0.25)第一次给这两类不同梯度。
   E1 trunk-side 实验(喂外部验证的高质量 draft token 测接受)在 bf16 结果出来前冻结。
 - run10 harvest 链已 armed(screen run10mon):训练结束自动下载 step 4-16 → merge → pack sq10repack →
   自动向 eval_dropdir 投 gsm8k-boxed/ifeval/loopstress 验收腿。验收门见 RUN10-LAUNCH-PREP.md。
+
+## 2026-12-04 02:30 — wave56 + RSI-loopers + unbound 量化成本三份调研入库(leader 复核通过)
+
+完整报告:research/wave56-survey.md / research/rsi-loopers-analysis.md / research/unbound-quant-cost.md。
+三份均经 leader 复核(arxiv ID 抽验无 hallucination;HF API 证据链完整)。
+
+### Wave 56 判决排序(12-02 后新增弹药)
+
+1. **LoopD(2612.03418,verified)— 本轮最有价值论文**:shallow loop + low-rank 适配做
+   **diffusion block drafting**(一次前向并行提出整块未来 token),token-tree scheduler 让 drafting
+   不占 sequential step,draft 被拒时有 early-exit fallback branch 不 stall pipeline。
+   Ouro-1.4B 上 5.76× bitwise-exact。两个独立收敛信号:(a) 它正视"浅出口必须训练适配"
+   ——正是我们 shallow-readout 死刑的复活版;(b) "draft 与 verify 同 forward"与 megakernel-zoo
+   实测的 merged-verify 架构独立收敛,证明该结构不是偶然设计。**移植方向:tree scheduler +
+   fallback branch 设计移进 DSpark/DFlash2 verify 管线,draft 适配挂 controllers/attn_res
+   现有 surface**——并入 draft-alignment 阶段,不单独立项。
+2. **Shallow Training Deep Gains(2612.03067,verified)— 直通可用的训练方法论**:浅深度 rollout
+   的 reward 微调在等预算下超过全深度训练,改善经共享权重传播到深 pass。**直接砍 ctrlgate/
+   LoopBridge 后续适配的 rollout 成本**。顺序铁律:先训 adapter 让 shallow 出口 informative,
+   再用 shallow rollout 放大——Inkling pass-2 logits 一致率 ~2% 说明未适配的浅出口信号无效。
+3. **TensorFold FITQ 4.70bpw + DFlash2 成熟 recipe**(CMP 170HX 单用户 211 tok/s,同引擎 FITQ vs
+   TFQ3 快 4-9×):FITQ 进入 SQ-10 后继 transcode 候选对比;standalone 500MB drafter 分发模式
+   可直接借用(我们 retrain 后同格式发布)。
+4. **oMLX 生产路径已推进到 verify-gather 2-bit / decode 3-bit**(#5837/#5838 merged):
+   超低比特 expert 流的 bit-exact 验收已是社区成熟做法;GQA simdgroup 拆分(≤12 rows)、
+   nvfp4 bf16-prefill 无 NAX 路径(Apple7 兼容参考)可直接对照。
+5. **nanoattention d2-gate logits arena race fix**(commit 305cb375):pipelined speculation 通用
+   陷阱——arena 复用 + device-side gate 时 logits 生命周期必须显式 copy/pin。作为 INK_SPEC_DEFER_REPAIR
+   生命周期审计的现成对照。
+6. **Speculative Loop(2612.00989)**:trained EAGLE > native shallow drafting 第三次独立确认,
+   免训练浅读出死刑再加固;vLLM 系 1.83-1.93× 对照说明我们 31→42 tok/s(1.35×)的瓶颈在
+   DRAM floor 而非 spec 效率。
+
+### RSI-Loopers(eelbaz)拆解:不是通用自改进,但 4 个部件可搬 run11
+
+- **FP-Solve 对 unbound-noloop 基座互斥不适用**(没有 pass-3 不动点可对齐;noloop 已去循环)。
+  其"+20.3pp"是 4-pass 跨计算量对比;n=32-128 无 CI、无评测脚本、零第三方复现,
+  数字按作者自报处理。**不要把 Inkblot-2-mini 当对比基线**。
+- **可搬进 run11 的四件**(按价值排序):
+  1. hidden-gate checkpoint 选择协议——每 N 步在留出集 greedy 评测,严格不降才保留
+     (我们最缺的防 reward-hacking 环节);
+  2. 8-gram 重复罚(repetition → −0.5)——比 boxed 污染罚更通用的退化防护;
+  3. 截断罚(未完成 → −0.25)——区分"答错"与"没写完";
+  4. 全对/全错题组动态过滤——GRPO 组内优势为 0 的组白算 forward,过滤省 30-50% 算力
+     (他们实测 active frontier 仅 ~31/96 组)。
+- GSPO 序列级几何均值比率理论上对症 MoE token 级噪声,但 Tinker 支持度待查、他们无 ablation——记录不搬。
+
+### Unbound q10 量化问题结案(用户问题的最终答案)
+
+- **不存在现成量化**:noloop 全站零量化镜像;GGUF 最高只有 Q8_0(27.8GB),体系内无 Q10 档。
+- **两个纠偏**:(a) 原始 Inkling attention 本来就是 BF16(NVFP4 只用于 L0-19 experts),
+  noloop 与 stock 格式完全同构,**不存在二次量化问题**;(b) SQ-10 本来就是混合方案——
+  attention BF16→Q8_ROW 是唯一有损步骤(44dB SNR,0.5% 编辑完整保留),experts 原生字节
+  verbatim 零损失。
+- **成本对比:自行量化 1.5-2.5 小时纯 CPU vs 量化版上微调数小时-数天 GPU + 自建工具链,
+  差 1-2 个数量级**;且路线 b 逻辑死路(没有量化 noloop 基座,走它必须先走 a)。
+- **已执行完毕**:`run5-noloopv2-sq10-sq10repack.strata` 已落盘,q44 verdict ADOPT
+  (MMLU 79.0%, GSM8K strict 86.7%)。操作约束:**直接消费官方 ckpt 整体转码,不要手工
+  patch attention delta**——v2 有 7 层 w13 expert 隐藏编辑(raspy135 声称 experts byte-identical
+  不实),verbatim-copy 管线天然无损继承。
