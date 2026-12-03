@@ -6475,3 +6475,24 @@ EBADF/争抢/Metal 的过度怀疑。引擎和 Metal 从来无辜。gen4096/ctx2
 
 **EBADF ownership-guard 修复依然有效且必要**(探针 EOF 杀引擎是独立真 bug,6219 行
 事故链已证实),两病并存,ridi bug 是主犯。
+
+## 2026-12-03 16:55 — 手动 GPU 验证与 pool 引擎相撞事故(批量 MEMORY ABORT)
+
+**事故**:16:47-16:50 七条 eval 腿(ifeval-base/niah-sf4/ifeval-hybrid/mmlu-hybrid/
+gsm8k-hybrid-canonical/dcut-speedab×2)全部被 MEMORY ABORT(wired 22.9-27.5GB)。
+根因不是管线 bug,是 leader 手动在 pool 之外跑 `--lin-sf4-check`+`--bench`
+(sf4 验证,11.4GB 进程 + 120s GPU keep-alive)与 pool 常驻引擎(12.9GB)叠加,
+IOAccelerator wired 释放又滞后——后续腿一加载就撞上 24GB abort 线。
+
+**处置**:受害腿仍在持久快照中(编排器只 skip verdict==ok),循环回来自动重试,
+不需要手动重投。steady-state 单引擎 wired≈14.9GB,远离 abort 线,无慢性问题。
+
+**血泪纪律新增(置顶级)**:
+1. **任何手动 GPU 进程必须先查 `{"op":"status"}` 确认 engine_alive==false**,
+   或走 pool 本身。lin-sf4-check/bench 这类验证不是"就一分钟的事"——keep-alive
+   会把驻留拖长到 2 分钟,而编排器按自己的节奏起腿。
+2. **wired abort 的触发值就是真实预算**:32GB 机器上 engine(12.9)+bench(11.4)
+   =24.3GB 已经越线。**唯一安全的窗口是 eval 腿之间、且引擎已 idle-timeout 退役
+   之后**(engine_alive==false 且 wired<5GB)。
+3. 编排器的 MEMORY ABORT 这次**正确履行了看门狗职责**——如果让腿硬跑,撞上的
+   就是系统级 watchdog 重启而不是进程级 abort。这是设计在保护我们,不是误报。
