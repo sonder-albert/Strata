@@ -6934,3 +6934,11 @@ run9 四条腿(~40min)紧随其后。ifeval 双腿(150min cap × 2)是 nvfp4 PR 
 - sf4trunk-gsm8k-canonical: acc 95.3%/strict 70.7%(vs base33 94.0%/65.3-69.3%)不劣化
 - sf4trunk-loopstress: 1/24 loop,think_tok_median 1078(base 噪声带内)
 - noloopv2 canonical 三腿全 ok → ADOPT 判决已生效(见 19:15 条目)
+
+### 补记 22:20 — Muon routing-bias 监控判定为当前不适用(降级)
+复核 ctrlgate payload:训练参数 = 纯向量 bias bank,optimizer 仅 AdamW,
+backbone/router 全部 requires_grad=False——**路由权重根本不在梯度路径上,
+Muon 打翻 MoE 路由均衡的机制在 ctrlgate/loopgate 配方里无作用面**。
+engram payload 同样为矩阵级 adapter 但 router 冻结。监控项降级为:
+仅在未来引入"训练 router 本身或矩阵级 backbone 解冻"的配方时才需要,
+届时先验仍是 batch-mean 减除。不为想象中的风险写防御代码。
