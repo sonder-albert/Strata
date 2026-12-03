@@ -7322,3 +7322,16 @@ RSI 拆解(wave56 入库)证实 FP-Solve 的机制前提是原版 ckpt 的 pass-
 不是当前主路线的阻塞项。**不重新武装**(避免动在产出的 harness),但如果 quota 紧张,
 fp-solve 应该让位给 ctrlgate-v2/engram 重启。engram 训练 12-01 在 step 1220 被实例终止
 (loss 5.6 仍在下降,非收敛)——重启在案,平台=A800 或 Kaggle 余量。
+
+## 2026-12-04 wave7 三篇合并判决:Floodgates / TALA / MoLT(research/wave7-floodgates-tala-molt.md,arxiv ID 与数字已核原文)
+
+**一句话判决**(详证见报告):
+- **Floodgates(2611.33896)— defer**。与 LoopD 同族变体,唯一分叉是 drafter 读 deep(final-loop)cache 而非 shallow——这个分叉在 R=2 上恰好偏向 Floodgates(门 B 已证 deep cache 免训练 0.9537 一致率)。但顺序执行时单 loop = 50%/step,break-even 需 1.5 tok/step,输给 DFlash2。**正确归宿:mask 行并入 CB server merged-verify forward(D-cut 行宽校准机制),不是独立训练任务**。最小实验是免训练的:merged-verify 挂未训练 mask 行测 pos1/pos2 命中,死刑线=免训练命中 < DFlash2 训后 60% → 路线关闭。
+- **TALA(2611.39694)— reject(路线)/ adopt(机理证据)**。纯 from-scratch 架构(450M/20B-token),零可执行件;且 KV 压缩不在我们 DRAM weight-stream 瓶颈上(SWA ring 有界,KV 是字节清单余数)。其 memory-bank 学习实验(bank 3.412→2.512 质量不降、中间 recursion 不可删)入库为 ctrlgate/kv-remap 方向证据:**目标是压缩而非消灭,不要指望单一 pass KV 服务全部后续计算**。
+- **MoLT(2611.34923)— reject(推理+重训)/ adopt(超参)**。单遍历解码在 Inkling 同位置反馈结构上数学不成立(非工程问题);100B-token 适配差 1-2 个数量级(Kaggle 7400h≈35周,不可行)。已入库件:loop forcing 损失加权 1:2/1:4 偏置末 pass(待 ctrlgate-v2/loopgate 重启用)。**新纪律:任何"浅 pass 监督"实验必须先过梯度见证门(10-step smoke 打印 grad)——p1-weight vacuous 教训**。
+
+**"复用 deep KV"在 DRAM-bound 下到底省什么**(澄清误读):KV 读取本身既不省也不费(SWA ring 有界);真正省的是 drafter 独立 prefix 前向——但 DFlash2 独立小网络也已做到,所以相对 DFlash2 额外省的字节≈零。**它买的是接受率不是字节;接受率本身就是 DRAM 收益**(tokens-per-weight-read 是唯一杠杆),deep-KV 条件通过 +1.3× 接受率间接放大 DRAM 效率。
+
+**成本核算表(H100-bound vs DRAM-bound)**:Floodgates 7.5×/5.1× 是 A100 深循环场景,不可外推;TALA 全部收益、MoLT 推理延迟打平、batch 吞吐 1.9× 在 M1 Max 上存量为零。三篇中唯一与我们收益轴(tokens-per-weight-read)相交的是 Floodgates 的接受率杠杆。**元结论:社区 KV/深度冗余火力全部对准 R≥4 深循环模型,Inkling R=2 不在这条线上**——FlashLoop verdict 获第三、第四篇独立支持。
+
+**磁盘清理(leader 执行)**:run7/run8 已判死权重 108GB + run7 merged tmp 19GB 已删(adapter 全保留可再生),磁盘 795→676Gi 占用。System Data 488GB 的真相即研究权重积累,非系统异常。
