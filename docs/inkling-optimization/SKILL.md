@@ -7043,3 +7043,27 @@ run8-dimuon-lo mean 696.6;run8-dimuon-mid mean 642.8。**run9-step24 的 loopstr
 判决影响:strict 差距不能当作核心推理质量差距直接判负;它更像奖励/格式对齐问题。
 对部署的意义相反:如果目标是社区 nokeep strict 口径,run9 需要一条“boxed 里不要单位/百分号”
 的格式约束或后训练修正;如果目标是实际答题质量,lenient 口径下 run9-step24 与 noloopv2 并列。
+
+## 2026-12-03 23:40 — run9-step28 canonical + MoLT 差分校准(两个 subagent 交叉核查)
+
+### run9-adam-step28 GSM8K(canonical n=150,cov 1.0)
+`acc 0.9733 / strict 0.9067 / number 0.9733 / tok/s 35.2`;nonok 4/150。
+strict-miss 复算仍是格式污染主导:10 行 number-correct strict-miss,其中 8+ 行是
+`\boxed{160\text{minutes}}`/`\boxed{60\%}` 这类单位或百分号。lenient 口径 step28
+优于 step24(97.3 vs 96.7),与 noloopv2(96.7)相比答对更多,但 strict 仍落后
+noloopv2(90.7 vs 95.3),原因同样是 boxed 格式纪律。loopstress-step28 仍在跑,
+未纳入判决。
+
+### MoLT 校准最终净结论(Socrates/Darwin 交叉)
+- 一手核验保留:Inkling 是 **6 prelude + 12 core ×3 pass + 6 coda**,restart 家族,
+  无 RoPE;MoL/U-MoLT 在固定 ckpt 上结构性不可移植。
+- **重要优先级修正**:B 文曾说 MoL 对 M1 Max decode 几乎不加速,这是错的前提。
+  我们实测的 per-token 权重流 2.1-2.8GB 正是 48 次 visit 重新流 DRAM 的结果;
+  如果训练真的让 decode 少跑 pass,M1 Max 收益是**近线性的大头**,不是接近 0。
+  固定 ckpt 不能直接用的死刑不变,但 last-KV/pass-decoupling 训练的期望价值上调。
+- **MVE-0 原三臂扫描仍废止**:Darwin 的 autograd 校准成立,p1 CE 对 ctrlgate bank
+  无梯度路径;任何 loop forcing 复活都必须先换可训练面或做 grad witness。
+- 可借训练配方:loop forcing 加权思路、Qwen CT hybrid 先例(稀疏 memory 面 +
+  decoder 保留自身混合器 CT1>CT2)可服务后续 MVE-1 设计,但不是当前队列任务。
+
+校准文档已入档:`research/molt-source-dossier.md`、`research/molt-strata-adaptation.md`。
