@@ -6822,3 +6822,13 @@ DFlash2 +50.5%。**draft 对齐阶段启动时第一动作 = 复刻 iter-037 的
 ### 附带:sidecar 热替换工程(未来多域适配的参照)
 384 BF16 tensor 原地覆盖写 2.8ms、bit-exact、多 sidecar 正交共存(|cos|≤0.0091)——
 若 ctrlgate 多域并存,先测 weight-space Gram 体积再上线。
+
+### 附:draft 对齐 playbook(启动时照此执行,不用再调研)
+1. 我们 kaggle-dspark-distill/run.py 是 teacher-forced CE + linear position decay——
+   正是 Draft-OPD/2611.20205 诊断的"错误状态分布"配方,解释了 live acc/pos 0.42 崩塌。
+2. 正确配方 = NVIDIA HSM+HSGD(arXiv 2611.34092,训练-only 零推理成本):
+   HSM(hidden state mixing,自 rollout 状态分布,适合长 draft)+ HSGD(hidden state
+   gradient detach,短 draft)+ TVD++ 损失;论文 frozen-backbone MTP +52.2% 接受长度,
+   hillclimb 实测 tau 2.57→5.06/6.26。训练规模极小:54 BF16 tensor、136-138 秒、单卡。
+3. dspark 对齐完后 DFlash2 对照(hillclimb 配对 +50.5% vs v12 kernel 基线)。
+4. 验收 = live acceptance(不是 teacher-forced 离线 acc——11-30 已证明两者会反转)。
