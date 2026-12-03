@@ -7381,3 +7381,10 @@ fp-solve 应该让位给 ctrlgate-v2/engram 重启。engram 训练 12-01 在 ste
 
 `/tmp/gsm8k_bare1pass.json`(n150 canonical, INK_PASSES=1):**acc/strict/number 全部 0.0%**,79.3 tok/s。
 意义:(1) 单 pass 推理能力归零的直接证据——与 shallow-readout agreement 2.13% 互证,pass 缩减死刑的第 N 条独立证据;(2) 79 tok/s 是"砍一半 pass 买多少速度"的量化锚点:质量归零换 1.9×,不值得;(3) writeback kernel 的对照基线——writeback 臂若显著超过 0% 则"跨 pass 写回有信息"成立,若同样归零则拓扑见证的悲观分支坐实。bare2pass 在跑。
+
+## 2026-12-04 云算力三线审计终案(Turing agent,research/cloud-compute-audit.md)
+
+- **百度**:实例反复下线的根因=账号级人机验证(8407 风控),而**旧 guardian 每 40 秒一次的重启探测(昨天约 1000 次)本身就是喂风控的主因**。已杀旧 guardian,supervisor v10 节流到 30min/次。产线 CLI 终审死路(coupon/acoin 与 notebook 免费额度不互通 + 最高 paddle3.0 不满足 3.3.0 硬约束)——训练只能走 notebook 实例,A800 选型正确(52.8GB fp16 backbone,bi-v150S 32GB 装不下)。**阻塞:用户过一次网页滑块**,之后 ctrlgate-v2 从 step-1550 自动续训。
+- **魔搭**:三实例全部 Stopped——用户点"启动"后被平台自动回收;启动 API 404 + 网页 captcha 门控,不可自动化。ms-vigil4 值守健康,**用户再点一次启动后自动接管**(ctrlgate+engram 续训,NAS checkpoint 不丢)。意外收获:Colab VM 直连 modelscope.cn 60MB/s,权重分发不依赖魔搭实例存活。
+- **Colab**:今晚打通(MCP API 建 T4/cloudflared SSH/torch2.14+cu130/bnb NF4 数值正确/aria2 19.5GB 五分钟)。**核心约束:VM 寿命 12-25 分钟**(今晚死 5 次),跨代自愈已落地——watcher 自动重建+重传+partial resume(每 25 步存断点)。03:34 第 5 代重建成功,流水线 KICKED。这是免费层物理约束,能跑但断续。
+- **Tinker**:在用——run10-format 完成,验收腿排队。
