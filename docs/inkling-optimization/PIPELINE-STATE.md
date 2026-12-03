@@ -1262,3 +1262,20 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 门 B 数据 12-02 已落地但判决含义未入册,现补:rR=0.9537≥0.6 命中第一档——deep-cache
 drafting 无需训练即有预测力,Ouro 综合征不成立。详细判读在 research/floodgates-gatea.md。
 排期纪律不变(draft 最后),训练空档优先级:engram 冷启动 > floodgates LoRA。
+
+## 2026-12-03 13:00 eval 产线结构性修复波(持久化+优先级+裁剪+重投)
+
+- **orchestrator 两大结构修复**(已推送):队列持久化(/tmp/eval_orch_queue.json,重启不再
+  销毁在内存中的腿)+ dropdir 按文件名优先级插入(决策关键腿不再排在诊断尾巴后面)。
+  重启在安全边界(无 harness 子进程时)生效——orchboundary screen 已武装等待窗口。
+- **step12 诊断系 4 腿核销**(state 注记 CANCELLED,非测量):step12 早期训练噪声无判决价值,
+  收敛终点 step28 才承载 run9 判决。run7a-adam-step20 两腿保留(watcher fallback 需要)。
+- **dimuon loopstress 重投双腿入队**(50/51 优先级):serve_pool EOF-detach 修复后死锁根因
+  已消除,原 hold 理由失效。lsrepro 矩阵继续跑(raw/pooled x gen320/4096)作为独立确认。
+- **NIAH prefill 门入队**(80-niah-prefill-gate):pf1/pf2/base33 三腿对照——pf1≈pf2 判决定稿
+  后长上下文检索能力是 prefill-pass-skip 部署的最后硬门槛。
+- **LoopCD omega 网格+EFPROF encode 探针入队**(85/86 低优):w0.2/w0.8 补全网格供上游
+  提交;EFPROF 测 encode/gpu 比值裁决 INK_EARLY_FLUSH 是否值得开。
+- **adam-control step24 merge 进行中**(77740,3GB+ CPU 消耗,.tmp 已落 18.6GB 全量)——
+  adampack 链自动接 pack,之后 watcher 的 run8-adam-control 优先参照就位。
+- **dspark-distill zip 676MB 下载中**,完事自动 CPU 验收。
