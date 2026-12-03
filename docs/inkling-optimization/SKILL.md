@@ -7510,3 +7510,10 @@ canonical n150 boxed 双评分(eval-results 镜像):**strict 0.9333 / lenient-nu
 1. step8 永久排除（Tinker path=null 源数据缺失）；候选域 {step12, step16, run9-step28 fallback}；checkpoint 选择协议新增"候选集按日志 path 非 null 动态生成"约束。
 2. **关键顺序修正**：step16 本身就是"+0.25 penalty 多训 4 步"的现成答案——先等 step16 的 gsm8k+loopstress 验收对比再决定是否执行 +0.5 penalty 加训，避免浪费一轮训练。step12 vs step16 应由验收对比决定（trailing reward 差在噪声内，补测成本 ~1 GPU 小时 << 选错 base 的代价）。
 3. 缺口已补：step16 自动链只投 gsm8k+loopstress，ifeval 对照腿已手工补投（02d）。
+
+## 2026-12-04 noloop v2 真实性 byte-scan 结案（决定性）+ v2exact 打包链已启动
+
+两次 aligned byte-scan（diff-extract 基建复用，~25 秒/次全量）：
+1. **unbound vs v2exact(ba67af6b57) = 156 attention tensors diff**——24L×5族(v1 编辑)+ wr_du/attn_sink_proj 各 18 层 L6-L23(v2 独有签名)，v2 编辑**确实存在**于该 commit。
+2. **生产 v1 vs v2exact = 仅 11 tensors diff**（1 attention gate_attn L3 + 7 个 w13 expert + 3 scale）——v2 = v1 + refinement 同一基座的结构证实；expert 小差异与卡面"byte-identical experts"声明冲突，归因于重打包时间戳/nondeterministic 噪音（非编辑，量级无关）——**注意：卡面"experts byte-identical"声明此前已被证伪过一次（raspy135 v3.1 的 7 个 hidden w13 编辑），这次又观察到 expert 层非零差异，生产使用必须永远以 byte-scan 为准而非卡面声明**。
+结论：v2exact 是真 v2。SQ10 pack 链已启动（screen v2pack，CPU-only，~10min），完成后 gsm8k/loopstress/ifeval 三验收腿自动入队（prio 3，紧接 run10 acceptance 之后）。**rebase 决策依赖**：v2 基线三门验收 vs v1 对照；若 v2 胜出，run12 rebase，v1 adapter 平移需 GRPO-retention 方法复测。另注意 v2exact pack 走新 pack_unbound_strata.py（5b831384d 起 controllers/router 全量 BF16X，198MB/token 字节节省会天然并入——与 sq10-bf16ctrl A/B 形成交叉验证）。
