@@ -6995,3 +6995,40 @@ flag;只有最新时间戳确认冷却结束才 spawn。23:11 修补版调度器
 run8-dimuon-lo mean 696.6;run8-dimuon-mid mean 642.8。**run9-step24 的 loopstress 形态
 接近 noloopv2,优于 run7/run8**;但采纳判决仍等 gsm8k 150 题 canonical acc/strict,
 不把 loopstress 单独当质量证据。
+
+## 2026-12-03 23:28 — run9-step24 GSM8K canonical + MoLT MVE-0 三臂扫描废止
+
+### run9-adam-step24-gsm8k(canonical n=150,cov 1.0,真实测量)
+`/tmp/gsm8k_run9-adam-step24.json`:`acc 0.9667 / strict 0.8933 / number 0.9667 / tok/s 34.3 / 372s`。
+对照:
+- noloopv2 canonical: acc 0.9667 / strict 0.9533 / tok/s 35.3
+- base33: acc 0.94 / strict 0.653-0.693 / tok/s 40.0
+- run7-adam-step24: acc 0.98 / strict 0.8867 / tok/s 37.2
+- run8-dimuon-mid-step28: acc 0.9733 / strict 0.84 / tok/s 43.1
+
+**初步读法**:run9-step24 acc 与 noloopv2 持平,strict 明显落后 noloopv2(89.3 vs 95.3),
+但显著强于 base/run8;loopstress 长度形态接近 noloopv2。还不能判 adopt/reject,
+等 step28 双腿与后续 ifeval/长上下文证据;尤其要分清"答对"与"boxed strict 格式"
+是否被奖励口径奖励/惩罚。
+
+### MoLT MVE-0 扫描废止(Darwin autograd 校准,防止烧 quota)
+原计划按既有分析在 12-05 quota reset 后顺序跑 ctrlgate `--p1-weight ∈ {0,0.25,0.5}`。
+差分校准发现这是 **vacuous experiment**:
+
+- ctrlgate backbone 全冻结,唯一可训练面是 `PassBiasBank`;
+- message gate 只在 pass≥1 且有 messages 时触发;pass-1 无 messages,bank 第一次生效
+  在 pass-2,位于 pass-1 CE 的**下游**;
+- 因此 `loss = (1-w)*final_ce + w*ce1` 里的 `w*ce1` 项对 `bank.bias.grad` 恒为 0,
+  三臂扫描不可区分,只会污染 loss 数字。
+
+处置:已杀掉 `ctrlgate-mve0` sequencer 并写 `/tmp/ctrlgate_push_stop`;在新增
+梯度见证/上游可训练面之前,不再把 `--p1-weight` 当 loop forcing 移植证据。
+`train_ctrlgate_cloud.py` 新增的 final_ce/p1_ce 分项日志仍可保留,但语义降级为
+**shallow-readout diagnostic**,不是训练驱动项。
+
+后续若要复活 loop forcing,必须先做其中一件:
+1. 10-step grad witness 证明某个可训练面确实接收 pass-1 CE 梯度;
+2. 新增 pass-0/pass-1 上游 zero-init 控制面(不是 pass-2 message-gate bias);
+3. 或把目标改成真正跨 pass 共享参数的 memory/loop-control 接口适配。
+
+详细校准文档:`docs/inkling-optimization/research/molt-strata-adaptation.md`。
