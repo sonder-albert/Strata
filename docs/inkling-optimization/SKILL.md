@@ -6942,3 +6942,26 @@ Muon 打翻 MoE 路由均衡的机制在 ctrlgate/loopgate 配方里无作用面
 engram payload 同样为矩阵级 adapter 但 router 冻结。监控项降级为:
 仅在未来引入"训练 router 本身或矩阵级 backbone 解冻"的配方时才需要,
 届时先验仍是 batch-mean 减除。不为想象中的风险写防御代码。
+
+## 2026-12-03 22:30 — nanoattention P0 摄入测试判决:不可执行(非权重判决)
+
+两次独立尝试,nanoattention v0.3.4(56a44b9,upstream latest)在 M1 Max 32GB 上
+**首个 forward 的 waitUntilCompleted 永久挂起**(sample 栈:fm_finish → submit_command
+→ waitUntilCompleted → psynch_cvwait,cpu-time 冻结在 ~3s)。第二次用
+--prompt-tokens 128 --decode-tokens 128 --repeats 1 最小配置复现。期间 wired
+内存冲到 23GB(几乎全部是它的驱动分配,kill 后立即回落 2.5GB),触发 memwatch
+crisis cooldown,eval 队列连带停摆一小时——已修复(见 22:15 条目三连修)。
+
+**判决:nanoattention 路线在 M1 Max 不可用作参照系**。这不是对官方 DFlash2 权重的
+判决——权重是否有害的问题仍然开放。替代 P0 路径(零 GPU,本轮已启动):
+直接张量对比官方 DFlash2(incoai,dflash2-analysis/model.safetensors)与
+hf-orig/mtp.safetensors 及 pack 内嵌 dspark section。首轮事实:官方 DFlash2 是
+全新架构(attention_conv + candidate_selector + 81 tensors),与 stock MTP
+(54 tensors)只有 34 个共同命名——**它不是 stock MTP 的微调版,strata 摄入必须
+走新架构适配,不存在"同构权重直接互换"的捷径**。incoai 提供 sglang 参考实现
+(sglang_inkling_dflash2.py,143 行)作为移植规格来源。
+
+连锁处置:eval 队列在 crisis cooldown(23:01 到期)后自动恢复,run9 四条验收腿
+为第一批;28 条 cooldown 假 verdict 已从 state 清除(orchestrator 本来就会重跑
+failed,清除只是让账面对得上);memwatch kill-list 不含 nano 进程的盲区已记录,
+暂不修(nanoattention 已判死,不会再有第二个此类进程)。

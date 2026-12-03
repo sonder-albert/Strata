@@ -151,6 +151,20 @@ def run_leg(leg, st):
         log(f'{name}: wired still high after 40min wait — running anyway')
     elif waited:
         log(f'{name}: memory wait cleared after {waited}s')
+    # 2026-12-03 cooldown gate: after a memwatch intervention the pool refuses
+    # attaches for 60min. Legs spawned inside that window die in ~15s with
+    # BrokenPipe — the shim can't even attach. 28 legs were massacred in 90
+    # seconds this way (run9 acceptance included). Wait out the cooldown
+    # instead of burning verdicts; the leg ordering is unaffected because we
+    # simply sleep in place.
+    try:
+        cts = float(open('/tmp/memory_crisis.flag').read().strip())
+        remain = cts + 3600 - time.time()
+        if 0 < remain < 3600:
+            log(f'{name}: memory-crisis cooldown active, sleeping {int(remain)}s for shim gate')
+            time.sleep(remain + 5)
+    except Exception:
+        pass
     env = dict(os.environ)
     env['INK_EXE'] = SHIM
     env['STRATA_METAL_KEEPALIVE_MS'] = '0'
