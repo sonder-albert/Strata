@@ -388,6 +388,31 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         max_batch = std::max(64, batch_cap);
         use_dspark = enable_dspark && m.man.c.has_dspark;
 
+        // dspark/tap correctness guard (dspark-neon-audit.md 2026-12-04): the verify-path
+        // tap capture assumes the full pass count — tap[i] is indexed by visit position in
+        // the 48-execution unrolled loop. With INK_DECODE_PASSES/INK_PREFILL_PASSES reducing
+        // the effective passes, the final-pass tap slots silently serve STALE hidden states
+        // (captured at visit-start of a pass that now never runs) instead of erroring.
+        // Draft proposals would then be driven by stale features: still "lossless" in the
+        // spec-decode sense (verify decides), but acceptance collapses and the failure is
+        // silent. Default 3-pass configs are unaffected; reduced-pass experiments
+        // (LoopBridge interactions) must see this loudly.
+        {
+            const char* dp = std::getenv("INK_DECODE_PASSES");
+            const char* pp = std::getenv("INK_PREFILL_PASSES");
+            int reduced = 0;
+            if (dp && std::atoi(dp) >= 1 && std::atoi(dp) < m.man.c.num_passes) reduced = std::atoi(dp);
+            if (pp && std::atoi(pp) >= 1 && std::atoi(pp) < m.man.c.num_passes) reduced = std::max(reduced, std::atoi(pp));
+            if (use_dspark && reduced) {
+                std::fprintf(stderr,
+                    "[ink dspark] WARNING: reduced passes (%d < %d) leave dspark tap slots STALE — "
+                    "final-pass tap captures never refresh. Proposals are still lossless (verify decides) "
+                    "but acceptance is meaningless in this configuration. Disable draft (--draft off) "
+                    "for pass-reduction experiments, or implement pass-aware tap indexing first.\n",
+                    reduced, m.man.c.num_passes);
+            }
+        }
+
         // vocab-shortlist resolution (ink_vsl.h): env-gated, hard error on every invalid combination.
         // The runner validates against the REAL unembed row count of this weight file.
         {
