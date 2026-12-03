@@ -4,6 +4,28 @@ Updated 2026-11-30 21:50. Standing order: arch mods+adaptation → prompt/trajec
 capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 >20GB train → cloud (Kaggle now, rented platform pending); Muon everywhere.
 
+## 2026-12-03 delta (15:05, duplicate-orchestrator incident + lsrepro halt)
+
+- **双 orchestrator 事故已核销**:orchboundary 重启链把 evalorch 拉起了两次(67670/67716
+  两棵进程树),两份实例 14:38 同时恢复同一持久队列、同时跑 prio-0 的
+  run7-run7a-adam-step24-gsm8k——双份 GPU 重复工作+同一 out 文件并发写。已杀 67716 树。
+  侥幸:mc 计数器输出是终态计数,harness 原子重写,gsm8k 结果完好(acc **0.98** vs
+  base33 0.94,n=150 cov=1.0,run7a RL 无回归,+4pp)。纪律:**screen 常驻编排器重启前必须
+  先 `screen -ls` 查重**;orchestrator 本体应加单例锁(待办,非阻塞)。
+- **lsrepro 结构性误判已停手**:run_when_idle.sh 的"GPU 空闲"判据是 `/tmp/gpu_engine_lock`
+  不存在——但 serve_pool 常驻引擎**从来不用 gpu_lock**(模块注释写明原因),所以 lsrepro
+  只要看到锁不在就点火,和编排器的 prio-0 腿正面对撞:腿 A(gen=320 控制组)900s timeout
+  rc=124 NO-OUTPUT,零产出,且正是 dimuon lo/mid loopstress 两腿 rc=-15 失败的嫌疑人
+  (内存压力区双引擎 ~25GB)。已杀整树。**A-E 矩阵改期**:等 run9 判决 4 腿跑完后的空档
+  手工独占跑,且脚本需改成探测 serve_pool.sock status 而非 gpu_engine_lock。顺带一个
+  有效信号:控制组在争抢下也卡死,说明 loopstress 死锁对资源争抢高度敏感,但混杂数据
+  不能作判决依据。
+- **mmlu-sf4 翻案**:coverage 修复版下 n=500 全覆盖有效,acc 0.56 vs base33 0.576
+  (-1.6pp,noparse 184 vs 160,cap_hit 两者都 ~47-52% 同病),elapsed 5953s vs 7381s
+  (-19%)。zzn PR 证据之一已就位;编排器遇该腿会按 pre-existing coverage skip,不会重烧。
+- **run9 判决进度**:adam-step24 gsm8k ✔(0.98);adam-step24 loopstress 在跑(独占后);
+  dimuon lo/mid step28 loopstress 重投队中(50/51 优先度文件已 dropdir 注入)。
+
 ## 2026-12-03 delta (13:45, wave6 reprioritization + infra fixes)
 
 - **Literature sweep wave6** (research/survey-wave6-2026-12-03.md): TrevorS/llama.cpp-inkling2
