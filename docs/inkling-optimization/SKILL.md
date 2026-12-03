@@ -6015,3 +6015,20 @@ cap 1600 对收敛后的 adam 几乎不 binding——run9 的奖励带对正确�
 **最终裁决等 canonical**:run7a-adam vs run8-dimuon-{lo,mid} 六组 gsm8k n=150
 + loopstress 腿在 evalorch 队列中(mmlu-base33 之后)。训练侧信号强但训练
 reward 是代理指标,offline acc 才是判决。
+
+## 2026-12-03 10:10 — triton nvfp4 kernel 纸面审计:静态分析全部通过,bug 必须在真机定位
+
+对 kernel 逐行审计(scale stride、nibble 奇偶顺序、e4m3 位分解、amax/denom、写索引、
+LUT 嵌套 where)——**所有索引算术与 torch 链在纸面上完全一致**。嫌疑排除:
+- sign-extension:scale 字节 0x70-0x7d 最高位为 0,正负无差异(数值验证)
+- LUT 比率 {1.5,2,3,4,6,8,12} 覆盖全集 = E2M1 幅度两两之比 → 误读在**权重 nibble**
+  或 scale/nibble 的配对错位,不在 scale 值本身
+- safetensors dtype 已确认:w13 层 0-19 为 U8 packed(1152 宽)+ F8_E4M3 scale(144 宽),
+  loader 统一读为 uint8 原始字节,torch/triton 输入相同
+- e4m3 subnormal 常数 0.015625=2^-6 正确;exp bias 7 正确
+
+**含义**:bug 是 triton 运行时语义(类型推断/shift 行为/掩码求值顺序)层面的,
+纸面读不出来,必须在 GPU 实例上用 kernel-vs-torch 逐 tensor 对照定位。**修复任务
+移交云端 lane**(kaggle/baidu/modelscope 任一,triton 可用环境):加载真实 w13
+layer-0 tensor,单 kernel 调用对比 maxdiff,二分 nibble/scale/amax 三路输入。
+在修复前 _HAS_TRITON=False 永久有效,代价已量化(torch 链 ~135GB/s vs HBM 理论)。
