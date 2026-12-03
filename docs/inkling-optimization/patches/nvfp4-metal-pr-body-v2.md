@@ -56,7 +56,13 @@ Environment: MacBook Pro M1 Max 32GB, macOS 26.6.2, branch = upstream/main
 - MMLU canonical (n=500, mc_eval --chat 0.9 --reasoning): SQ-10+SF4TRUNK
   **0.56** vs SQ-10 base **0.576** — within the noparse noise band
   (184 vs 160), termination rate 0.524 vs 0.536. No capability regression.
-- GSM8K canonical (n=150, boxed, effort 0.9): PENDING — see Not run.
+- GSM8K canonical (n=150, boxed, chat 0.9, temp 0.6, seed 42, coverage 1.0):
+  SQ-10+SF4TRUNK **95.3% number / 70.7% strict** vs SQ-10 base
+  **94.0% / 65.3-69.3%** — no regression; strict-parse direction if anything
+  favorable (same-answer-number parity within noise).
+- Loopstress 24-prompt adversarial (same protocol): SF4 **24/24 done, 1/24
+  span32x3 loop (4.2%)**, think_tok_median 1078 — in line with the base model's
+  0-1/24 noise band on this checkpoint family.
 - P3 greedy-parity: 6/7 identical to Q8 baseline; tok/s within noise
   (32.4 vs 32.1) in the production serve build.
 
@@ -66,8 +72,7 @@ Environment: MacBook Pro M1 Max 32GB, macOS 26.6.2, branch = upstream/main
 
 **Not run:**
 
-- GSM8K canonical + loopstress on the SF4 pack: queued on the bench pipeline,
-  numbers will be posted as a follow-up comment if they land before merge.
+- ~~GSM8K canonical + loopstress~~ — LANDED before submission (moved to Passed).
 - CUDA/HIP/SYCL builds: Metal-only change, but the FMT_SF4 dispatch is in
   shared code — a CUDA build check would be appreciated in review.
 - Production SF4 attention quality: the validation pack requantizes Q8→SF4
