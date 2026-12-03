@@ -1216,3 +1216,23 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - run9 watcher 梯级修正后在线;dimuon-lo loopstress 腿跑完 + mid/adam 两腿齐即自动点火。
 - dspark-distill zip 下载中(65MB/500MB,后台)。
 - D-cut A/B 腿已入队(30-dcut-speedab),dcut-port-report.md 在仓库根。
+
+## 2026-12-03 11:45 eval 产线修复波 + draft 数据链提前锁定
+
+- **eval 队列"伪完成"事故**:orchestrator 重启失忆把 11 条未跑过的腿标记 .done
+  (aa-2/aa-3 判决腿、zzn 三条 PR 证据、dcut、40 系全灭)。全部重装弹;zzm 重复腿删 3 条;
+  zzx 诊断腿从 00- 降为 90-(原来和判决腿同优先级是 repackchain redrop 的历史错误)。
+- **/tmp 清剿根因坐实 + 三层防线**:macOS 静默清剿 /tmp 数天以上文件是输出蒸发的另一半
+  根因。orchestrator 腿完成即镜像 eval-results/(commit 521a27013)、18 个幸存结果抢救入库、
+  evalrestorer screen 常驻回填。血泪纪律扩充:重启恢复队列前必须验证产出存在。
+- **nvfp4 PR #7458 rebase 推送**:落后 upstream 308 commits 已追上(cherry-pick 干净,
+  ninja 36/36 构建过,force-with-lease 安全推 f28e00e74)。PR 留言记录 rebase+bench 证据计划。
+  邮件里 PR failed 全是陈旧 CI 噪音(标题格式问题早已修复),当前 CI 全绿。
+- **hybrid 腿死刑救回 + 磁盘再止血 17.5GB**:zzn-hybrid 指向 17.5GB 不可加载 pack(结构性
+  abort 预定)——先挂起、repack 转码 10.4GB、删原始件、自动改写配置以 25- 归队,全链自动完成。
+  磁盘回到 199GB 空闲。剩 3 个 17.5GB unloadable(run5-noloopv2/unbound-run5/unbound-v3)
+  指纹互异,角色核对后排队同样处理。
+- **draft 重训数据零成本搭车**:wave53 核心修复(自生成数据)所需 tap 采集注入 harvest 腿
+  (INK_TAPDUMP 环境变量)——同一 GPU 通行同时产轨迹+重训原料,省掉一整轮采集。
+  tapdump_to_windows.py 落地(commit 952016f35):serve 模式无 meta 的行流用 pos 回绕检测
+  重建序列边界(并行交错只暂停不倒带),selftest PASS。
