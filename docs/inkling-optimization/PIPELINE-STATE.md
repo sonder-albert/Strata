@@ -4,6 +4,18 @@ Updated 2026-11-30 21:50. Standing order: arch mods+adaptation → prompt/trajec
 capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 >20GB train → cloud (Kaggle now, rented platform pending); Muon everywhere.
 
+## 2026-12-03 delta (15:35, lane 修复三连)
+
+- **魔搭 vigil 通知轰炸修复**:重启链每 ~30min 重置 vigil 内存态,`notified_stopped` 归 False
+  重新发 osascript——用户机器上表现为随机弹"激活"通知。已持久化 flag 到
+  `/tmp/ms_vigil_notified_stopped`,一个停止周期只提醒一次,Running 恢复即清除。vigil 已重启生效。
+- **百度 guardian 退避从未触发的第二层 bug**:`errorCode=8407` 在 traceback **末尾**,
+  而检测扫的是截断 160 字符的 msg——15:26-15:28 guardian 仍以 40s 间隔 hammer 风控接口
+  (全程累计 1761 次 INSTANCE DOWN)。已改为扫完整 stderr;重启后立即进入退避态
+  (5/15/30min 指数)。**百度 lane 的唯一前置仍是用户过滑块**。
+- **mock 回归 78/78 全绿**(ngram-mod 通道合入后首次全量),eval orchestrator 单例守护生效。
+- **磁盘水位**:173Gi 可用(早前 20G 告警已不成立),step28 repack 不再紧迫,eval 腿已核销。
+
 ## 2026-12-03 delta (15:25, loopstress 死锁终审 — 真凶是 pool EBADF 级联,不是引擎)
 
 - **死锁终审(决定性证据链)**:此前归因"loopstress gen4096 死锁"实际是 serve_pool 的
