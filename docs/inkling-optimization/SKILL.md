@@ -7440,3 +7440,7 @@ nanoattention `305cb37` 修的竞态在我方当前实现**不成立**:`forward_
 ## 2026-12-04 ifeval effort-sweep 首读数:effort 0.3 对约束任务零收益(逐行配对证据,n100 共同行)
 
 eff03 已完成(strict 19.0%/n100),与 canon base 逐行配对(同 100 行):base-only 通过 = 0,eff03-only 通过 = 1,both=18,neither=81——**effort 0.3 与 effort 0.9 在 ifeval 严格准确率上逐行等价**。失败病理签名:base 26% 重复环 / 40% cap-out(1280 顶格);eff03 降到 12% / 19%——**失败模式确实从"反刍"变成"别的",但通过率一动不动**:环路反刍不是约束失败的原因,而是约束失败后思考不收口的症状。对 run11 的校准含义(重要,否定性证据):**如果 effort 0.3 这种全局降思考手段都治不了 ifeval,靠 post-train 缩短思考大概率也治不了**——run11 的真实机制必须是"学会遵守约束"(H4 约束池满足率是更诚实的先行指标),H1(ifeval strict +8pp)达标难度上调。effort05/07 仍在跑,若出现非单调反转(比如 effort05 显著高于 base)再修正此结论;当前证据方向:**effort 轴对 ifeval 是死轴**。
+
+## 2026-12-04 InkSplash 归因预备:ANE split 是 prefill-only 部件,不能解释 decode 差距(静态阅读 internals.md 结案)
+
+查 hyper:「inksplash 67-71 vs 我们 31-42 是否因为它用了 Neural Engine?」——**否,至少不是直接原因**。inksplash 的 ANE split(`--ane-ffn-share`)只接管 prefill 的 dense FFN 块:IOSurface 双缓冲、共享事件排序、chunk≥256 行才配对,M1 Max 上 2048-row prefill 9.13s→7.45s(最好配对比,~1.2×)——**MoE targets、mixer、decode 全留在 GPU**(原文明确:"MoE targets, the mixers and decode stay on the GPU")。Inkling 2 Mini 是 MoE,ANE 能吃的只有 dense trunk 那一小部分,且 decode 完全不在其路径上。所以 1.6-2× 的 decode 差距的归因候选收敛到:(a) Apple7/8 专用 kernel 算术路径(paperniuk 证据,M1/M2 与 M3+ 的 simdgroup 几何/占用率特性不同);(b) verify 窗口的行宽摊销与串行空洞治理(21% 小 kernel 链);(c) 位宽格式(mlx 4bit vs 我们 SQ-10 的字节流差异)。ANE 部分对 CB server prefill 吞吐方向是**远期可借部件**(dense trunk prefill offload),但不进当前 decode 攻坚队列。
