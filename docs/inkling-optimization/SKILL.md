@@ -7431,3 +7431,8 @@ commit c61e2774a:`ink_moe_gu_sk23_mma`/`ink_moe_dn_sk23_mma`(+382 行,ink_metal_
 ## 2026-12-04 dcut A/B 假失败平反 + 重排队
 
 12-03 17:18/17:43 的 gsm8k-dcut-on/off-speedab 两腿 15 秒即死(rc=1,BrokenPipe)——复盘确认是 memwatch 内存危机冷却窗内 shim 拒连的已知 massacre 模式(orchestrator 注释自证),**不是 dcut 功能失败**(mock 回归 27/27 含 DCutAdaptiveDepth 全过)。已重排队为 35-dcut-speedab-retry.json。提醒:A/B 死亡时间 <30 秒且双腿同时死 = 基础设施屠杀指纹,不是被测变量。
+
+## 2026-12-04 d2gate 竞态审计结案(Nash agent,research/d2gate-race-audit.md):当前 SAFE,未来流水线化有前置义务
+
+nanoattention `305cb37` 修的竞态在我方当前实现**不成立**:`forward_batch` 返回前 `run_graph` 必然 waitUntilCompleted(mtl_rt.mm:517),logits/argmax/margins 在 epilogue memcpy 进 caller 私有内存(ink_metal_runner.h:4159/4162/4473);merged-verify 消费循环内的 repair forward 覆写 `b_logits` 也无害(后续 slot 读的都是 verify 时已拷出的 host 副本)。唯一异步通道 run_graph_async 在 inkling2 零调用。
+**但 buffer 复用模式与 nanoattention 同型**(单份 b_logits/b_argmax/bd_fk_out 就地覆写无 ring)——竞态只是没有异步提交者去触发。**登记为 single-sync pipelining 的前置义务:落地流水线化时必须同步实现 d2Keep 式 host 拷贝或 double-buffer,回归哨兵=INK_VERROW_DUMP/--spec-check 的非确定性失败**。审计方法学注:这类"未来才发作"的竞态用静态分析能结案是因为当前同步点可枚举,引入 async 后必须重审。
