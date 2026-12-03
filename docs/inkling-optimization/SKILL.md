@@ -5975,3 +5975,20 @@ NAS/repo,零损失。这个纪律已经被验证是值得的。
 [1500,3000) **0.17**;correct mean 536 vs wrong mean 1799 tok。超过 1500 token 的
 "长思考"全是退化不是深思——think_tok 反崩溃带从 [1500,3500] **重新校准为
 [400,1500]**(细节见 run9/DESIGN.md 08:55 addendum)。旧带保护的正是失败沼泽。
+
+## 2026-12-03 09:10 — 磁盘清理 44GB + distill_windows.npz 本地存活的修正
+
+**清理(30Gi→74Gi 可用)**:sq10-dsparkdistill.strata + sq10-dsparkft.strata
+(19.6GB,v1 distill 双 dead 判决,wave16f 终审 39.4% vs 62.7% 不转正)、
+TML-d24-varloop-research-IQ4_NL.gguf(16GB,nokeepai 官方发布可随时重下)、
+dspark-distill-harvest/distill_windows.npz(7.5GB,与 distill-sq10/ 逐字节相同
+cmp 验证,重复副本)、hf-unbound/mtp.safetensors.aria2(断点续传残留)。
+
+**修正昨天 handoff 的错误**:`distill_windows.npz`(engine tap golden,7.5GB)
+**本地有两份完整副本**——distill-sq10/ 与 dspark-distill-harvest/  cmp 逐字节
+一致。云端训练重启时**不需要重新生成**,relay 上传即可。engram tap 门禁资产零损失。
+
+**保留审计**:run5/7/8 全部 21 pack(判决腿排队中,删了等于烧掉 Tinker 训练
+成本)、engram-hy4-fp16 30GB(实例死亡的重建成本,HF 重下 4h+)、hf-unbound/
+hf-noloop-v2/hf-orig 56GB(转换源,repack/q10 定制的原料)、bf16ctrl(wave31c
++1~1.3% tok/s 判决腿未跑)。
