@@ -6161,3 +6161,25 @@ Stopped,等用户控制台点 GPU 行启动。keepalive 从今早 10:24 才存�
 
 **注意**:/tmp 里 ifeval_hybrid.json/ifeval_unbound.json 是 n150 的非 canonical
 老产物(与 zzn 腿要的 n541 canonical 不同规格),不能复用——zzn 三腿照跑不跳过。
+
+## 2026-12-03 11:55 — loopstress-lo 腿死锁事故:引擎 CPU 冻结假活,拆穿+重配重投
+
+**事故解剖(完整证据链)**:loopstress-lo-step28 腿 40 分钟无输出。三角测量:
+- 引擎(pid 46264)CPU TIME 冻结在 4:25 三次采样不动,主线程 cvwait 在
+  ServeInput::wait_next——**根本没收到 GENERATE,在睡大觉**
+- harness(pid 55321)CPU 0%,readline 等输出
+- shim(pid 55354)recvfrom 等池子
+- 池子探针报 engine_alive=true dirty=false(心跳活着≠在工作)
+GPU Device Utilization 显示 8-11% 是误导(其它系统进程)。
+
+**与 wave28b niah 哑弹同型升级**:那次是槽位不释放引擎空等,这次是工作根本没
+到达引擎。沉默死锁的共同特征:**三方各自等待,无一方报错**。CPU TIME 冻结采样
+(ps -o time 两次取差)是最快的拆穿手段,比 strace/dtruss 便宜。
+
+**处置**:kill 腿(rc -15 记 failed,正确定义),GSM8K_MAXCTX=4096 注入(排除
+ctx2048 撞墙变量)+ INK_TRAJ_LOG 进度可视 + cap 降至 60min,05- 优先级重投,
+排在 aa-2 之后 aa-3 之前。如果重投后再冻结=引擎 serve 路径真 bug,单独立项。
+
+**教训**:池子 status 探针的 engine_alive 只是进程存活,不代表在工作。后续应该在
+池子里加 fwd 计数(转发过的 GENERATE/DONE 数)进 status 应答——零成本,下次直接
+分辨"没收到"vs"收到了没干"。
