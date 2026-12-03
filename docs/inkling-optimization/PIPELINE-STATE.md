@@ -1236,3 +1236,23 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
   (INK_TAPDUMP 环境变量)——同一 GPU 通行同时产轨迹+重训原料,省掉一整轮采集。
   tapdump_to_windows.py 落地(commit 952016f35):serve 模式无 meta 的行流用 pos 回绕检测
   重建序列边界(并行交错只暂停不倒带),selftest PASS。
+
+## 2026-12-03 12:35 serve_pool EOF-dirty-detach 根因修复 + ifeval 死锁复盘
+
+- **根因坐实**:`handle_client` 把任意连接(含只读 status 探针)的 EOF 当作活跃会话 dirty
+  detach → kill_engine 杀引擎 → harness/shim/pool 三方沉默死锁。12:12:27 自己的探针当着面
+  杀了 ifeval 引擎,签名与 loopstress 两腿完全一致。修复 0e489c82b 已推送:
+  非 owner 连接 EOF/stdin/detach 不再影响会话;引擎 reader 退出主动关 client 连接(fail-fast)。
+  mmlu-sf4 腿运行中探针实测零干扰,token 流不断(stdout_age=0)。SKILL.md 有完整复盘。
+- **zzn-hybrid 腿救活**:orchestrator 内存里冻着 repack 前的旧路径,symlink
+  x-base-trunk-unbound-exp.strata → -sq10repack.strata 救回;ifeval/mmlu hybrid 已重新入队(25-),
+  ifeval-base 重投(21-)。
+- **lsrepro 矩阵实验已武装**(screen lsrepro):GPU 一空自动跑 A-E(gen320/4096 × temp0/0.6 ×
+  raw/pooled),裁决 loopstress 死锁是 EOF-bug 单因还是还有引擎状态腐蚀第二层。
+  结果落 /tmp/reuse_repro/results.log。
+- **eval 队列现状**:mmlu-sf4 在跑(12:26 起,nvfp4 PR mainstream bench 证据腿);后续队列
+  = zzn 系列 → aa-3 adam → dcut-speedab → 40 诊断系 → redrop 的 hybrid/ifeval-retry。
+  run9watcher 仍等 dimuon 双腿(loopstress 被死锁阻塞,lsrepro 裁决后重投)。
+- **dspark-distill zip 622MB 下载中**,完事自动 CPU 验收(对照 before [0.42,0.33,0.24])。
+- **魔搭 vigil 在线**,实例 Stopped 等用户点 GPU 启动;BOOT 顺序已修正为 ctrlgate v3 先、
+  engram v4 后。Kaggle 周配额 12-05 重置,watchdog 自动重推。
