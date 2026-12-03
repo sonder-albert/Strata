@@ -6496,3 +6496,62 @@ IOAccelerator wired 释放又滞后——后续腿一加载就撞上 24GB abort 
    之后**(engine_alive==false 且 wired<5GB)。
 3. 编排器的 MEMORY ABORT 这次**正确履行了看门狗职责**——如果让腿硬跑,撞上的
    就是系统级 watchdog 重启而不是进程级 abort。这是设计在保护我们,不是误报。
+
+## 2026-12-03 17:50 — ★LoopDelta-TQ 判决翻案:跨 pass KV 高相关属实,KV delta 压缩方向成立
+
+**背景**:wave-12 探针 (/tmp/crosspass_probe_report.json) 测得跨 pass Key cosine
+0.004-0.028(接近零相关),据此倾向把 loop-delta KV 压缩判死在 stock ckpt 上。
+Squidling (github.com/mediocredev/squidling 系仓,native CUDA engine for Inkling)
+README 声称 L11/L17 full-attention 跨 pass K cosine +0.86..+0.94(+6-9.2dB 预测增益),
+并据此实现 LoopDelta-TQ:pass-0 anchor 存 4-bit TQ4、pass-1/2 存 2-bit Lloyd-Max delta,
+端到端实测 96.2% top-1 / KL 6.7e-3(真实模型 validate)。
+
+**wave-12 探针的两个配对 bug(都已实锤)**:
+1. strata INK_KV_DUMP 的 manifest 'visits' 是 48-visit 调度的 visit index,
+   不是 KV-pool slot;`phys` 字段是 SWA/global 分池的 slot 号(两套独立编号),
+   probe 脚本拿它 mod-12 配对纯属碰巧。
+2. 旧 dump 的 (5,29) pair 实际是 L11-pass0 对 L17-pass1(**不同层**),
+   (0,24) 是 L0 对 loop-core 的某个 SWA 层(也不同层)——跨层 cosine≈0 是平凡事实,
+   与跨 pass 复用性毫无关系。
+
+**修正配对后的实测**(/tmp/xpass_pair_probe.py + /tmp/kvdump_xpass,
+pos=100、512 截断到 prompt 长度,q10.strata stock ckpt,temp 0.6 gsm8k 前 3 题):
+| pair | K cos | V cos | K alpha | K resid-var | 预测增益 |
+|---|---|---|---|---|---|
+| L11 p0→p1 | **+0.9596** | +0.8986 | 0.959 | 0.0786 | **+11.05 dB** |
+| L11 p1→p2 | **+0.9553** | +0.7840 | 0.955 | 0.0864 | +10.63 dB |
+| L11 p0→p2 | +0.9179 | +0.7360 | 0.917 | 0.1558 | +8.07 dB |
+| L6-SWA p0→p1 | +0.5534 | +0.8177 | 0.581 | 0.6683 | +1.75 dB |
+| L6-SWA p1→p2 | +0.8714 | +0.9139 | 0.877 | 0.2354 | +6.28 dB |
+| CTRL 跨层对照 | +0.0138 | -0.0308 | — | 0.9928 | +0.03 dB(噪声基线确认) |
+
+**判决:CONFIRMED,且比 Squidling 声称的更强**(0.94-0.96 vs 他们 0.86-0.94;
+可能因为他们混合了 L11+L17 或测量条件不同;SWA 层 p1→p2 也高达 0.87)。
+跨层对照 +0.01 确认探针本身 sane,高相关不是测量伪影。
+
+**工程含义(重要性排序)**:
+1. **full-attention KV 是长上下文唯一无界增长项**:SWA 层封顶 1024 窗口,
+   8 个 global-visit KV (L5/L11×3/L17×3/L23) 每 token 32KB(fp16),
+   16K ctx=512MB/step(≈5% 权重流量,可忽略),**64K=2GB、1M=32GB(不可行)**。
+   → KV 压缩的收益拐点在 ~32K ctx 以上,短上下文下权重流量依然主导(decode 91%
+   是权重)。优先级:这是"长上下文能力"解锁项,不是短上下文 decode 提速项。
+2. **LoopDelta-TQ codec 值得 Metal 移植**:pass0 anchor 4-bit + pass1/2 2-bit delta,
+   平均 3 bit/elem(5× 压缩)。Squidling 已在 CUDA 上证明 top-1 96.2% 不掉点。
+   参考实现 native/src/kernels/common/loopdelta.cuh(仓在 /tmp/squidling-ref,
+   FWHT rotated space + Lloyd-Max codes + per-row half2(alpha,delta_scale))。
+3. **SWA 层 KV 不值得压**(窗口封顶 1MB 量级);但 L6-SWA p1→p2 0.87 cosine 暗示
+   SWA 跨 pass 复用/cache-transfer prefill 也有戏(与 wave-7 cache-transfer
+   prefill 线索汇合:pass2/3 只算 KV 投影可省 TTFT)。
+4. **V 的 cosine(0.74-0.90)低于 K(0.92-0.96)**,codec 里 V 需要更高比特或
+   独立标定——Squidling 的实现对 K/V 一视同仁,这可能是他们 KL 6.7e-3 的主要来源,
+   Metal 版有超越空间。
+5. 训练侧 MoLA/MoLT(Galileo 在调研)与推理侧 delta codec **不冲突、可叠加**:
+   训练把相关性推向 1.0,codec 把残差压得更小。
+
+**下一步**:离线 python 复刻 LD2 codec + 在 dump 的 KV 上测重构误差对 attention
+输出的扰动界(不需要 GPU);若界可接受,列入 nvfp4 PR 之后的下一个 Metal kernel 候选。
+**注意原 verify 约定**:端到端必须跑 spec-check/gsm8k bitwise 路径,不能只看 codec 重构误差。
+
+**方法论教训(血泪)**:配对类探针必须内置 sanity control(本次跨层对照+0.01
+救了整案——没有它无法区分"真零相关"和"配对错误");**vengine 的 visit/phys/slot
+三层编号必须在 dump 工具里直接落盘到 manifest**(本次已浪费一轮取证)。
