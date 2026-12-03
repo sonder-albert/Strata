@@ -4,6 +4,32 @@ Updated 2026-11-30 21:50. Standing order: arch mods+adaptation → prompt/trajec
 capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 >20GB train → cloud (Kaggle now, rented platform pending); Muon everywhere.
 
+## 2026-12-03 delta (13:45, wave6 reprioritization + infra fixes)
+
+- **Literature sweep wave6** (research/survey-wave6-2026-12-03.md): TrevorS/llama.cpp-inkling2
+  promoted to P0 reference implementation (n-gram+k3 DSpark 113.3 tok/s bitwise-consistent,
+  MXFP8 experts bitwise-lossless, 3541->2105 dispatches/step, public abandoned-list).
+  Kant mining agent dissecting for portable TOP5. New ADOPT-tier training-free methods:
+  LoopAhead, LoopFill, RIVET (MoE expert pruning — first to hit our exact bottleneck).
+  Training side: ELGO + Shallow-Training-Deep-Gains adopted into RL planning.
+- **forward_batch counting-sort** (dd192d55b): per-step unordered_map+vector heap churn
+  eliminated; deterministic ascending-slot order; mock 75/75 PASS. Measured ceiling:
+  host encode is only 4.7% of wall — the larger per-Dispatch args churn is NOT worth
+  a template-cache rework while GPU is 94% busy.
+- **eval_orchestrator model-existence defer gate**: legs whose model pack has not
+  landed defer to queue tail instead of burning failure verdicts.
+- **run8-adam-control-step24 repack gap fixed**: packwatch enqueued eval legs pointing
+  at the 17.5GB structurally-unloadable raw pack; repack_chain.sh v2 list missed it.
+  dropdir rewritten to -sq10repack + repack24 screen armed (waits for step28 merge RAM
+  window). NEW RULE: no pack may enter eval queues unless it is on the repack list.
+- **Baidu A800 guardian captcha backoff**: errorCode 8407 risk-control — guardian had
+  been hammering restart API every 40s since 07:00 (~1000 failures), feeding the
+  risk-control. Now exponential backoff; USER ACTION NEEDED: slide the verification
+  puzzle on aistudio.baidu.com once, then the ctrlgate v2 training (stalled at step
+  50, loss 8.46->8.41) can resume. NOTE: the "TRAINING_COMPLETE" watch message was a
+  FALSE POSITIVE — it detected the v1 adapter path, v2 never passed step 100 so no
+  checkpoint was saved; restart loses nothing.
+
 ## 2026-12-02 delta 5 (14:30, afternoon corrections + measurements armed)
 
 - **Acceptance-to-wallclock myth busted and documented** (wave16d/16e): ctrlgate's
