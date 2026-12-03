@@ -1904,6 +1904,8 @@ kernel void ink_router_topk8_plan_m1(
         meta[5] = 72u;  meta[6] = 8u; meta[7] = 1u;   // 16-row/TG (sf4 gu, mx8 dn)
         meta[8] = 36u;  meta[9] = 8u; meta[10] = 1u;  // mm tiles / 32-pair/TG
         meta[11] = 36u; meta[12] = 8u; meta[13] = 1u; // 32-pair/TG (sf4 dn)
+        meta[14] = 9u;  meta[15] = 8u; meta[16] = 1u; // 128-col/TG MMA gu (ink_moe_gu_sk23_mma)
+        meta[17] = 9u;  meta[18] = 8u; meta[19] = 1u; // 256-col/TG MMA dn (ink_moe_dn_sk23_mma)
     }
     for (uint i = tid; i < 9504u; i += 128u)   // 132 counters + park[128*72] slots (#megakernel v2)
         atomic_store_explicit(&done[i], 0u, memory_order_relaxed);

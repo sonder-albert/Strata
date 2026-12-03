@@ -3368,6 +3368,8 @@ kernel void ink_moe_plan(
         meta[5] = 72u;  meta[6] = n_uniq; meta[7] = 1u;   // 16-row/TG (sf4 gu, mx8 dn)
         meta[8] = 36u;  meta[9] = n_tiles; meta[10] = 1u; // mm tiles
         meta[11] = 36u; meta[12] = n_uniq; meta[13] = 1u; // 32-pair/TG (sf4 dn)
+        meta[14] = 9u;  meta[15] = n_uniq; meta[16] = 1u; // 128-col/TG MMA gu (ink_moe_gu_sk23_mma)
+        meta[17] = 9u;  meta[18] = n_uniq; meta[19] = 1u; // 256-col/TG MMA dn (ink_moe_dn_sk23_mma)
     }
     for (uint i = e; i < 9504u; i += 128u)   // 132 counters + park[128*72] slots (#megakernel v2)
         atomic_store_explicit(&done[i], 0u, memory_order_relaxed);
@@ -4252,6 +4254,386 @@ kernel void ink_moe_dn_sk23_mm(
     uint tid  [[thread_index_in_threadgroup]]) {
     ink_moe_dn_sk23_tile(sec4, ex, topk_w, uexp, uoff, ucnt, pair_list, meta, h_act, y_pairs,
                          sec4_1, sec4_2, sec4_3, int(tgp.y), int(tgp.x), tid);
+}
+
+// ============================================================================
+// simdgroup-MMA expert GEMM (INK_MOE_MMA=1, verify/decode rows-unified plane)
+// Design: docs/inkling-optimization/research/mma-verify-port-design.md
+//
+// Numerics contract (the whole point of these kernels):
+//   * Output element (token row, expert column) is a fixed-ordered chain of
+//     simdgroup_multiply_accumulate ops over ascending K. The chain does NOT
+//     depend on how many tile rows are live: padding rows are zero-filled and
+//     fragments have no cross-row data path, so rows=1 (no-spec decode) and
+//     rows=2..8 (verify) produce BIT-IDENTICAL per-row expert outputs.
+//   * These bits are NOT the old GEMV bits (different reduction tree + fp16
+//     activation quantization). That is by design: the env-gated plane is
+//     self-consistent, not bitwise-equal to the default plane.
+//   * Weights enter fragments losslessly: sk2/sk3 lattice values are exactly
+//     representable fp16; the per-64-column scale (fp16 block scale x byte/255)
+//     is applied in fp32 at fixed group boundaries (every 2 K-steps = 64 cols),
+//     never folded into the fp16 fragment values.
+//   * K-order and group-fold order are compile-time constant loop nests with
+//     no data- or shape-dependent branching, so every (row, col) is the same
+//     arithmetic regardless of M, expert, or tile position.
+//
+// sk2/sk3 byte layout (verified against sk_w13_chunk_mm):
+//   superblock = 256 input columns: fp16 block scale @0, 4 group bytes @2..5,
+//   payload @6. value index pos in [0,256): j = 8*(pos/8), e = pos%8;
+//   payload byte pair (j/4, j/4+1) -> kS2Lut lo/hi 4-tuples;
+//   sk3 hi byte at payload[64 + j/8], lo nibble for first 4, hi nibble for last 4.
+//   group byte g = pos/64, eff = fp32(fp16 scale) * (byte/255) in fp32.
+// dn rows are packed two-per-strided-body: output row 2rp covers K 0..575 in
+//   superblocks 0..4(first half), row 2rp+1 covers K 576..1151 in the same 9-SB
+//   stride (sk_w2_paired2's unit interleave). Global k maps 1:1 to (parity, unit).
+// ============================================================================
+
+// Decode the 8 lattice values (no scale) of one 8-wide group into threadgroup half8.
+// pos8 = first position of the 8-group within the 256-position superblock.
+// Derivation: the original unit mapping j = (g<<6) + ((u&7)<<3) with u = pos/8,
+// g = pos/64 collapses to j = pos & ~7 for every pos in [0,256) — i.e. the 8
+// consecutive inputs of one group ARE 8 consecutive positions. Byte pair and
+// hi-nibble indexing below are exactly sk_w13_chunk_mm's.
+template <int F>
+static inline void mma_sk_decode8(device const uchar* pay, int pos8, threadgroup half* dst8) {
+    const int j = pos8 & ~7;
+    const uchar2 p = uchar2(pay[j >> 2], pay[(j >> 2) + 1]);
+    uint h = 0;
+    if (F == 3) h = uint(pay[64 + (j >> 3)]);
+    half4 v0, v1;
+    if (F == 2) {
+        v0 = kS2Lut[p.x];
+        v1 = kS2Lut[p.y];
+    } else {
+        v0 = kS2Lut[p.x] + kS3Hi[h & 15u];
+        v1 = kS2Lut[p.y] + kS3Hi[h >> 4];
+    }
+    dst8[0] = v0.x; dst8[1] = v0.y; dst8[2] = v0.z; dst8[3] = v0.w;
+    dst8[4] = v1.x; dst8[5] = v1.y; dst8[6] = v1.z; dst8[7] = v1.w;
+}
+
+// fp32 effective scale of the 64-column group covering global k, for one weight row.
+// rowbase = start of the row's superblock chain, sb_bytes = codec superblock size.
+static inline float mma_sk_eff(device const uchar* rowbase, int sb_bytes, int k) {
+    const int sbi = k >> 8, pos = k & 255, g = pos >> 6;
+    device const uchar* blk = rowbase + (size_t)sbi * (size_t)sb_bytes;
+    return float(as_type<half>(ld16(blk))) * (float(blk[2 + g]) * (1.0f / 255.0f));
+}
+
+// Lane map of Apple's simdgroup 8x8 fragment, identical to ink_linear_*_mm8 usage:
+// lane covers rows/cols (fm, fn) and holds elements at (fm, fn) and (fm, fn+1)
+// in thread_elements()[0/1]. A = activations [rows x 8], B = weights [cols x 8]
+// loaded transposed so C = A * B^T lands (row, col) in the fragment.
+struct InkMmaLane {
+    uint fm;
+    uint fn;
+};
+static inline InkMmaLane ink_mma_lane(uint lane) {
+    const uint qid = lane >> 2;
+    InkMmaLane l;
+    l.fm = (qid & 4u) + ((lane >> 1) & 3u);
+    l.fn = (qid & 2u) * 2u + (lane & 1u) * 2u;
+    return l;
+}
+
+// gate/up + SITU MMA tile. grid = (9, n_uniq): each TG = 1 expert x 128 output
+// intermediates; each of the 8 simdgroups owns 16 output columns, computing BOTH
+// the gate and the up projection for them (2 col-fragments each) so the SITU
+// epilogue closes in registers with no cross-simdgroup exchange.
+// Weight rows in the SQ-10 sk layout: gate row = 2*outcol, up row = 2*outcol + 1,
+// rows chained at gu = body + 2304 with stride 9*SB.
+// sW layout per step: 256 weight-rows x 32 halves, row index wr =
+//   sg*32 + ((cf<2) ? (cf*8 + c) : (16 + (cf-2)*8 + c)) for column c in [0,8) of
+//   that fragment... in practice staging iterates rows directly (see loop).
+kernel void ink_moe_gu_sk23_mma(
+    device const uchar* sec4        [[buffer(0)]],
+    device const InkExpertDev* ex   [[buffer(1)]],
+    device const float* x_in        [[buffer(2)]],
+    device const int* uexp          [[buffer(3)]],
+    device const int* uoff          [[buffer(4)]],
+    device const int* ucnt          [[buffer(5)]],
+    device const int* pair_list     [[buffer(6)]],
+    device const uint* meta         [[buffer(7)]],
+    device float* h_act             [[buffer(8)]],
+    device const uchar* sec4_1      [[buffer(9)]],
+    device const uchar* sec4_2      [[buffer(10)]],
+    device const uchar* sec4_3      [[buffer(11)]],
+    uint2 tgp [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    const int y = int(tgp.y);
+    if (y >= int(meta[0])) return;
+    const uint sg = tid >> 5, lane = tid & 31;
+    const int e = uexp[y], off = uoff[y], n = ucnt[y];
+    const InkExpertDev ed = ex[e];
+    if (ed.gu_code != 2 && ed.gu_code != 3) return;   // host gates homogeneous sk layers; mixed layers never dispatch here
+    const int F = int(ed.gu_code);
+    constexpr int SB3 = 102, SB2 = 70;
+    const int SBb = (F == 3) ? SB3 : SB2;
+    const size_t rowb = 9ul * (size_t)SBb;
+    device const uchar* body = ink_sec4_ptr(ed.chunk_idx, sec4, sec4_1, sec4_2, sec4_3) + ed.body_off;
+    device const uchar* gu = body + 2304;
+    const bool is_sk_dn = (ed.dn_code != 15 && ed.dn_code != 16 && ed.dn_code != 20);
+
+    const int colbase = int(tgp.x) * 128 + int(sg) * 16;   // this simdgroup's first output column
+    const InkMmaLane lm = ink_mma_lane(lane);
+
+    threadgroup half sW[256 * 32];
+    threadgroup half sA[16 * 32];
+    threadgroup uint s_pid[16];
+
+    for (int t0 = 0; t0 < n; t0 += 16) {
+        const int mm = min(16, n - t0);
+        if (tid < 16u) {
+            s_pid[tid] = (int(tid) < mm) ? uint(pair_list[off + t0 + int(tid)]) : 0u;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        const uint my_pid = s_pid[lm.fm < 8 ? lm.fm : lm.fm];  // rows addressed per-fragment below
+
+        // fp32 group-folded totals: [cf 0..3][rf 0..1][element 0..1]; rf indexes the two
+        // 8-row fragments (rows 0-7 / 8-15 of this 16-row tile), cf 0,1 = gate col frags,
+        // cf 2,3 = up col frags of the SAME output columns as cf 0,1.
+        float tot[4][2][2] = {};
+        simdgroup_float8x8 acc[4][2];
+        for (int cf = 0; cf < 4; ++cf)
+            for (int rf = 0; rf < 2; ++rf)
+                acc[cf][rf] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+
+        for (int step = 0; step < 72; ++step) {
+            const int k0 = step * 32;
+            // ---- stage weights: thread tid owns weight-row wr = tid; rows 0..255 cover
+            // 8 sgs x (16 gate rows + 16 up rows). row wr decodes the 32 k of this step.
+            {
+                const int wr = int(tid);
+                const int wsg = wr >> 5, wr_in = wr & 31;
+                const bool is_up = wr_in >= 16;
+                const int col_in_sg = (wr_in & 15);
+                const int outcol = int(tgp.x) * 128 + wsg * 16 + col_in_sg;
+                const int wrow = 2 * outcol + (is_up ? 1 : 0);
+                device const uchar* rp = gu + (size_t)wrow * rowb;
+                threadgroup half* dst = sW + wr * 32;
+                for (int kk = 0; kk < 4; ++kk) {
+                    const int k = k0 + kk * 8;
+                    const int sbi = k >> 8, pos = k & 255;
+                    device const uchar* pay = rp + (size_t)sbi * (size_t)SBb + 6;
+                    if (F == 3) mma_sk_decode8<3>(pay, pos, dst + kk * 8);
+                    else        mma_sk_decode8<2>(pay, pos, dst + kk * 8);
+                }
+            }
+            // ---- stage activations: rows 0..15 x 32 k, zero padding past mm.
+            for (int idx = int(tid); idx < 16 * 32; idx += 256) {
+                const int r = idx >> 5, c = idx & 31;
+                if (r < mm) {
+                    const uint pid = s_pid[r], tk = pid >> 3u;
+                    sA[idx] = half(x_in[ulong(tk) * 2304ul + uint(k0 + c)]);
+                } else {
+                    sA[idx] = half(0.0h);
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            // ---- 4 fragment steps of 8 k each. B fragments: cf 0/1 gate rows, cf 2/3 up rows,
+            // both covering the same 16 output columns in pairs of 8.
+            for (int kk = 0; kk < 4; ++kk) {
+                simdgroup_half8x8 afrag[2];
+                simdgroup_load(afrag[0], sA + 0 * 32 + kk * 8, 32);
+                simdgroup_load(afrag[1], sA + 8 * 32 + kk * 8, 32);
+                for (int cf = 0; cf < 4; ++cf) {
+                    // weight row inside this simdgroup's 32-row block: cf*8 for cf<2 (gate),
+                    // 16 + (cf-2)*8 for cf>=2 (up). sW rows are per-thread wr = sg*32 + row.
+                    const int wr_base = int(sg) * 32 + ((cf < 2) ? cf * 8 : 16 + (cf - 2) * 8);
+                    simdgroup_half8x8 bfrag;
+                    simdgroup_load(bfrag, sW + wr_base * 32 + kk * 8, 32, ulong2(0, 0), true);
+                    for (int rf = 0; rf < 2; ++rf)
+                        simdgroup_multiply_accumulate(acc[cf][rf], afrag[rf], bfrag, acc[cf][rf]);
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            // ---- scale-group fold every 64 columns (2 steps), fp32, fixed order.
+            if ((step & 1) == 1) {
+                const int kgrp = step * 32 - 32;   // first k of this 64-column group
+                for (int cf = 0; cf < 4; ++cf) {
+                    const bool is_up = cf >= 2;
+                    const int col8 = (cf & 1) * 8;
+                    for (int e2 = 0; e2 < 2; ++e2) {
+                        const int outcol = colbase + col8 + int(lm.fn) + e2;
+                        const int wrow = 2 * outcol + (is_up ? 1 : 0);
+                        device const uchar* rp = gu + (size_t)wrow * rowb;
+                        const float eff = mma_sk_eff(rp, SBb, kgrp);
+                        for (int rf = 0; rf < 2; ++rf) {
+                            tot[cf][rf][e2] += eff * acc[cf][rf].thread_elements()[e2];
+                            acc[cf][rf] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+                        }
+                    }
+                }
+            }
+        }
+        // ---- epilogue: SITU(gate, up) * inv_sq, fp32, per element. Row of fragment rf is
+        // tile row 8*rf + fm; the fragment's row dim is the ACTIVATION row (A matrix rows).
+        for (int rf = 0; rf < 2; ++rf) {
+            const int row = 8 * rf + int(lm.fm);
+            if (row < mm) {
+                const uint pid = s_pid[row];
+                for (int e2 = 0; e2 < 2; ++e2) {
+                    // cf 0,1 gate cols fn+col8*; cf 2,3 same output cols in up rows.
+                    const int outcol0 = colbase + int(lm.fn) + e2;
+                    const int outcol1 = colbase + 8 + int(lm.fn) + e2;
+                    const float g0 = tot[0][rf][e2], g1 = tot[1][rf][e2];
+                    const float u0 = tot[2][rf][e2], u1 = tot[3][rf][e2];
+                    if (outcol0 < 1152) {
+                        float hv = situ_act(g0, u0);
+                        if (is_sk_dn) hv *= (1.0f / float(as_type<half>(ld16(body + 2 * outcol0))));
+                        h_act[ulong(pid) * 1152ul + uint(outcol0)] = hv;
+                    }
+                    if (outcol1 < 1152) {
+                        float hv = situ_act(g1, u1);
+                        if (is_sk_dn) hv *= (1.0f / float(as_type<half>(ld16(body + 2 * outcol1))));
+                        h_act[ulong(pid) * 1152ul + uint(outcol1)] = hv;
+                    }
+                }
+            }
+        }
+        (void)my_pid;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+}
+
+// down-projection MMA tile. grid = (9, n_uniq): each TG = 1 expert x 256 output
+// columns (8 sgs x 32), K = 1152 = 36 steps. sk dn codec rows are the paired
+// interleave: output row r covers K half r%2; global k maps to unit =
+// (r%2)*144 + k/8 within the row's 9-superblock stride. Scale groups every
+// 64 columns = 2 steps, same fp32 fold protocol as the gu kernel.
+kernel void ink_moe_dn_sk23_mma(
+    device const uchar* sec4        [[buffer(0)]],
+    device const InkExpertDev* ex   [[buffer(1)]],
+    device const float* topk_w      [[buffer(2)]],
+    device const int* uexp          [[buffer(3)]],
+    device const int* uoff          [[buffer(4)]],
+    device const int* ucnt          [[buffer(5)]],
+    device const int* pair_list     [[buffer(6)]],
+    device const uint* meta         [[buffer(7)]],
+    device const float* h_act       [[buffer(8)]],
+    device float* y_pairs           [[buffer(9)]],
+    device const uchar* sec4_1      [[buffer(10)]],
+    device const uchar* sec4_2      [[buffer(11)]],
+    device const uchar* sec4_3      [[buffer(12)]],
+    uint2 tgp [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    const int y = int(tgp.y);
+    if (y >= int(meta[0])) return;
+    const uint sg = tid >> 5, lane = tid & 31;
+    const int e = uexp[y], off = uoff[y], n = ucnt[y];
+    const InkExpertDev ed = ex[e];
+    if (ed.dn_code != 2 && ed.dn_code != 3) return;   // homogeneous-layer gate on host
+    const int F = int(ed.dn_code);
+    const int SBb = (F == 3) ? 102 : 70;
+    const size_t rowstride = 9ul * (size_t)SBb;
+    device const uchar* body = ink_sec4_ptr(ed.chunk_idx, sec4, sec4_1, sec4_2, sec4_3) + ed.body_off;
+    device const uchar* dn = body + ed.dn_off;
+
+    const int colbase = int(tgp.x) * 256 + int(sg) * 32;
+    const InkMmaLane lm = ink_mma_lane(lane);
+
+    threadgroup half sW[256 * 32];
+    threadgroup half sA[16 * 32];
+    threadgroup uint s_pid[16];
+
+    for (int t0 = 0; t0 < n; t0 += 16) {
+        const int mm = min(16, n - t0);
+        if (tid < 16u) {
+            s_pid[tid] = (int(tid) < mm) ? uint(pair_list[off + t0 + int(tid)]) : 0u;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        float tot[4][2][2] = {};
+        simdgroup_float8x8 acc[4][2];
+        for (int cf = 0; cf < 4; ++cf)
+            for (int rf = 0; rf < 2; ++rf)
+                acc[cf][rf] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+
+        for (int step = 0; step < 36; ++step) {
+            const int k0 = step * 32;
+            {
+                // thread tid owns output column colbase_chunk = (tid/32)*32 chunk rows...
+                // 256 threads cover 256 output columns of this TG in column order:
+                // wr = tid is the LOCAL output column (0..255), its weight row in the
+                // paired layout and unit mapping derived below.
+                const int wr = int(tid);
+                const int outcol = int(tgp.x) * 256 + wr;
+                const int rp = outcol >> 1;             // pair index
+                const int parity = outcol & 1;
+                device const uchar* pr = dn + (size_t)rp * rowstride;
+                threadgroup half* dst = sW + wr * 32;
+                for (int kk = 0; kk < 4; ++kk) {
+                    const int k = k0 + kk * 8;
+                    const int unit = parity * 144 + (k >> 3);
+                    const int sbi = unit >> 5, u = unit & 31;
+                    const int pos = (u << 3);           // 8-group start within superblock
+                    device const uchar* pay = pr + (size_t)sbi * (size_t)SBb + 6;
+                    if (F == 3) mma_sk_decode8<3>(pay, pos, dst + kk * 8);
+                    else        mma_sk_decode8<2>(pay, pos, dst + kk * 8);
+                }
+            }
+            for (int idx = int(tid); idx < 16 * 32; idx += 256) {
+                const int r = idx >> 5, c = idx & 31;
+                if (r < mm) {
+                    const uint pid = s_pid[r];
+                    sA[idx] = half(h_act[ulong(pid) * 1152ul + uint(k0 + c)]);
+                } else {
+                    sA[idx] = half(0.0h);
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            for (int kk = 0; kk < 4; ++kk) {
+                simdgroup_half8x8 afrag[2];
+                simdgroup_load(afrag[0], sA + 0 * 32 + kk * 8, 32);
+                simdgroup_load(afrag[1], sA + 8 * 32 + kk * 8, 32);
+                for (int cf = 0; cf < 4; ++cf) {
+                    const int wr_base = int(sg) * 32 + cf * 8;
+                    simdgroup_half8x8 bfrag;
+                    simdgroup_load(bfrag, sW + wr_base * 32 + kk * 8, 32, ulong2(0, 0), true);
+                    for (int rf = 0; rf < 2; ++rf)
+                        simdgroup_multiply_accumulate(acc[cf][rf], afrag[rf], bfrag, acc[cf][rf]);
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if ((step & 1) == 1) {
+                const int kgrp = step * 32 - 32;
+                for (int cf = 0; cf < 4; ++cf) {
+                    for (int e2 = 0; e2 < 2; ++e2) {
+                        const int outcol = colbase + cf * 8 + int(lm.fn) + e2;
+                        const int rp = outcol >> 1;
+                        const int parity = outcol & 1;
+                        device const uchar* pr = dn + (size_t)rp * rowstride;
+                        // scale byte lookup follows the same unit mapping: the group byte
+                        // lives in the superblock header of the k-group's FIRST k.
+                        const int unit0 = parity * 144 + (kgrp >> 3);
+                        const int sbi = unit0 >> 5, u = unit0 & 31;
+                        device const uchar* blk = pr + (size_t)sbi * (size_t)SBb;
+                        const int g = u >> 3;
+                        const float eff = float(as_type<half>(ld16(blk))) * (float(blk[2 + g]) * (1.0f / 255.0f));
+                        for (int rf = 0; rf < 2; ++rf) {
+                            tot[cf][rf][e2] += eff * acc[cf][rf].thread_elements()[e2];
+                            acc[cf][rf] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+                        }
+                    }
+                }
+            }
+        }
+        for (int rf = 0; rf < 2; ++rf) {
+            const int row = 8 * rf + int(lm.fm);
+            if (row < mm) {
+                const uint pid = s_pid[row];
+                const float rw = topk_w[pid];
+                for (int cf = 0; cf < 4; ++cf) {
+                    for (int e2 = 0; e2 < 2; ++e2) {
+                        const int outcol = colbase + cf * 8 + int(lm.fn) + e2;
+                        if (outcol < 2304)
+                            y_pairs[ulong(pid) * 2304ul + uint(outcol)] = tot[cf][rf][e2] * rw;
+                    }
+                }
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
 }
 
 // MoE megakernel v2 (park/handoff): gu + dn of one layer-visit in ONE dispatch.

@@ -154,6 +154,7 @@ struct InkMetalRunner {
     int topk_rows_cap = 0;
     mtl::Pipeline p_unemb_argmax_m_q8, p_unemb_argmax_m_bf16, p_unemb_argmax_m_sk6, p_argmax_part_m;
     mtl::Pipeline p_moe_plan, p_moe_gu, p_moe_dn, p_moe_gu_sk23, p_moe_gu_sk23_stg, p_moe_gu_sk23_lr, p_moe_gu_sk23_mm, p_moe_gu_sk23_mm_xstg, p_moe_dn_sk23, p_moe_dn_sk23_mm, p_moe_red8;
+    mtl::Pipeline p_moe_gu_sk23_mma, p_moe_dn_sk23_mma;
     mtl::Pipeline p_moe_gu_sf4, p_moe_dn_sf4, p_moe_gu_mx8, p_moe_dn_mx8;
     mtl::Pipeline p_moe_gu_sk2, p_moe_dn_sk2, p_moe_gu_sk3, p_moe_dn_sk3, p_moe_gu_sk4, p_moe_dn_sk4, p_moe_gu_sk5, p_moe_dn_sk5;
     mtl::Pipeline p_moe_gu_mm_sf4, p_moe_dn_mm_sf4, p_moe_gu_mm_mx8, p_moe_dn_mm_mx8, p_moe_gu_mm_gen, p_moe_dn_mm_gen;
@@ -451,6 +452,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         p_moe_gu_sk23_mm_xstg = cx->pipeline(lib_codecs, "ink_moe_gu_sk23_mm_xstg");
         p_moe_dn_sk23   = cx->pipeline(lib_codecs, "ink_moe_dn_sk23");
         p_moe_dn_sk23_mm = cx->pipeline(lib_codecs, "ink_moe_dn_sk23_mm");
+        p_moe_gu_sk23_mma = cx->pipeline(lib_codecs, "ink_moe_gu_sk23_mma");
+        p_moe_dn_sk23_mma = cx->pipeline(lib_codecs, "ink_moe_dn_sk23_mma");
         p_moe_gu_sf4    = cx->pipeline(lib_codecs, "ink_moe_gu_sf4");
         p_moe_dn_sf4    = cx->pipeline(lib_codecs, "ink_moe_dn_sf4");
         p_moe_gu_mx8    = cx->pipeline(lib_codecs, "ink_moe_gu_mx8");
@@ -839,7 +842,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         b_moe_uoff  = cx->alloc(c.n_experts * 4);
         b_moe_ucnt  = cx->alloc(c.n_experts * 4);
         b_moe_pairs = cx->alloc(MB * c.top_k * 4);
-        b_moe_meta  = cx->alloc(16 * 4);
+        b_moe_meta  = cx->alloc(20 * 4);   // +meta[14..19]: MMA gu/dn indirect grids (INK_MOE_MMA)
         b_moe_tiles = cx->alloc((MB * c.top_k / 32 + 256) * 8);
         b_moe_h     = cx->alloc(MB * c.top_k * c.inter * 4);
         b_moe_yp    = cx->alloc(MB * c.top_k * D * 4);
@@ -3172,7 +3175,22 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         mtl::Dispatch d;
                         static const bool use_lr_gu = std::getenv("INK_MOE_LR") != nullptr;
                         static const bool use_mm_gu = [] { const char* e = std::getenv("INK_MOE_MM"); return !(e && std::string(e) == "0"); }();
-                        if (use_lr_gu && (layer_homog_gu[ip] == 2 || layer_homog_gu[ip] == 3)) { d.p = &p_moe_gu_sk23_lr; d.ind_off = 2 * sizeof(uint32_t); }
+                        // INK_MOE_MMA=1 (default OFF): homogeneous sk2/sk3 layers run the
+                        // simdgroup-MMA rows-unified kernels (mma-verify-port-design.md).
+                        // Same plane for M=1 and verify rows by construction; numerics are
+                        // NOT the GEMV bits — this is the self-consistent experimental plane.
+                        static const bool use_mma = std::getenv("INK_MOE_MMA") != nullptr
+                            && std::string(std::getenv("INK_MOE_MMA")) != "0";
+                        if (use_mma) {
+                            static bool mma_witness = [] {
+                                std::fprintf(stderr, "[ink MOE-MMA] simdgroup-MMA sk23 gu/dn active on homogeneous sk layers "
+                                             "(rows-unified experimental numerics plane, NOT the GEMV bits)\n");
+                                return true;
+                            }();
+                            (void)mma_witness;
+                        }
+                        if (use_mma && (layer_homog_gu[ip] == 2 || layer_homog_gu[ip] == 3)) { d.p = &p_moe_gu_sk23_mma; d.ind_off = 14 * sizeof(uint32_t); }
+                        else if (use_lr_gu && (layer_homog_gu[ip] == 2 || layer_homog_gu[ip] == 3)) { d.p = &p_moe_gu_sk23_lr; d.ind_off = 2 * sizeof(uint32_t); }
                         else if (use_mm_gu && (layer_homog_gu[ip] == 2 || layer_homog_gu[ip] == 3)) {
                             static const bool use_xstg_gu = std::getenv("INK_MOE_XSTG") != nullptr;
                             d.p = use_xstg_gu ? &p_moe_gu_sk23_mm_xstg : &p_moe_gu_sk23_mm;
@@ -3202,7 +3220,10 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     }
                     if (!skip_moe && !(fuse_moe && fused_ok)) {
                         mtl::Dispatch d;
-                        if (layer_homog_dn[ip] == 15)      { d.p = &p_moe_dn_sf4;  d.ind_off = 11 * sizeof(uint32_t); }
+                        static const bool use_mma_dn = std::getenv("INK_MOE_MMA") != nullptr
+                            && std::string(std::getenv("INK_MOE_MMA")) != "0";
+                        if (use_mma_dn && (layer_homog_dn[ip] == 2 || layer_homog_dn[ip] == 3)) { d.p = &p_moe_dn_sk23_mma; d.ind_off = 17 * sizeof(uint32_t); }
+                        else if (layer_homog_dn[ip] == 15)      { d.p = &p_moe_dn_sf4;  d.ind_off = 11 * sizeof(uint32_t); }
                         else if (layer_homog_dn[ip] == 16) { d.p = &p_moe_dn_mx8;  d.ind_off = 5 * sizeof(uint32_t); }
                         else if (layer_homog_dn[ip] == 2)  { d.p = &p_moe_dn_sk2;  d.ind_off = 2 * sizeof(uint32_t); }
                         else if (layer_homog_dn[ip] == 3)  { d.p = &p_moe_dn_sk3;  d.ind_off = 2 * sizeof(uint32_t); }
