@@ -1279,3 +1279,16 @@ drafting 无需训练即有预测力,Ouro 综合征不成立。详细判读在 r
 - **adam-control step24 merge 进行中**(77740,3GB+ CPU 消耗,.tmp 已落 18.6GB 全量)——
   adampack 链自动接 pack,之后 watcher 的 run8-adam-control 优先参照就位。
 - **dspark-distill zip 676MB 下载中**,完事自动 CPU 验收。
+
+## 2026-12-03 13:05 run9watcher 静默死等 bug 修复 + orchestrator 边界重启武装
+
+- **run9watcher 字段错位修复并重启**:watcher 读 `loop_any`/`loop`/`is_loop`,而 loopstress_eval
+  实际写 `summary.loop_rate` + 行级 `looped`——腿全部跑完 watcher 也会永远等待,run9 点火
+  会无声卡死。修复版读真实输出形状 + 20 行 scorable 覆盖门(未跑完的行 looped=None 不计)。
+  这是"A/B 必须能失败"的变体:**等待条件必须能达成**——自动化 watcher 的字段契约要和
+  生产者输出形状对齐审计。
+- **orchestrator 边界重启链武装**:eval_orch_queue.json 已从 .done 文件+state 重建种植
+  (29 腿,正确优先级序:adam-step24 双腿最前,nvfp4 证据其次,loopstress 重投紧随,
+  诊断尾巴在后);orchboundary 等无子进程窗口自动重启 evalorch 到修复版(持久化+优先级
+  插入生效),零内存工作损失。
+- **step24 adam merge 完成度**:.tmp 全量 18.6GB 就位,merge 进程 CPU 时间持续增长中。
