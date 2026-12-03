@@ -4100,6 +4100,9 @@ hf-bf16 1116 tensors 键名/形状审计（纯 header 读取，不加载权重�
 **KV 三探针(K/V/Q 直出 dump,queue13)判决落地**——修复两个哑炮 bug 后出数(探针脚本 argv 解析把 `--out` 值当目录;dump 的 phys 索引按层型跨 pass 连续计数,跨 pass 配对需 mod 12 归一化,`tools/crosspass_kv_probes.py` 已修):
 1. **跨 pass 同位置 K cosine ≈ 0.008-0.019(接近正交)**:pass-1 和 pass-2 的 KV 向量**内容不可直接互换**。GLM-5.4 式「跨 pass 共享 KV」在 Inkling 上免训练嫁接死刑——共享 KV 是训练时性质(BeNice! 的 contractive dynamics 是成因,必须训出来)。唯一免训练活路是 **index 级复用**(Cicero 离线探针:global 层相邻 pass attention mass 保留 0.76-0.79、excess-over-recency +0.52~0.57 是真内容结构),且只在 global 层、只跨相邻 pass,容忍性蒸馏进训练设计。
 2. **pass 轴奇异谱 sv_top1_share ≈ 0.51-0.55(仅 2 个 pass 观测)**:第一个奇异方向只吃一半能量——pass 轴演化接近正交,**不可坍缩、codec 压缩余量很小**。LLA 式 post-training KV codec 在 Inkling 上的入场券测试失败,归档。
+[ERRATUM 2026-12-03: 所用 dump 为 wave12 配对 bug 数据(跨层误配)。正确配对后 L11 K cosine
+0.94-0.96、2-bit delta 达 4-bit 独立量化 SNR——"codec 压缩余量很小"作废并反转,见文末
+LoopDelta-TQ 条目。]
 3. **verrow 支线哑炮未闭环**:q13 verrow.jsonl 零行(文件创建但无写入——merged verify 路径未触发或 traffic 未产生 draft chains,stderr 被 DEVNULL 吞了)。queue25 的 dspark_verrow_ab.py 已补 stderr 捕获,重测自带取证。
 
 **survey wave27(research/survey-wave27.md,Pauli)吸收进路线图**:
@@ -4485,6 +4488,10 @@ predictor) remains the supported variant: same-token pass1->pass3 cos 0.8817. Re
 with n>=500 pairs from a long-horizon tap run. q40 headline verdict recorded:
 **NO-CONVERGENCE** (k cos p1p2 0.557) — zero-training loop-spec transfers are dead for this
 checkpoint; trained adapters (Floodgates line) are the only spec-depth path.
+[ERRATUM 2026-12-03 17:50: 此结论建立在 wave12/27 配对 bug 数据上;正确配对复测 L11
+跨 pass K cosine = 0.94-0.96,见文末 LoopDelta 条目。本条"NO-CONVERGENCE"对 zero-training
+loop-spec 的判决需重审——跨 pass KV 高度冗余恰恰意味着 shallow/delta 类免训练路径
+重新有了入场券。]
 
 ## A800 paddle 移植排障链(2026-12-01,四次发射换来的)
 
