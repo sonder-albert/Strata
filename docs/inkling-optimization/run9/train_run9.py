@@ -53,7 +53,11 @@ try:
         s = _orig_to_sample(r, tok, row, cfg)
         start = None if cfg.thinking else _ro_mod.CONTENT_TEXT
         think_ids, _ans = _ro_mod.split_channels(r.completion, start)
-        s.think_ids = think_ids  # dataclass is not frozen-slots; extra attr is fine
+        # rewards.Sample IS @dataclass(frozen=True) — plain assignment raises
+        # FrozenInstanceError (the 16:46 step-0 crash). object.__setattr__ is the
+        # documented escape hatch for attaching out-of-band data to frozen
+        # instances; the field is read back via getattr() everywhere downstream.
+        object.__setattr__(s, 'think_ids', think_ids)
         return s
 
     _ro_mod.to_sample = _to_sample_ids
