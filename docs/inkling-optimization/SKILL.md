@@ -7534,3 +7534,12 @@ canonical n150 boxed 双评分(eval-results 镜像):**strict 0.9333 / lenient-nu
 ## 2026-12-04 07:25 — 队列修剪误伤修复：NIAH prefill 门 pf1/pf2 两臂恢复
 
 运维修正第 4 条把 `niah-pf1/niah-pf2` 当作"prefill-skip pf1≈pf2 已结案"的僵尸腿剔除——**这是错误的合并**：结案的是 gsm8k 数学分布上的 pf1-vs-pf2 等价性判决，而 NIAH 是独立的**长上下文检索部署硬门槛**（wave20 的 2913-token 长 prompt 输出仍乱警告未解除）。缺了 pf1/pf2 两臂，单跑 niah-base33 基线无法构成任何判决。已通过 dropdir `81-niah-pf-arms-restore.json` 重新注入两臂（命令/环境与原 80 号文件逐字一致）。纪律补款：**修剪僵尸腿时，"方向已关闭"必须精确到实验的判决域——同一变量的不同 bench 域（gsm8k vs NIAH）是不同判决，不能借一个域的结案去砍另一个域的腿。**
+
+## 2026-12-04 07:45 — vocab shortlist P1 落地：repack 工具 + sq10-vsl24k pack + 速度门入队
+
+wave33b 排队至今的最大单项 DRAM 杠杆（unembed 358MB/token，理论省 ~310MB/步 > SF4 trunk 整体）完成实施链路第一段：
+
+1. **`tools/vocab_shortlist_repack.py`（新）**：.strata 全文件变换——S6_K unembed 按行裁剪到 shortlist 顺序（行 = 9 个 256-elem superblock 纯 per-sb 编码，裁剪是 permutation copy，**零重量化误差**）；逐 tensor 流式拷贝（常量内存，避免 1.9GB arena 整体读入在 wired-ceil 危机下被屠杀——第一版实现因此死过一次）；manifest 嵌入 `vocab_shortlist` 键 + 更新全部 tensor 偏移；section3/4/5 verbatim（sha256 一致性已验证逐字节相同）。
+2. **产物 `sq10-vsl24k.strata`**（9.93GB）：201024→24782 行，unembed 流 358→44MB/token。byte-exactness 交叉验证 PASS：crop 行抽样（row0/5/12345/24781 ↔ orig ids）逐字节一致、相邻 tensor 首尾相接一致、expert arena sha 相同。
+3. **`tools/vsl_ab.py`（新）+ 46-vsl-speedab 已入队**：per-leg env 控制（full 腿显式剥除 INK_VOCAB_SHORTLIST，vsl 腿 =1——pack_ab.py 的 os.environ 继承会把 env 传染给两腿，是此前 copy-prop vacuous-leg 的同类坑）。采纳门按设计冻结：speedup ≥1.10 **且**质量门（KLD 漂移 + 多语言定向 bench + termination rate）全过——这是项目第一个故意的有损 decode 变更，铁律豁免已登记。
+4. **质量门路径说明**：SCORE 通道在 vsl-on 引擎上只能产裁剪空间分布；正确做法 = full-pack SCORE 取全量分布，shortlist-restricted renormalize 是**解析操作**（mask 表外行 + 重归一），不需要第二次 GPU 前向。KLD harness 的相应 adapter 腿待 speedab 出数后排队。
