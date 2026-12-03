@@ -7436,3 +7436,7 @@ commit c61e2774a:`ink_moe_gu_sk23_mma`/`ink_moe_dn_sk23_mma`(+382 行,ink_metal_
 
 nanoattention `305cb37` 修的竞态在我方当前实现**不成立**:`forward_batch` 返回前 `run_graph` 必然 waitUntilCompleted(mtl_rt.mm:517),logits/argmax/margins 在 epilogue memcpy 进 caller 私有内存(ink_metal_runner.h:4159/4162/4473);merged-verify 消费循环内的 repair forward 覆写 `b_logits` 也无害(后续 slot 读的都是 verify 时已拷出的 host 副本)。唯一异步通道 run_graph_async 在 inkling2 零调用。
 **但 buffer 复用模式与 nanoattention 同型**(单份 b_logits/b_argmax/bd_fk_out 就地覆写无 ring)——竞态只是没有异步提交者去触发。**登记为 single-sync pipelining 的前置义务:落地流水线化时必须同步实现 d2Keep 式 host 拷贝或 double-buffer,回归哨兵=INK_VERROW_DUMP/--spec-check 的非确定性失败**。审计方法学注:这类"未来才发作"的竞态用静态分析能结案是因为当前同步点可枚举,引入 async 后必须重审。
+
+## 2026-12-04 ifeval effort-sweep 首读数:effort 0.3 对约束任务零收益(逐行配对证据,n100 共同行)
+
+eff03 已完成(strict 19.0%/n100),与 canon base 逐行配对(同 100 行):base-only 通过 = 0,eff03-only 通过 = 1,both=18,neither=81——**effort 0.3 与 effort 0.9 在 ifeval 严格准确率上逐行等价**。失败病理签名:base 26% 重复环 / 40% cap-out(1280 顶格);eff03 降到 12% / 19%——**失败模式确实从"反刍"变成"别的",但通过率一动不动**:环路反刍不是约束失败的原因,而是约束失败后思考不收口的症状。对 run11 的校准含义(重要,否定性证据):**如果 effort 0.3 这种全局降思考手段都治不了 ifeval,靠 post-train 缩短思考大概率也治不了**——run11 的真实机制必须是"学会遵守约束"(H4 约束池满足率是更诚实的先行指标),H1(ifeval strict +8pp)达标难度上调。effort05/07 仍在跑,若出现非单调反转(比如 effort05 显著高于 base)再修正此结论;当前证据方向:**effort 轴对 ifeval 是死轴**。
