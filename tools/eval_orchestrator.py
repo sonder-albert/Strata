@@ -157,14 +157,26 @@ def run_leg(leg, st):
     # seconds this way (run9 acceptance included). Wait out the cooldown
     # instead of burning verdicts; the leg ordering is unaffected because we
     # simply sleep in place.
-    try:
-        cts = float(open('/tmp/memory_crisis.flag').read().strip())
-        remain = cts + 3600 - time.time()
-        if 0 < remain < 3600:
-            log(f'{name}: memory-crisis cooldown active, sleeping {int(remain)}s for shim gate')
-            time.sleep(remain + 5)
-    except Exception:
-        pass
+    #
+    # Re-read the flag after every sleep slice. The first version computed one
+    # wake deadline from a snapshot, but memwatch can refresh the timestamp
+    # while we are asleep; run9-step24 then woke 5min early, attached inside
+    # the refreshed cooldown, and produced a false BrokenPipe failure.
+    cooldown_started = None
+    while True:
+        try:
+            cts = float(open('/tmp/memory_crisis.flag').read().strip())
+            remain = cts + 3600 - time.time()
+        except Exception:
+            remain = 0
+        if remain <= 0:
+            if cooldown_started is not None:
+                log(f'{name}: memory-crisis cooldown clear after {int(time.time() - cooldown_started)}s')
+            break
+        if cooldown_started is None:
+            cooldown_started = time.time()
+            log(f'{name}: memory-crisis cooldown active, waiting for shim gate')
+        time.sleep(min(20, remain + 1))
     env = dict(os.environ)
     env['INK_EXE'] = SHIM
     env['STRATA_METAL_KEEPALIVE_MS'] = '0'

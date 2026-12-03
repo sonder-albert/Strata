@@ -6965,3 +6965,33 @@ hf-orig/mtp.safetensors 及 pack 内嵌 dspark section。首轮事实:官方 DFl
 为第一批;28 条 cooldown 假 verdict 已从 state 清除(orchestrator 本来就会重跑
 failed,清除只是让账面对得上);memwatch kill-list 不含 nano 进程的盲区已记录,
 暂不修(nanoattention 已判死,不会再有第二个此类进程)。
+
+## 2026-12-03 23:12 — crisis-cooldown 闹钟竞态修复 + run9-step24-loopstress 首条有效证据
+
+### 事故 4:cooldown gate 使用过期时间快照(上一事故的余波)
+22:04 orchestrator 读到的是当时 `/tmp/memory_crisis.flag` 的旧时间戳,按旧快照睡了
+3409s;memwatch 在 22:07:28 又刷新了 crisis 时间戳。结果 orchestrator 23:01:54
+醒来的瞬间 pool 仍在"刷新后"的 60min 冷却期,shim attach 被拒,harness 只看到
+stdin 断开并报 BrokenPipe——run9-step24-gsm8k 被记成一条 false failed。
+**根因不是权重/Metal/pool 引擎**,而是 cooldown 等待把一次读取当成永久事实。
+
+修复(tools/eval_orchestrator.py):cooldown gate 改为循环薄片 sleep,每片结束重新读
+flag;只有最新时间戳确认冷却结束才 spawn。23:11 修补版调度器重启后,
+`run9-adam-step24-gsm8k` 重新入队并复用 loopstress 的 resident engine(不重复加载
+权重),恢复为真实测量。
+
+### 附带修复:队列卫生
+- 删除 dropdir 重复插入的 `02-run9-step24` 两条 duplicate legs;
+- ifeval-base/ifeval-hybrid 队列 cap 从幽灵 75min 修正为 150min;
+- 只删除 cooldown/调度事故造成的 false failed state,不碰任何真实 bench json。
+
+### run9-adam-step24-loopstress(有效,cov 24/24,手动读取)
+输出 `/tmp/loopstress_run9-adam-step24.json` + durable copy `eval-results/loopstress_run9-adam-step24.json`:
+- finished 24/24
+- looped 0/24;span32x3 0;gram30x20 0;hit_cap4096 0
+- mean_ntok 362.3,max_ntok 640
+
+横向参照(同 harness):noloopv2 mean 354.3/max 635;run7-adam-step24 mean 459/max 830;
+run8-dimuon-lo mean 696.6;run8-dimuon-mid mean 642.8。**run9-step24 的 loopstress 形态
+接近 noloopv2,优于 run7/run8**;但采纳判决仍等 gsm8k 150 题 canonical acc/strict,
+不把 loopstress 单独当质量证据。
