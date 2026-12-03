@@ -832,6 +832,35 @@ public:
         const int req = std::min(7, max_draft);
         int32_t tmp[7]{};
         int n = runner_.dspark_draft_block8(slot, anchor_tok, anchor_pos, tmp, req);
+        // INK_TEST_DSPARK_ERRATICS=<comma ordinals> (test-only, zero cost when unset):
+        // on these per-slot draft-call ordinals the second proposed token is bumped by
+        // one, guaranteeing mid-chain rejection. This is the rejection-injection hook the
+        // wrap-zone SWA-ring invariant harness needs on the REAL backend — natural rejection
+        // does not reliably fire inside a chosen position window.
+        static const std::vector<int> erratics = [] {
+            std::vector<int> out;
+            const char* e = std::getenv("INK_TEST_DSPARK_ERRATICS");
+            if (!e) return out;
+            std::string s = e;
+            size_t p = 0;
+            while (p < s.size()) {
+                char* ee = nullptr;
+                long x = std::strtol(s.c_str() + p, &ee, 10);
+                if (ee == s.c_str() + p) break;
+                out.push_back((int)x);
+                p = (size_t)(ee - s.c_str());
+                if (p < s.size() && s[p] == ',') ++p;
+            }
+            return out;
+        }();
+        if (!erratics.empty() && slot >= 0 && slot < 64) {
+            static int ordinals[64] = {};
+            if (n > 0 && std::find(erratics.begin(), erratics.end(), ordinals[slot]) != erratics.end()) {
+                tmp[1] += 1;
+                n = std::max(n, 2);
+            }
+            ++ordinals[slot];
+        }
         for (int i = 0; i < n; ++i) out_draft_ids[i] = tmp[i];
         return n;
     }
