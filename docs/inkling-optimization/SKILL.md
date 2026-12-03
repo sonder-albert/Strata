@@ -7462,3 +7462,11 @@ run10mon 的 `gpu_free()` 门让 merge/pack 链陪 eval 队列空等数小时—
 ## 2026-12-04 ifeval effort-sweep 二读数:effort05 同样逐行等价——effort 轴对约束任务彻底死亡(2/3 臂)
 
 eff05 strict 19.0%/n100(inst 41.1%——与 base 持平,inst 轴也无差异)。配对:n100 共同行 both=18 base-only=0 eff05-only=1,与 eff03 完全同型(both=18/0/1)。**三个 effort 点(0.3/0.5/0.9)在 ifeval strict 上无法区分**,run11 校准结论加固:H1(+8pp)只能靠"学会遵守约束"本身,H4 约束池满足率是唯一诚实先行指标。effort07 结果预计同型,出来后补最终确认即可,不改变行动。
+
+## 2026-12-04 wave9 HF artifacts 扫描(Cicero agent,research/wave9-hf-artifacts.md,58 仓全判决)
+
+- **唯一 TEST**:austindixson/Inkling-2-Mini-Neon-Kernels——MLX fused Metal kernels,M3 Max +21%/M1 Pro +19% 且输出 SHA-256 bit-exact。**注意其反向证据:DFlash2 在 M1-class 上反而减速**——与我们 dspark-on 生产路径直接相关,验证时必须对照;若属实,可能改写 draft-on/off 的 M1 默认政策。
+- **接受率无新王者**:benthecarman finetuned DFlash2 持平 incoai(31.29% vs 31.63%)——distill 方向的社区天花板参照,我们 SQ-10 上的 retrain 路线不受影响。
+- **配方线索×2**(draft 对齐阶段备用):warm-start drafter 保接受率;parth-thakre 的 embedding-norm/loop-tap 正确性 patch。
+- RoundRobin237 重建官方 SQ-10/15/20 .strata 分配(零质量数字,REJECT 但其分配恢复笔记可对照我们的 SQ-10 位宽表);kiteteam q3a6 loop-aware 位宽佐证方向。
+- 无 unbound v4(v3.1 最新);其余 ~45 仓搬运/文风/interpretability 数据全 REJECT。
