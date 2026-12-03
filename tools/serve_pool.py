@@ -84,6 +84,12 @@ class ServePool:
         self.reader_thread = None
         self.stop = False
         self._lock_obj = None
+        # liveness telemetry: counts distinguish 'engine never got the work'
+        # from 'got it but stalls' — the 2026-12-03 loopstress deadlock class
+        self.n_stdin_fwd = 0        # GENERATE/QUIT lines relayed client->engine
+        self.n_stdout_fwd = 0       # T/DONE lines relayed engine->client
+        self.t_last_stdin = 0.0
+        self.t_last_stdout = 0.0
 
     # ---------- engine lifecycle ----------
     def acquire_gpu_lock(self):
@@ -230,6 +236,8 @@ class ServePool:
                 if c is not None:
                     try:
                         c.sendall(json.dumps({'op': 'stdout', 'data': line}).encode() + b'\n')
+                        self.n_stdout_fwd += 1
+                        self.t_last_stdout = time.time()
                     except Exception:
                         pass
             log('engine reader exited')
@@ -241,6 +249,8 @@ class ServePool:
             try:
                 self.proc.stdin.write(data)
                 self.proc.stdin.flush()
+                self.n_stdin_fwd += 1
+                self.t_last_stdin = time.time()
             except Exception as e:
                 log(f'engine stdin write failed: {e}')
 
@@ -284,7 +294,12 @@ def handle_client(conn, pool):
                     conn.sendall(json.dumps({
                         'ok': True, 'engine_alive': pool.engine_alive(),
                         'dirty': pool.dirty, 'lock_held': pool.lock_held,
-                        'wired_mb': wired_mb()}).encode() + b'\n')
+                        'wired_mb': wired_mb(),
+                        'n_stdin_fwd': pool.n_stdin_fwd,
+                        'n_stdout_fwd': pool.n_stdout_fwd,
+                        'stdin_age_s': round(time.time() - pool.t_last_stdin) if pool.t_last_stdin else None,
+                        'stdout_age_s': round(time.time() - pool.t_last_stdout) if pool.t_last_stdout else None,
+                        'engine_pid': pool.proc.pid if pool.proc else None}).encode() + b'\n')
     except Exception as e:
         log(f'client handler error: {e}')
         pool.detach(clean=False)
