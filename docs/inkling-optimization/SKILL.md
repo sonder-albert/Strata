@@ -6102,3 +6102,22 @@ trunk 的 pos1 差(量化偏移);(3) 重训数据必须是 target self-generated
 wave53 P2 的数据要求从"建议"升级为"核心嫌疑修复"。
 **P0 官方权重摄入测试的地位不变**——它一票分辨引擎路径 vs 训练数据,
 A800 lane 打通后第一件事(半天,已记录于 wave19 决策)。
+
+## 2026-12-03 11:05 — D-cut 移植完成(mock 75/75)+ run9 点火链 dry-run 验证 + repack 判决链全线转动
+
+1. **D-cut 落地**(commit 9eddc2fb4,+504 行,Anscombe 实现,leader 验收):spec 全项照章——
+   meff kernel margin 扩展(方案 A,top2 追踪同扫描序,off 时 bitwise 不变)、DCutState
+   (成本表 EMA+单调 clamp+γ 校准+default ratios 外推)、失败回退(d2gate 模式)、
+   EMAK 强制让位。mock 75/75 含 5 个新 D-cut 测试;on/off 400 token 逐字节一致;
+   margin 腿深度分布非平凡 {2,3,4,5}。**真机 A/B 腿已投**(30-dcut-speedab,60 题/臂
+   draft on,排队在判决腿后)——判决指标 acceptance-weighted cost/token,acc 不得退化。
+2. **run9 watcher 修复 + 点火链验证**:adam 参照梯级修正(run8-control 优先,
+   run7a-step24/20 fallback 带 confound 记录);run9 目录缺 prompts/anchors/vendor
+   已 symlink 补齐,train_run9.py --dry-run-init 通过——点火即训,不会再"点火即死"。
+3. **repack rotation 全速**:三判决 pack 完成并删除原始(磁盘 165GB 空闲),lo-step28
+   首个 eval 腿在跑(0.03s 加载,结构验证全过);step12/20 诊断 pack 转码中。
+   SQNR mean 稀释 bug 修复后读数正常(S3_K mean 14.56dB n=2472)。
+4. **dspark-distill Kaggle kernel COMPLETE**(3000 步):loss 曲线剧烈振荡(1.4-7.4 锯齿),
+   run 末期 1.0-2.5/7——与 fineweb vs self-generated 数据域错配判决一致,这个产物
+   大概率是又一例证而非可用 drafter。产物 zip 下载中(~500MB)。engram/loopgate/
+   ctrlgate 三 kernel cancelled=配额耗尽,12-05 重置后 watchdog 自动重推。
