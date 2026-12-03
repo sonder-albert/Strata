@@ -6403,3 +6403,24 @@ Trevor 差距(42 vs 113 tok/s)的真正来源排序因此更新:ngram 通道(已
   原理上无字节可省,A' 永久关闭。INK_TOPK_DUMP 采集即可回答。
 - **与 LoopFill/LoopAhead 关系**:替代而非叠加——浅 pass 预测零边际成本,RIVET 串行付费,
   merged-verify 地基上前者严格占优。
+
+## 2026-12-03 15:55 — RIVET 零件再裁 + LoopFill/LoopAhead 适配判决:均不立项,原因登记
+
+**RIVET 零件二次裁剪**:
+- 自适应草稿长度控制器 **不立项**——EMAK(q37 negative)已退役,D-cut 双门已过且在生产
+  路径,同一控制点加第三个控制器只会重走 EMAK 的信号冲突老路。控制层收敛于 D-cut 单件。
+- router 熵 tree 形状信号:利基,暂存不排期。
+- 唯一保留行动:expert 质量集中度探针(τ=0.9 需要的 k)——仅当 CB server 多 slot 摊销
+  场景立项时才有意义,届时用 INK_TOPK_DUMP 一次采集回答,现在不做。
+
+**LoopFill/LoopAhead 适配判决(机制级,无需实验)**:
+- 两者的浅层 loop 预测组件对 Inkling **已判死**(shallow-logits 免训练死刑,Floodgates
+  Fig.4: 85%+ 中间 pass 一致率是 all-depth-supervision 训练出来的属性,Inkling 2-pass
+  实测 pass-2 中段一致率 1.9-2.4%)——论文收益的主体在我们是零。
+- n-gram 组件已由 ngram-mod 通道覆盖(今天上线)。
+- 剩余独特价值是 wavefront 流水线调度(draft/verify 重叠推进)——但我们 DSpark chain draft
+  本来就是 verify pass 内 on-GPU 并发,草稿成本已摊进验证;wavefront 改造的对象
+  (串行 draft-then-verify 间隙)在我们架构里不存在。**判决:不立项,机制级关闭。**
+- 反向价值确认:这两项论文的 5-8× 数字是在无训练草稿、无 merged-verify 的裸引擎上;
+  对我们的边际是零,但对上游社区是真实贡献方向——若未来写上游 PR 叙事,应如实定位为
+  "我们引擎已包含等价或更强机制",而不是声称移植。
