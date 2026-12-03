@@ -7417,3 +7417,17 @@ commit c61e2774a:`ink_moe_gu_sk23_mma`/`ink_moe_dn_sk23_mma`(+382 行,ink_metal_
 **数值裁决(重要)**:与 GEMV 逐位等价数学上不可能(fragment 归约树不同 + fp32 激活进 fp16-only MMA 有损);正确协议=nano/mzk 同款 **rows-unified**(rows=1 与 2..8 同 kernel 同 K 升序同 scale 折叠序、padding 零填充)——M-invariance 是构造性的,满足 spec-check 平面内一致的铁律真义。sk2/sk3 整数码格点 fp16 无损可表示,权重通道零新增噪声。
 **测量腿已入 eval 队列(06-mma-verify-ab)**:gsm8k-mma-on canonical n150(正确性门,对照 base 65.3±1.3pp)+ speed-mma-ab(性能门,INK_PASSLOG/TIMELINE 视角)。预注册判读:M8 expert 相 <35ms 为成功(vs 53ms -34%),<28ms 对标 InkSplash 利用率区间。否决条件:M1 decode 回退 >2% → 关闭(不违反 M-invariance 的半吊子回退)。
 **遗留**:同质 sk2/sk3 层占比未量化(若大量 sf4 混合层收益面缩水);寄存器压力是首要性能风险;性能预估(26-32ms/verify-M8 节省)是模型外推非测量。
+
+## 2026-12-04 wave9(Meitner/Lagrange 双 agent,research/wave9-arxiv-1204.md + wave9-community-engines.md)
+
+**arXiv 侧:结构性零增量,不是零命中**。12-03T14:00 ET 后投稿在 arXiv 全站尚不可见——最新可见 listing 仍停在 Thursday 3 Dec 期(覆盖至 12-02T14:00,已扫过);最高可见编号 2612.04357 实为 2 Dec 投稿,2612.04500+ 全部 404。Friday 4 Dec 期于台北时间 12-05 周六 09:00 后才可检索,补扫挂账在下一 wave。TALA/MoLT/U-MoLT 无新证据,维持 REJECT。
+
+**社区引擎侧净增量(nanoattention 已到 v0.3.6.1 / 56a44b9)**:
+- **ADOPT(正确性必修)**:nanoattention `305cb37` —— d2_gate 下已完成 token 的 logits 会被下一轮 forward 覆写同一 arena,修复法=host 侧复制保存(d2Keep),gate 放弃则重算。**这是流水线竞态,不是可选加速**;我方 strata dspark 异步 verify 是否有同型 write-after-read 竞态已立案审查(d2gate-race-audit,进行中)。
+- **TEST**:TensorFold 上游已合入 Inkling2 Mini EXL3 Metal trellis engine(PR #5610,merge `a7c58712d5dc`,head `8267b6afb179`)——trellis tile 映射窗口解码+固定序 Hadamard rotate-in+TwoSum compensated dot,kernel 开源可读(zig/kernels/metal/core/exl3_*.metal)。**但没有 M1 Max 实测数字**,GPU 空后做小面积验证再判。
+- WATCH:`inkling2-exl3-speedups`(2864e2bdba87)、nanoattention `a56a5ef` module API(prefix-reuse 会话续接形状)、floodgates 训练型 drafter(7 个 pretrained,若走训练型 draft 路线它是质量-接受率基线)、TensorFold GLM CUDA graph 的"eager geometry 作 cache key"正确性模式。
+- REJECT/SKIP:Parakeet 语音优化、CAM++、linger 12-03 增量(实为 agent 产品仓非推理引擎)、HIP/Vulkan 地基。
+
+## 2026-12-04 dcut A/B 假失败平反 + 重排队
+
+12-03 17:18/17:43 的 gsm8k-dcut-on/off-speedab 两腿 15 秒即死(rc=1,BrokenPipe)——复盘确认是 memwatch 内存危机冷却窗内 shim 拒连的已知 massacre 模式(orchestrator 注释自证),**不是 dcut 功能失败**(mock 回归 27/27 含 DCutAdaptiveDepth 全过)。已重排队为 35-dcut-speedab-retry.json。提醒:A/B 死亡时间 <30 秒且双腿同时死 = 基础设施屠杀指纹,不是被测变量。
