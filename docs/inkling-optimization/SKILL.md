@@ -6058,3 +6058,26 @@ layer-0 tensor,单 kernel 调用对比 maxdiff,二分 nibble/scale/amax 三路�
 对 run9/draft 排期的影响:draft 对齐本来就是用户优先级#3(最后做),wave53 给了
 正确的行动序列——**P0/P1 是 GPU-zero 审计,可以在 eval 间隙穿插;训练类全部
 押后在 engram/run9 之后不变**。
+
+## 2026-12-03 10:45 — wave53-cbserver 判决:cb-server v2 设计大幅重排,"4倍差距"叙事终结
+
+报告全文 research/wave53-cbserver.md(21.8K,9/10 搜索)。关键判决:
+
+1. **152 tok/s 不是 batching 数字**:nanoattention 根本没有 continuous batching
+   (decode 永远单行)——152 = 单序列 + dflash2 投机(mean_step 4.63)。带宽归一后
+   单序列 base:59.8(M3U,819GB/s)vs 我们 31(M1M,400GB/s)≈ 打平。**我们没有
+   kernel 效率差距,有的是 acceptance length 差距**(他们 4.63 vs 我们 ~2.5)——
+   与 wave53-draftalign 的判决完美互锁:两条 lane 指向同一个根
+2. **cb-server v2 三个特性重新判决**:PassComposer"对但没用"、merged verify
+   "有风险且收益存疑"(prefill 行拉长 verify 窗口,8槽x8行下交易大概率是负的)、
+   copy-prop 是"免费彩票"(41.8% bigram 是触发率不是接受长度,nano 真实流量
+   22.83 tok/s 是反例)——**KV snapshot 直接删**(14MB/pos/slot 物理死刑)
+3. **新执行顺序(替代原 cut 0-6)**:P0 numerics gate(near-tie flip,所有 A/B
+   前置)→ P1 acceptance(EMAK 默认开,已在手只差开关)→ P2 prefix cache 上生产
+   (agent 流量共享 system prompt,TTFT 最大单点)→ P3 non-blocking prefill
+   (时间片而非合并行)→ P4 merged prefill A/B/C 三臂只在 P3 不足时做 →
+   P5 SLC expert tile packing(prefill 1.6-2x)→ KV snapshot 移出 v2
+4. **host round-trip 嫌疑**:serve 49.9 vs bench 96.6 的另一半可能在 host 侧
+   8x argmax+commit 每步开销——TPROF 先量一次再决定 d2_gate 类改造
+5. **8 槽默认值重估**:真实流量下可能只有 2.0x 而非 2.63x——4 槽+低 ITL 可能
+   是更好默认(vllm-mlx 3B 5并发 1.51x 佐证"槽数不是免费的")
