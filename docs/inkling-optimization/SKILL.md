@@ -7517,3 +7517,9 @@ canonical n150 boxed 双评分(eval-results 镜像):**strict 0.9333 / lenient-nu
 1. **unbound vs v2exact(ba67af6b57) = 156 attention tensors diff**——24L×5族(v1 编辑)+ wr_du/attn_sink_proj 各 18 层 L6-L23(v2 独有签名)，v2 编辑**确实存在**于该 commit。
 2. **生产 v1 vs v2exact = 仅 11 tensors diff**（1 attention gate_attn L3 + 7 个 w13 expert + 3 scale）——v2 = v1 + refinement 同一基座的结构证实；expert 小差异与卡面"byte-identical experts"声明冲突，归因于重打包时间戳/nondeterministic 噪音（非编辑，量级无关）——**注意：卡面"experts byte-identical"声明此前已被证伪过一次（raspy135 v3.1 的 7 个 hidden w13 编辑），这次又观察到 expert 层非零差异，生产使用必须永远以 byte-scan 为准而非卡面声明**。
 结论：v2exact 是真 v2。SQ10 pack 链已启动（screen v2pack，CPU-only，~10min），完成后 gsm8k/loopstress/ifeval 三验收腿自动入队（prio 3，紧接 run10 acceptance 之后）。**rebase 决策依赖**：v2 基线三门验收 vs v1 对照；若 v2 胜出，run12 rebase，v1 adapter 平移需 GRPO-retention 方法复测。另注意 v2exact pack 走新 pack_unbound_strata.py（5b831384d 起 controllers/router 全量 BF16X，198MB/token 字节节省会天然并入——与 sq10-bf16ctrl A/B 形成交叉验证）。
+
+## 2026-12-04 T4 single-sync 设计完成（Planck agent，research/t4-single-sync-design.md）——目标函数纠偏：攻击 barrier 空洞而非 sync 次数
+
+关键纠正：`forward_batch` 已是单 command buffer + 单次 waitUntilCompleted——**"single-sync"步内早已成立**。T4 真正目标：(a) buffer 内默认 memoryBarrier 的 drain/refill 串行空洞（21% 小 kernel 链）；(b) verify cycle 每轮 2-3 次 host/GPU 往返（每次 ~780µs 固定税）。
+**反证前置**：nano 自家 bench 的 single-sync 无提速（mean_step 4.70→4.64 几乎不变）、mzk"固定行数亏盈相抵"——因此目标函数定为**无依赖 kernel 并发**（verify 边际 8.25→5.7ms/row 字节线是上限）而非零 sync；ctrl/attnproj 链人工优化已梳过，残余 barrier 大部分可能是真依赖——**P0 判平（±2%）即正式关闭整个方向**，防沉没成本。
+分期预注册：P0 去假 barrier（构造 bitwise，T8 total −8% 判胜）→ P1 double-buffer+cycle 级单同步（d2Keep 硬义务落点：argmax/fk/margins 小件 epilogue copy+ping-pong；b_logits 用"fused 才流水线化"规避拷贝）→ P2 early-flush（EFPROF enc/gpu <5% 则整期取消）。timeline_probe（队列 prio 7）数据第一用途=**写代码前先校准 P0 是否值得做**。
