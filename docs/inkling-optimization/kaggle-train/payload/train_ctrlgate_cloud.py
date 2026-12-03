@@ -200,7 +200,7 @@ def main():
     ap.add_argument('--eval-every', type=int, default=50)
     ap.add_argument('--out', default='/kaggle/working/ctrlgate_adapter.pt')
     ap.add_argument('--quant4', action='store_true')
-    ap.add_argument('--kv-prob', type=float, default=1.0,
+    ap.add_argument('--kv-prob', type=float, default=0.5,
                     help='fraction of steps applying last-KV swap (curriculum hook)')
     ap.add_argument('--gate-only', action='store_true',
                     help='train pass-bias WITHOUT the last-KV swap (ablation)')
