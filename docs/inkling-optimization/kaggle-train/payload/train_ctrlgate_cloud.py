@@ -204,6 +204,12 @@ def main():
                     help='fraction of steps applying last-KV swap (curriculum hook)')
     ap.add_argument('--gate-only', action='store_true',
                     help='train pass-bias WITHOUT the last-KV swap (ablation)')
+    ap.add_argument('--p1-weight', type=float, default=0.25,
+                    help='weight of the pass-1 CE term in the total loss '
+                         '(MoLT loop-forcing prior, arXiv 2611.34923 Table 3: '
+                         'shallow-pass supervision trades against deep-pass quality '
+                         'but the lever is tunable; 1:4 early:late ≈ 0.25 for the '
+                         'first of two messaged passes. Set 0 to ablate.)')
     args = ap.parse_args()
 
     from transformers import AutoModelForCausalLM, DynamicCache
@@ -260,6 +266,35 @@ def main():
     # All-vectors -> AdamW only (Muon has nothing to orthogonalize).
     adamw = torch.optim.AdamW(bank.parameters(), lr=args.lr)
 
+    # ---- pass-1 supervision tap (MoLT loop-forcing prior) ----
+    # The first loop pass ends at physical layer LOOP_END-1 (index 17); later
+    # passes restart from pre-loop states. A forward hook on that layer
+    # captures its output hidden — the genuine end-of-pass-1 residual stream.
+    # CE is computed through the model's own final norm + lm_head, so the
+    # shallow pass is supervised toward next-token prediction. Gradients reach
+    # the bank only through the gate outputs, which is exactly the lever we
+    # are adapting. Detach is deliberately NOT applied: MoLT's ablation shows
+    # both variants work, and the through-gradient is the informative one for
+    # a gate-only adapt.
+    p1_capture = {}
+    if args.p1_weight > 0:
+        def _p1_hook(module, args_in, output):
+            # the same physical layer object is re-invoked on every pass;
+            # only the FIRST firing per step is the end of pass-1 — the rest
+            # are pass-2/3 revisits. capture is cleared at step start.
+            if 'hidden' in p1_capture:
+                return
+            hs = output[0] if isinstance(output, tuple) else output
+            p1_capture['hidden'] = hs
+        layers[LOOP_END - 1].register_forward_hook(_p1_hook)
+    lm_head = getattr(model, 'lm_head', None)
+    if lm_head is None and hasattr(model, 'model'):
+        lm_head = getattr(model.model, 'lm_head', None)
+    final_norm = getattr(text_model, 'norm', None)
+    if args.p1_weight > 0:
+        assert lm_head is not None and final_norm is not None, \
+            'p1 supervision needs lm_head + final norm on the text model'
+
     texts = []
     with open(args.data) as f:
         for line in f:
@@ -296,6 +331,7 @@ def main():
         inp, gold = ids[:, :-1], ids[:, 1:]
 
         patch.reset()
+        p1_capture.clear()
         use_kv = (not args.gate_only) and (rng.random() < args.kv_prob)
         if use_kv:
             stored, stored_state = capture_last_kv(model, inp, first_dev)
@@ -315,6 +351,9 @@ def main():
             remap, remap_state = {}, {}
 
         cache = DynamicCache(config=model.config)
+        # clear AFTER rollout-A capture (capture_last_kv fires the hooked layer
+        # in no-grad); the first firing inside THIS grad forward is pass-1.
+        p1_capture.clear()
         with KVRouter(cache, remap, remap_state):
             out = model(input_ids=inp, past_key_values=cache, use_cache=True)
 
@@ -322,6 +361,14 @@ def main():
         loss = F.cross_entropy(
             logits.view(-1, logits.shape[-1]), gold.reshape(-1),
             ignore_index=int(inkt.eos_token_id or 0))
+        if args.p1_weight > 0 and 'hidden' in p1_capture:
+            h1 = final_norm(p1_capture['hidden'].float())
+            lg1 = lm_head(h1).float()
+            ce1 = F.cross_entropy(
+                lg1.view(-1, lg1.shape[-1]), gold.reshape(-1),
+                ignore_index=int(inkt.eos_token_id or 0))
+            loss = (1.0 - args.p1_weight) * loss + args.p1_weight * ce1
+            p1_capture.clear()
 
         loss.backward()
         adamw.step(); adamw.zero_grad()
