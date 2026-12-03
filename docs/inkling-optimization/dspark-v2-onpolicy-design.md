@@ -69,3 +69,30 @@ about promotion). Promotion requires ALL of:
   activations for the extra pass — batch size may need halving on 24GB, fine on A800/80GB.
 - Muon/Sparrow optimizer unchanged (matrix params); gate biases stay AdamW.
 - Data: same openr1/fineweb windows; corruption happens on-the-fly, no extra dataset.
+
+## Addendum 2026-12-04 — LoopD distillation loss (TV+KL+CE) merged into v2 (leader decision)
+
+LoopD (2612.03418, full-text review in research/loopd-integration-spec.md) trains its
+drafter with a loss whose first term is exactly the acceptance-rate bound:
+
+    L_pos = ||p - q||_1 + 0.1*KL(p||q) + 0.1*CE(q, argmax p)
+    (p = teacher next-token distribution at the position, q = student)
+
+||p - q||_1 = 2*TV, and (1 - TV) is precisely the per-position acceptance probability
+under lossless speculative verification — so unlike pure CE, this loss optimizes the
+quantity the engine actually harvests. v2 adopts it as the loss core:
+
+1. Teacher forcing on (possibly corrupted) context already requires teacher logits at
+   every position — the p tensors are free byproducts of the training forward, no extra
+   teacher pass needed.
+2. CE-to-gold is RETAINED but demoted to the lambda-weighted sharpening term (as in
+   LoopD): hard-target CE alone over-trains tail mass the verifier never accepts.
+   Default: total = TV + 0.1*KL + 0.1*CE. Ablation arm: pure CE (v1 parity) if budget allows.
+3. Compatibility check vs the wave-28 draft-training verdicts: REAL/FreDraft warned that
+   surrogate losses can reverse gradient direction when their covariance with acceptance
+   is wrong-signed. TV is not a surrogate — it IS the acceptance bound, so that failure
+   mode does not apply; SpecOPD remains the outer protocol (branch-parallel on-policy),
+   LoopD loss replaces the inner objective. Recorded as compatible-by-construction.
+4. Implementation note for the payload: q must be the FULL softmax (not top-k truncated)
+   or TV is biased upward by the truncated tail mass; fp32 accumulate for the L1 sum —
+   bf16 rounding on 200k-vocab tails is large enough to matter at the margins we care about.
