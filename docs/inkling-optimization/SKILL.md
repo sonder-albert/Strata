@@ -7496,3 +7496,17 @@ canonical n150 boxed 双评分(eval-results 镜像):**strict 0.9333 / lenient-nu
 逐行分解(tail 窗口重放 strict/number 规则):**真正答错只有 3/150**(r12/r93/r119),strict-miss 的其余 7 行全部是 `\boxed{45\text{ miles}}`/`\boxed{60\%}` 类**单位/百分号污染**(r8/r14/r16/r38/r41/r51/r140)——即 lenient 98% 里"答对但格式脏"仍占 7 行。
 对照预注册门:strict +3pp 差 0.34pp 未达(单题之差,噪声带内但门是门);lenient 硬门过(0.958 要求,实测 0.98);**boxed 污染 ≤3/150 门未过(7/150)**——format penalty −0.25 压制了污染但力度不够,与预注册 failure action("+0.25→+0.5 penalty, 8 more steps, once")指向一致。
 决策暂挂:等 ifeval(修复后的腿已重投——原版命令带了 ifeval_eval.py 不支持的 `--timecap`,20 秒即死,已剔参重排队)与 loopstress 两腿落地后,按 RUN10-LAUNCH-PREP 的门表一次性判决;run11 base checkpoint 选择(run10-step12 vs run9-step28)取决于该判决,不因单腿提前行动。教训入库:**给验收脚本投腿前,命令行参数必须对着 harness 的 argparse 核一遍**——`--timecap` 是 gsm8k_eval 的参数不是 ifeval_eval 的,抄写错误烧掉一次排队位。
+
+## 2026-12-04 wave10 speedup 线索终审（Cicero agent，research/wave10-speedup-leads.md）+ 生产基座 v1/v2 事实更正
+
+**重磅事实更正（我们自己产的证据，12-02 已测但当时未行动）**：生产栈"noloop v2"**实际是 v1**——diff-extract 逐字节证实 120 张量编辑精确等于 v1 配方，v2 的 wr_du/attn_sink（L6-L23，126 张量）编辑不存在；原因是 v2 commit `ba67af6b57` 比我们下载晚 6 小时。**v2 的 GPQA +5.6%（83.8%）、跨轮工具循环抑制、多语言覆盖全部不在手**。判决 TEST（升级 v2 重提取）：下载已在跑（screen dlnoloopv2），diff-extract 复验 → 重打 SQ10 pack → canonical 验收。**重要排序判断**：run10/11 训练链全部构建在 v1 基座上，v2 升级是并行对照实验不是即刻 rebase——rebase 决定等 (a) v2 基线验收 (b) run11 base 验收对比双双落地后做；若 v2 胜出，run12 rebase，v1 链的 adapter 能否平移需以 GRPO-retention 同款方法复测（attention 矩阵差集从 5 族变 7 族，不可假设无损）。
+
+**nanoattention v0.3.4 152 tok/s 口径核实**：M3 Ultra 60-core 厂商自报 + 投机路径（base decode 55-60 未动）——**不可移植的数字**，引用时必须带此口径。真正价值是 port 表 6 项可移植机制，已启动 #2 native-BF16 controller/router 恢复（Archimedes agent，构造即无损论证若成立直接默认 ON；~112MB/token 字节节省需复算验证）。#1 QKVR fusion、#5 D-cut 置信度截断（前瞻式，优于 EMAK）、#4 grouped-tile MoE 排队在后。
+**其余判决**：Floodgates DEFER（真开源 Apache 2.0，训练成本 26B 规模 15-30h A800 ≈ ctrlgate 1-2×，但门 B 未出+速度收益已有 dspark-ft +41% 在手）；TALA/MoLT **正式关闭**（全文消融证实全部增益训练依赖，无 inference-only 件，不再重复扫描）；LoomKV REJECT（fp8 2× 已优于其 1.4×，统一内存无 tier，KV 非瓶颈；残余采纳=per-head 误差审计方法论）；Verre DEFER（QLoRA-on-4bit attention-only 配方入库，作为自训 anti-loop 的降本备选）；EXL3/TensorFold REJECT 维持。
+**上游贡献排序（新增）**：①D-cut verify 成本曲线参考实现 ②grouped-tile MoE 0-ULP 设计独立复现 ③diff-extract+KL 门编辑验收工具链（成本最低，基建已存在，打包发布只需文档化）。
+
+## 2026-12-04 run11 readiness 审计（Laplace agent，research/run11-readiness-audit.md）要点并入
+
+1. step8 永久排除（Tinker path=null 源数据缺失）；候选域 {step12, step16, run9-step28 fallback}；checkpoint 选择协议新增"候选集按日志 path 非 null 动态生成"约束。
+2. **关键顺序修正**：step16 本身就是"+0.25 penalty 多训 4 步"的现成答案——先等 step16 的 gsm8k+loopstress 验收对比再决定是否执行 +0.5 penalty 加训，避免浪费一轮训练。step12 vs step16 应由验收对比决定（trailing reward 差在噪声内，补测成本 ~1 GPU 小时 << 选错 base 的代价）。
+3. 缺口已补：step16 自动链只投 gsm8k+loopstress，ifeval 对照腿已手工补投（02d）。
