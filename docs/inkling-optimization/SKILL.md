@@ -6424,3 +6424,23 @@ Trevor 差距(42 vs 113 tok/s)的真正来源排序因此更新:ngram 通道(已
 - 反向价值确认:这两项论文的 5-8× 数字是在无训练草稿、无 merged-verify 的裸引擎上;
   对我们的边际是零,但对上游社区是真实贡献方向——若未来写上游 PR 叙事,应如实定位为
   "我们引擎已包含等价或更强机制",而不是声称移植。
+
+## 2026-12-03 16:00 — 关键路径疏通:coverage bug 修复 + 编排器重启 + TOP5#5 半关闭
+
+**coverage bug(重大)**: mc_eval 输出 details 截断 200 行,coverage_of 行数回退算出 0.4——
+mmlu-sf4 首轮 n=500 全量跑完(acc 0.56 vs base33 0.576,噪声边缘,证据其实已有效)却被判
+low-coverage,vacuous retry 烧掉 2h run9 关键路径。修复:计数器为权威。教训入血泪纪律:
+**retry 机制必须验证 retry 有信息增量——cap 结构相同的 retry 是纯浪费**。
+
+**编排器重启**: 手动重启到修复版(此前等 orchboundary 自然窗口,但 niah-sf4 中优先级腿
+插在 run9 判决腿前面,代价不对等)。run9 关键路径 adam-step24 gsm8k 已置顶开跑。
+step24-dimuon/step28-adam 诊断腿核销(收敛端点已齐,同 step12 逻辑)。
+
+**TOP5#5 半关闭**: 长行二值算子拆 TG 审查——我们 ink_add 本来就按 256 元素/TG 网格分发,
+不存在 Trevor 遇到的单 TG 200k 宽问题,关闭。prefill ubatch 扫描入队 83 号腿
+(512/1024/2048 三档 ttft 对照,因为我们 max_batch=512 是 per-forward 而非 per-prompt,
+多 slot 并发下收益结构与他们不同,必须实测)。
+
+**队列丢失事故+修复**: 旧编排器 scan 吃掉 82-ngram-ab 后随重启蒸发(内存队列不在快照里)。
+直接插入持久快照正确优先级位置。**纪律:dropdir 是-at-most-once 语义,重启前必须确认
+快照已持久化新腿——本次起插入操作一律直接写快照**。
