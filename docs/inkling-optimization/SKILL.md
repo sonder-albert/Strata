@@ -5926,3 +5926,38 @@ math500 base sq10 gen4096 timecap 3600:181/500 完成(cov 0.36 超时),acc 78.5%
 tok/s 40.2。L1/L2 近满分,L5 24/43。失败模式集中:ntok 1900-2000 的"未终结"
 (pred 空)——又一次 unbound verbose 撞 cap 的分布证据。timecap 3600 对 500 题
 数学上不够(全程需 3h+),需要 n 缩减或 cap 提升才能拿到 coverage 1.0 的 canonical 数。
+
+## 2026-12-03 08:30 — engram loss 悬案告破:triton nvfp4 dequant kernel 数值错误,全部 CUDA 训练数字作废
+
+Carson 因子矩阵取证(engram-forward-verdict.json + triton-path-ab.json,均在 NAS):
+
+1. **根因**:v3/v4 训练脚本的 triton nvfp4 反量化 kernel 数值错误——fp8 scale
+   的大 exponent 字节(0x70-0x7d)被乘性误读,误差量化在 {1.5,2,3,4,6,8,12}x。
+   kernel vs torch 链 maxdiff 0.33-0.53(输出量级仅 0.016,全错)。**mxfp4 层
+   位级一致——只有 nvfp4 路径坏**。合成小数据单点测试反而精确,是数据值相关 bug
+2. **为什么验证全漏了**:bisect/verdict 用 exec() 加载模块,triton JIT 拿不到
+   源码静默回退 torch 链(hit 0.544 全对);训练脚本作为真实文件跑,triton
+   编译成功,坏 kernel 上线(hit 0.000/loss 22)。**"同代码两种路径"是本月
+   最阴险的验证陷阱**——我的所有手工复测全在 torch 链上,永远测不到真 bug
+3. **作废清单(最终版)**:v3 loss 3.13→1.92、v4 loss 21-23、所有 triton 路径的
+   训练数字——全部无效。前向本身(架构/加载/interleave)是对的,坏的只有 kernel
+4. **修法一行**:`_HAS_TRITON=False` 强制 torch 链(已验证 0.544)。代价是
+   dequant 慢一点、瞬时显存高一点。triton kernel 的位级修复是性能优化,不是
+   正确性需求,留档
+5. **次要坑**:`--native-ckpt` 不传时会误捡 ckpt-use 的 fp-solve bf16 overlay
+   (无量化键),重启必须显式传 `/tmp/dl/model.safetensors`
+
+**run9/云端训练路线更新**:HF 云端训练链路正式可用(三个 bug 全修:interleave、
+triton、pad/loss 待审计)——kaggle/modelscope/colab lane 重启的前提只有
+_HAS_TRITON=False + 显式 native-ckpt + fineweb hit gate > 0.45 三件套。
+
+## 2026-12-03 08:30 — ModelScope 实例死亡 + 401 双阻塞,云端 lane 进入用户行动等待
+
+实例 dsw-hqr153qa28muwrr447 已 Stopped(约 7h 存活);同时 modelscope 登录
+cookie 过期,vigil 和 API 全部 401。**需要用户两件事**:(1) 浏览器重新登录
+modelscope.cn(刷新 cookie);(2) 控制台点"启动"。之后 vigil 自动接管。
+重启后 wake probe v6(harness 已修好,含 linear 臂)和 engram(torch 链)
+按 wake-verify-handoff.md 清单执行,distill_windows.npz 需重生成。
+**经验教训沉淀**:实例死亡前必须假设随时死——这次 engram adapter 没到 20 步
+(无 checkpoint 落盘),损失的是约 40 分钟训练;但 harness 修复资产全部在
+NAS/repo,零损失。这个纪律已经被验证是值得的。
