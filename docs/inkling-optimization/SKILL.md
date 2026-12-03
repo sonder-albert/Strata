@@ -7295,3 +7295,20 @@ run10 的 correct-only 格式罚项(−0.25)第一次给这两类不同梯度。
   二次量化。风险可控(teacher/student 同 backbone,蒸馏相对量不cancel 失真;
   部署 LoRA fold 回原生 NVFP4 字节)但已在案:若两臂均败,证伪结论前必须排除
   NF4 失真混淆——bf16 INK_BF16=1 腿是预留的判别臂(需 A800 80GB,Kaggle 放不下)。
+
+## 2026-12-04 03:40 — ifeval 归因 + run11 约束反刍修复轮全部部件就绪
+
+- **ifeval 归因**(research/ifeval-attribution.md,硬证据):34%(27/79)生成 1280 cap 内
+  从未到达 answer channel,到达的 52 条逐 instruction 通过率 67-100%(no_comma 5/5,
+  json 5/5,lowercase 5/5)。**strict 0.18-0.22 的病根不是指令遵循能力,是约束反刍/知识反刍
+  退化循环导致 plan-execute 转换失败**。unbound 的"做完就闭嘴"RL(0.18)同样没治好——
+  病灶不是啰嗦。元根因:**训练混合 100% 纯数学(2876/2876),约束任务在训练分布中不存在**;
+  run10 轨迹 cap_hit 仅 0.1%,completion penalty 在数学分布里无暴露。
+- **run11 全部部件已实现 + selftest 通过**(RUN11-PREP-DRAFT.md 预注册):
+  1. `tools/synth_constraints.py`——ifeval 风格约束训练数据合成器,官方 checker 反向
+     当 reward(无需 judge/标注),已产出 prompts_constraints.jsonl 400 行(0 bad spec);
+  2. `constraints_quality` reward:满足比例 + 全对 +0.25,capped=0 直接罚反刍;
+  3. hidden-gate checkpoint 选择协议规格(留出集 greedy 严格不降才保留)——
+     RSI 拆解中最有价值的件,首次引入我们管线。
+- **run12 候选(预登记,不进 run11)**:GSPO loss 单变量 arm(trainer 本来就支持);
+  effort-sweep ifeval 免训练实验(若 effort 0.5 治好大半,run11 预期收益需重校准)。
