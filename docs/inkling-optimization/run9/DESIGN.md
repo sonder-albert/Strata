@@ -143,3 +143,32 @@ rather than widening the global one.
 ### Speed note for the PR-quality bar
 39.3 tok/s at math500 difficulty on unbound base (parallel 4) — consistent with the
 ~40 tok/s gsm8k figure; no regression from the hybrid checkpoint swap.
+
+## Addendum 2026-12-03 09:25 — 长生成失败的机制修正:不是复读,奖励设计影响
+
+对 math500-full 的 500 条 gen_ids 轨迹跑 census 同款 period-coverage 分析器:
+- short<500 (n=239): mean coverage 0.113, loop(cov>0.5) = 0
+- mid500-1500 (n=141): mean coverage 0.133, loop = 2
+- long>=1500 (n=120): mean coverage 0.158, loop = 5
+
+**长生成轨迹不是周期性复读**——acc 崩塌到 0.17 的那些轨迹 trailing-window
+周期覆盖率仅 0.158,与干净短轨迹 (0.113) 几乎无差。失败模式是**非重复的推理漂移
+(rambling/incoherence)**,不是 tight/spiral loop。
+
+**难度混淆检验(决定性)**: 在每个 level 内部比较 acc-by-genlen——
+L1: <1500 100% vs ≥1500 33%; L2: 100% vs 33%; L3: 98% vs 20%; L4: 95% vs 16%;
+L5: 95% vs 15%。**长度-失败关联在每个难度级内独立成立**,不是"难题自然更长"
+的混淆。模型一旦思考超过 ~1500 token,它就已经迷失,多写的每个 token 都在
+挖更深的坑。
+
+对 run9 奖励设计的三个修正:
+1. **r_cover / loop-flag 奖励不覆盖主要失败模式**——它们治 fold 引入的周期性
+   复读(census 41%/23%),但 math500 的长失败只有 4/120 是周期性的。sparse
+   terminal loop flag 保留(成本近零),但不能再当主奖励
+2. **主奖励应该是 think_tok band 边界本身**——超过 1500 token 每 token 负奖励
+   (soft overlong,DAPO 式),因为 1500+ 区域的期望准确率只有 15-33%,任何
+   在该区域终止的尝试都优于继续。correct-only floor 保留防 hacking
+3. **轨迹质量在线指标需要新的检测器**——周期覆盖检测器对 rambling 失明。
+   候选:语义自相似(n-gram 级而非 token 精确匹配)、coherence probe、
+   或者干脆用长度+无 EOS 作为退化 proxy(简单且被数据支持:1500+ 无结论
+   的轨迹 83-85% 最终是错的)
