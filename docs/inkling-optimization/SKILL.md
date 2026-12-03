@@ -7454,3 +7454,7 @@ eff03 已完成(strict 19.0%/n100),与 canon base 逐行配对(同 100 行):base
 3. **D4 窄投影 K-split(split-reduce,12-24 TG/core)**:10-30%/投影,填 48-visit 串行链波前空洞。**唯一需 numerics 决策项**:M=1 与 verify 必须同平面一起切,否则违反 rows-unified 平面内一致铁律。
 **移植必带件**:D3 stride-40 反 bank-conflict + 双缓冲单 barrier(我方全部 mm8/mma 内核都是 stride-32 双 barrier)。
 **实施纪律**:D1/D2 必须等 06-mma-verify-ab A/B 落地后在其基础上扩展(不能并行改同一文件);实现用独立 build 目录,不得覆盖 engine/build/inkling-mac 的在役二进制(A/B 对照系完整性)。
+
+## 2026-12-04 run10 harvest 假依赖破除:merge/pack 全是 CPU,GPU 门是虚设的
+
+run10mon 的 `gpu_free()` 门让 merge/pack 链陪 eval 队列空等数小时——核查 merge_adapter.py:`--device` 默认 `cpu`;pack_unbound_strata.py/requant_sq10_repack.py 纯 numpy。**整条 harvest 链没有一个 GPU 作业**。已手工启动 screen run10harvest 并行执行(step12→8,trailing reward 选定,best-2=[12,8]),原 run10mon 已 quit。教训入库:**为守门写的忙碌检查要对着作业的实际资源需求写,不是对着"怕撞车"写**——虚假串行化是最隐蔽的时间浪费。注:step16 无 trailing reward(log 尾被 checkpoint 事件截断),best-2 为 [12,8] 按预注册 fallback 规则。
