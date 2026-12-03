@@ -399,6 +399,29 @@ def main():
         ids, gold, mask = ids.to(first_dev), gold.to(first_dev), mask.to(first_dev)
 
         cache = DynamicCache(config=model.config)
+        # visit-count witness (pre-registered vacuous defence, design doc §2.4):
+        # an r_L=1 forward must trigger the final core layer exactly ONCE per
+        # forward — a 24-visit pass structure. If loop_num_passes did not take
+        # effect (config path wrong), the count comes back 2 or 3 instead and
+        # the whole run is silently training a different topology than intended.
+        if step == 0:
+            layers_probe = getattr(text_model, 'layers', None) or getattr(
+                getattr(text_model, 'model', None), 'layers', None)
+            if layers_probe is not None:
+                counter = {'n': 0}
+
+                def _probe_hook(module, args_in, output):
+                    counter['n'] += 1
+                h = layers_probe[LOOP_END - 1].register_forward_hook(_probe_hook)
+                out_probe = model(input_ids=ids[:1], past_key_values=None, use_cache=False)
+                del out_probe
+                h.remove()
+                log(f'VISITWITNESS step0: final core layer fired {counter["n"]}x per forward '
+                    f'at r_L={args.train_passes} — expected exactly {args.train_passes}')
+                if counter['n'] != args.train_passes:
+                    log('VISITWITNESS FATAL: pass-count override is not in effect; '
+                        'refusing to train on a silently wrong topology')
+                    raise SystemExit(3)
         out = model(input_ids=ids, past_key_values=cache, use_cache=True)
         logits = out.logits.float()
         loss = completion_ce(logits, gold, mask) / args.grad_accum
