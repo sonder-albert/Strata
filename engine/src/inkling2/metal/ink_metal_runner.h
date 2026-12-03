@@ -1765,19 +1765,35 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         }
 
         // Group batch token indices by slot (preserving ascending time order within each slot)
-        std::unordered_map<int, std::vector<int>> by_slot;
-        for (int m = 0; m < M; ++m) by_slot[step.slot_ids[m]].push_back(m);
+        // Counting-sort edition: max_slots is clamped to <=64 at alloc time, so fixed stack
+        // arrays replace the per-step unordered_map<vector<int>> heap churn (one map + one
+        // vector per active slot on EVERY decode step). Slot emission order becomes
+        // deterministic ascending-slot; per-row compute is slot-independent, so logits/
+        // argmax outputs are unchanged bit-for-bit. Rows with out-of-range slot ids are
+        // dropped here exactly as the downstream max_slots guards would drop them.
+        int grp_cnt[64] = {};
+        for (int m = 0; m < M; ++m) {
+            const int s = step.slot_ids[m];
+            if (s >= 0 && s < 64) grp_cnt[s]++;
+        }
         int n_active_slots = 0, tok_cursor = 0;
         int* as_p = b_active_slots.as<int>();
         int* off_p = b_slot_tok_off.as<int>();
         int* cnt_p = b_slot_tok_cnt.as<int>();
         int* idx_p = b_slot_tok_idx.as<int>();
-        for (const auto& kv : by_slot) {
-            as_p[n_active_slots] = kv.first;
+        int grp_cur[64];
+        for (int s = 0; s < 64; ++s) {
+            if (!grp_cnt[s]) continue;
+            as_p[n_active_slots] = s;
             off_p[n_active_slots] = tok_cursor;
-            cnt_p[n_active_slots] = (int)kv.second.size();
-            for (int m : kv.second) idx_p[tok_cursor++] = m;
+            cnt_p[n_active_slots] = grp_cnt[s];
+            grp_cur[s] = tok_cursor;
+            tok_cursor += grp_cnt[s];
             ++n_active_slots;
+        }
+        for (int m = 0; m < M; ++m) {
+            const int s = step.slot_ids[m];
+            if (s >= 0 && s < 64) idx_p[grp_cur[s]++] = m;
         }
 
         // A step is pure-prefill when every active slot contributes >1 NEW tokens. Tree
