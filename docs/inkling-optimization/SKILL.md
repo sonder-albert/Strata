@@ -6604,3 +6604,23 @@ MoLT 仓 pin 在 commit 0e84679d,未 vendor)。**注意读该报告前必须先�
 nvfp4 PR(等 sf4trunk canonical 双腿)→ noloopv2 采纳判决(等验收三腿)→
 cache-transfer 方向关闭、LoopDelta-TQ Metal kernel 立项调研(先量化长上下文收益拐点:
 niah 80 腿已有基础,需 TPROF 分解 KV 流量占比 vs ctx 长度)→ ctrlgate MVE-0(12-05)。
+
+## 2026-12-03 18:10 — Tinker 存储事故处置 + run9 恢复
+
+**事故**:run9 在 step 11→12 checkpoint 处被 Tinker 封号:"Free checkpoint storage
+limit reached"。盘点:103.8GB 云端 checkpoint,其中 ~96.5GB 是已死 arm
+(run7a/run7b/run8 系列)的 trainer state + sampler weights。trainer state 单个
+4.35GB——checkpoint cadence 与免费存储的结构性矛盾(dead arm 从来没被清理)。
+
+**处置**:
+1. 删除全部 run9-adam 之外的 42 个 checkpoint(96.5GB)。恢复不变量:每个被删 step
+   的 adapter 已有本地副本(tinker-run8/adapter_*)或成品 .strata 包
+   (~/dageno-modelbench/run*-sq10*.strata)+ eval 结果(durable eval-results/),
+   云端副本是纯冗余。
+2. run9 从 step12 trainer state 恢复:`--start-step 12 --resume-state
+   tinker://88178c33-.../weights/run9-adam-step12`,RNG fast-forward 保 batch 调度。
+   ACOER controller 是内存态,重启后 alpha 重置 0.3(轻微不连续,接受)。
+   screen run9-adam 已在跑;run9mon harvest 链已重新布防。
+3. **今后铁律**:训练启动前必须查 `rc.list_user_checkpoints()` 总量,>50GB 先 groom;
+   run5 的 groom_ckpts.sh 循环 poller 已死(其策略只针对 run5w31 路径,不通用)——
+   通用 groomer 列入待办,当前用一次性脚本手动执行即可。
