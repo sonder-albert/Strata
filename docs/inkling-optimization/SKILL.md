@@ -7376,3 +7376,8 @@ fp-solve 应该让位给 ctrlgate-v2/engram 重启。engram 训练 12-01 在 ste
 - **对照(unbound 系,n150 partial 早前测量)**:unbound strict 0.18 / hybrid 0.22——sq10 原版基座在 ifeval 上**显著优于 unbound**(26.2 vs 18)。这对基座选择是重要输入:unbound 的 RL 在 gsm8k 上赢(mmlu 85 vs 57.6)但 ifeval 上输——两瓶毒药选哪瓶取决于 run11 约束数据能否在 unbound 基座上修复 ifeval,而 base 的 26.2% 是"未修也不差"的地板。
 - 与 34% cap-out 归因一致:strict 26.2% 意味着约 3/4 生成仍未通过——constraint-rumination 修复空间巨大,run11 的预期收益上限重校准为正。
 - 自动链续行中:bare1pass/bare2pass gsm8k(writeback 对照)→ efprof reprobe → effort-sweep ifeval(0.3/0.5/0.7)→ run10 merge+pack+验收。
+
+## 2026-12-04 bare1pass 对照入库(writeback kernel 判决臂之一)
+
+`/tmp/gsm8k_bare1pass.json`(n150 canonical, INK_PASSES=1):**acc/strict/number 全部 0.0%**,79.3 tok/s。
+意义:(1) 单 pass 推理能力归零的直接证据——与 shallow-readout agreement 2.13% 互证,pass 缩减死刑的第 N 条独立证据;(2) 79 tok/s 是"砍一半 pass 买多少速度"的量化锚点:质量归零换 1.9×,不值得;(3) writeback kernel 的对照基线——writeback 臂若显著超过 0% 则"跨 pass 写回有信息"成立,若同样归零则拓扑见证的悲观分支坐实。bare2pass 在跑。
