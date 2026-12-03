@@ -7543,3 +7543,22 @@ wave33b 排队至今的最大单项 DRAM 杠杆（unembed 358MB/token，理论�
 2. **产物 `sq10-vsl24k.strata`**（9.93GB）：201024→24782 行，unembed 流 358→44MB/token。byte-exactness 交叉验证 PASS：crop 行抽样（row0/5/12345/24781 ↔ orig ids）逐字节一致、相邻 tensor 首尾相接一致、expert arena sha 相同。
 3. **`tools/vsl_ab.py`（新）+ 46-vsl-speedab 已入队**：per-leg env 控制（full 腿显式剥除 INK_VOCAB_SHORTLIST，vsl 腿 =1——pack_ab.py 的 os.environ 继承会把 env 传染给两腿，是此前 copy-prop vacuous-leg 的同类坑）。采纳门按设计冻结：speedup ≥1.10 **且**质量门（KLD 漂移 + 多语言定向 bench + termination rate）全过——这是项目第一个故意的有损 decode 变更，铁律豁免已登记。
 4. **质量门路径说明**：SCORE 通道在 vsl-on 引擎上只能产裁剪空间分布；正确做法 = full-pack SCORE 取全量分布，shortlist-restricted renormalize 是**解析操作**（mask 表外行 + 重归一），不需要第二次 GPU 前向。KLD harness 的相应 adapter 腿待 speedab 出数后排队。
+
+## 2026-12-04 07:55 — run10-format-step12 四门验收齐：ifeval strict 32.0%/inst 46.0%（n=541 全量），反刍修复机制性生效
+
+`/tmp/ifeval_run10-step12.json`（gen4096 canonical effort 0.9）：strict **0.3198**（173/541）、inst 0.4604。对比基线时**必须带口径**：
+- base33 参照（ifeval_canon_base.json）跑的是 **gen1280**（strict 0.262/inst 0.411）——cap 不同，严格讲非同协议。
+- 但补齐口径后结论反而更强：step12 的 cap-out 已经消失——**mean gen 412 tok、4096-cap 命中 0/541、超 1280 仅 9/541（1.7%）**；base 在 gen1280 下 mean 933 tok、**39.7% 撞 cap**。即使把 step12 按 base 的 1280 cap 截断重评，至多损失 1.7% 行，strict 仍显著高于 base 的 26.2%。
+- **机制性结论**：run10 的 strict-extraction + format-penalty 训练把约束反刍（撞 cap 不产出答案的病理）从 ~40% 压到 ~0——ifeval 归因报告（34% cap-out）预言的"治好终止就涨 strict"得到验证。format 轮的收益不是格式本身，是**终止行为**。
+- 两瓶毒药格局改变：base33 ifeval 优势（26.2 vs unbound 18）在 run10-step12（32.0）面前失效——**step12 同时握有 gsm8k lenient 98% 和 ifeval 最高 strict**，基座选择的天平倒向 run10 链。
+
+**run10-step12 四门汇总**（预注册判决输入）：
+| 门 | 结果 | 门槛 | 判定 |
+|---|---|---|---|
+| gsm8k strict | 93.33% | ≥93.67% | 边界失败（差一题） |
+| gsm8k lenient(number) | 98.0% | 硬门 | **过** |
+| boxed 污染 | 7/150 | ≤3 | 未过（全 \text{units}/% 型） |
+| loopstress | 0/24, mean ntok 405±15%内 | 0/24 | **过** |
+| ifeval strict | 32.0% | （对照门） | 显著优于 base/unbound |
+
+剩余判决变量：step16 gsm8k/loopstress/ifeval 三门在跑（编排器已自动接腿），落地后 step12-vs-step16 一次性裁决 run11 base。
