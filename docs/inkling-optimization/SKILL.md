@@ -6385,3 +6385,21 @@ admission 占用率 >0.25 重置)。**有意偏差**:Trevor 的"多 slot 停发�
 bitwise=batch1 的 FP32 activation 语义)。M=4 verify 窗不存在"每行独立读专家"的浪费。
 Trevor 差距(42 vs 113 tok/s)的真正来源排序因此更新:ngram 通道(已移植)>> 融合深度差异
 > 其他,行共享排除。此项关闭,不再排期。
+
+## 2026-12-03 15:45 — RIVET 适配终审(Euclid):主体不移植,拆两个零件 + 一个决定性未知量
+
+完整报告 research/rivet-adaptation-2026-12-03.md。判决:
+- **方案 A(裁剪 trunk 当 draft)经济性反转**:论文 1.55× 前提 ~2TB/s 带宽+无小 drafter;
+  M1 Max 145GB/s 下串行 trunk 草稿每周期 20-55ms,接受率提升折合仅 +10-20ms 等效——
+  净收益≈0或负。α 优势(trunk 自己当草稿的分布对齐)已被 merged-verify+DSpark
+  on-policy 复训零成本拿到。CB server 多 slot 摊销后作为 A' 留档。
+- **方案 B(verify 窗 pass-1 裁剪)死刑**:pass-1 是验收对象,裁它=换模型验收。
+- **方案 C(跨 pass router 复用)已被 q33 实测否决**:pass 间专家重叠 0.53-0.65/8
+  vs 随机基线 0.5/8;要重叠需 DuoMI 训练,超出 training-free。
+- **拆走的零件**:① RIVET 自适应草稿长度控制器 U(g)=Â(g)/(1+g·η)+拒绝封顶/变化率
+  双护栏(~100 行,与 EMAK 同族但更抗 SQ-10 错位);② router 熵作 tree 形状信号
+  (target 自己的不确定度,DSpark 给不了);③ 层贡献度范数比作 LoopBridge/pass 缩减遥测。
+- **决定性未知量**:top-8 前 k 专家的平均 router 质量——τ=0.9 需 k≥7 则 expert 裁剪
+  原理上无字节可省,A' 永久关闭。INK_TOPK_DUMP 采集即可回答。
+- **与 LoopFill/LoopAhead 关系**:替代而非叠加——浅 pass 预测零边际成本,RIVET 串行付费,
+  merged-verify 地基上前者严格占优。
