@@ -6183,3 +6183,33 @@ ctx2048 撞墙变量)+ INK_TRAJ_LOG 进度可视 + cap 降至 60min,05- 优先�
 **教训**:池子 status 探针的 engine_alive 只是进程存活,不代表在工作。后续应该在
 池子里加 fwd 计数(转发过的 GENERATE/DONE 数)进 status 应答——零成本,下次直接
 分辨"没收到"vs"收到了没干"。
+
+## 2026-12-03 12:05 — MoLT/U-MoLT(2611.34923,ByteDance Seed+HUST)一手核查:跨 loop KV 记忆范式的独立验证
+
+**论文**(papers/molt-2611.34923.pdf 已存档):KV 不仅沿序列方向作持久记忆,也沿深度方向
+作跨 loop 临时工作记忆(MoLA)。消融(Table 2,32 配置同协议,S-size 3B tokens,Muon):
+- 跨 loop KV 源增益真实且训练依赖:MoLT-KV 的 CE 随深度源单调下降(no-depth 比单 loop
+  基线还差——同位 cross-loop 依赖被切断的代价),加 current-layer/cross-layer/cross-loop
+  逐步改善;**dense 放置对 MoLT-R 最好,sparse(隔层)对 MoLT-KV 在 CE 和参数上双赢**
+  (CE -0.011-0.012 + 省 1.77M 参数)——放置方式是反馈形式的联合设计变量,不能照搬。
+- U-MoLT decoder KV 排序稳定:**re-proj(每层独立投影)> shared > self**(CE 差 0.014-0.021,
+  参数同量),共享投影省 1.475M 参数但 CE 回退 0.009-0.018——不值得省。
+- loop forcing 并行训练 + single-traversal MoL decoding 可超出训练 loop 视界外推。
+- U-MoLT encoder/decoder 分离(记忆构建 vs 预测读出),prefill 跳过未用 decoder 遍历——
+  推理延迟与非循环基线持平(996.6 vs 1000.6ms @113M)。
+
+**对我们三条现役线的判决**:
+1. **独立验证,方向互证**:RIPE 三模型 + LoopCache + 现在的 MoLT 三方一致——跨 pass
+   KV 共享在训练对齐下是唯一活路。我们的 ctrlgate kv-remap(kv-prob 0.5 修复版)+
+   LoopBridge fold 正是这条路线的两种实现,无方向修正需要。
+2. **与 LoopBridge 的关系**:LoopBridge 的 fold 是推理时线性融合(训练 fold 算子),
+   MoLA 是注意力内选择性读取(训练注意力模式)——MoLA 表达力上限更高但侵入注意力
+   内核;LoopBridge 零训练推理开销、已端到端实测 80%(n20)。**维持 LoopBridge 优先,
+   MoLA 记入远期架构训练候选**,不与现行线抢资源。
+3. **U-MoLT prefill-skip 的正式化**:encoder/decoder 解耦为我们 prefill pass-skip 死刑
+   链提供了训练侧的理论框架——但它需要训练,现行免训练 pass-skip(wave20 证据:
+   prefill 保真度非一阶变量)不因此翻盘。
+4. **数据效率声明(1.4-1.7×)是训练期收益**,与推理优化无关,不计入速度预算。
+
+**行动**:仅入库+个人 skill 同步;不改任何队列/训练优先级。架构魔改远期规划里
+latentmoe/engram 之后,MoLA 式深度记忆排第三位。
