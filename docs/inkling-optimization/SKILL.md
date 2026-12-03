@@ -5894,3 +5894,35 @@ Dewey 逐层二分(报告 /mnt/workspace/wake-verify/FORWARD-BISECT.md)定位:
 
 **run9 影响**:Tinker 不再是"唯一幸存 lane"——HF 云端训练可以复活,但所有
 lane 重启前必须先确认其加载路径含 interleave 且 validation gate 通过。
+
+## 2026-12-03 07:50 — engram v4 训练在跑但 loss 数字悬案未决(证据齐全,待诊断)
+
+**状态**:engram v4(OOM 修复版)真实训练中:12-17s/step、稳态 7.3GB、
+step 40+ 已过——速度配方成立。**但 loss 恒 ~21-23,与骨干实测 CE 2.7 矛盾,
+目前无法判断训练在学什么。**
+
+**已排除的假说**(全部亲自实测):
+- 前向坏 —— 否:no_grad 下 hit 0.453/CE 2.73 健康,argmax 与真值高度一致
+- validation gate hit 0.000 —— 是 gate 自身 bug(同输入手工复测 0.453),已 skip
+- grad-vs-nograd 前向差异 —— 否:maxdiff 3e-5 逐位一致
+- gradient checkpointing 污染 —— 否:GC 开关 hit 不变
+- hook/adapter —— 否:emb=None/zero 都是严格 no-op;且 v3(无 v4 改动)loss 3.13 合理
+- liger FLCE vs manual CE —— 否:同输入同掩码两者一致到小数点后 4 位(2.7291)
+- pad 掩码 —— 否:pad_token_id=199999 掩码正确
+- lm_head 形状 —— 200058 x 2304 与 hidden 匹配
+
+**剩余候选**(按可能性):v4 新引入的 JIT expert staging/pin buffer 机制在完整
+训练循环(emb 注入 + 长序列 257 + batch 组装)下的路径与我的简化复现不同;
+或 loss 计算引用了错误的 hidden(比如 hook 修改后而非前);或训练实际读的
+样本 ids 与预期不同(tokenizer 偏移)。精确复现脚本在实例上(exactstep.py),
+被 GPU 争用阻塞未跑完。
+
+**速度底子已验证可复用**:12-17s/step x 500 步 = 2-2.4h,单实例生命周期内可完成。
+loss 悬案解决前,产出的 adapter 不可信但 checkpoint 无害(随时可以丢)。
+
+## 2026-12-03 07:50 — math500 base 首轮:acc 78.5% (coverage 36% partial)
+
+math500 base sq10 gen4096 timecap 3600:181/500 完成(cov 0.36 超时),acc 78.5%,
+tok/s 40.2。L1/L2 近满分,L5 24/43。失败模式集中:ntok 1900-2000 的"未终结"
+(pred 空)——又一次 unbound verbose 撞 cap 的分布证据。timecap 3600 对 500 题
+数学上不够(全程需 3h+),需要 n 缩减或 cap 提升才能拿到 coverage 1.0 的 canonical 数。
