@@ -6823,12 +6823,24 @@ DFlash2 +50.5%。**draft 对齐阶段启动时第一动作 = 复刻 iter-037 的
 384 BF16 tensor 原地覆盖写 2.8ms、bit-exact、多 sidecar 正交共存(|cos|≤0.0091)——
 若 ctrlgate 多域并存,先测 weight-space Gram 体积再上线。
 
-### 附:draft 对齐 playbook(启动时照此执行,不用再调研)
-1. 我们 kaggle-dspark-distill/run.py 是 teacher-forced CE + linear position decay——
-   正是 Draft-OPD/2611.20205 诊断的"错误状态分布"配方,解释了 live acc/pos 0.42 崩塌。
-2. 正确配方 = NVIDIA HSM+HSGD(arXiv 2611.34092,训练-only 零推理成本):
-   HSM(hidden state mixing,自 rollout 状态分布,适合长 draft)+ HSGD(hidden state
-   gradient detach,短 draft)+ TVD++ 损失;论文 frozen-backbone MTP +52.2% 接受长度,
-   hillclimb 实测 tau 2.57→5.06/6.26。训练规模极小:54 BF16 tensor、136-138 秒、单卡。
-3. dspark 对齐完后 DFlash2 对照(hillclimb 配对 +50.5% vs v12 kernel 基线)。
-4. 验收 = live acceptance(不是 teacher-forced 离线 acc——11-30 已证明两者会反转)。
+### 附:draft 对齐 playbook(wave53 终审修正版,2026-12-03 21:40 改写)
+**执行顺序以 wave53-draftalign.md 为准,hillclimb 的 HSM+HSGD 是第 4 步的优化器选项而非起点:**
+0. **认知前提**:4.5× 差距是口径幻觉(同口径 2.37×);我们没有 kernel 效率差距
+   (wave53-cbserver:带宽归一后 base 打平),有的是 acceptance length 差距(4.63 vs ~2.5);
+   SpecOPD 证明 OPD 在强 drafter 上只值 +2.7-4.6%——**OPD 永远最后**;
+   OPD-A smoke 已判 mechanism_not_confirmed,ft 模型 i0 全面劣于 base(权重摄入本身变坏,
+   非 exposure bias)。tap provenance 嫌疑已关闭(visits 与官方完全一致);
+   真嫌疑 = fineweb 人类文本 vs target 自生成的数据域错配。
+1. **P0 官方权重摄入测试**(半天,GPU):官方 DFlash2 权重在 nanoattention/我们引擎对照——
+   分辨"引擎路径"vs"训练数据"。若官方正常(≥4.2 tokens/step),问题锁定 distill/repack 链路。
+   前置:引擎目前无 DFlash2 block-diffusion 架构实现,最低成本摄入路径先用 nanoattention
+   环境对照(他们 4.64 实测)。
+2. **P1 零成本审计**:unembed 低秩等价性 bit 检查;同一 drafter 权重在 bf16 trunk vs
+   SQ-10 trunk 的 pos1 差(掉 <2pp 忽略,>5pp 则必须 SQ-10 适配训练)。
+3. **P2 数据管线重造**:重训数据必须 target self-generated(greedy regenerate),
+   不是 fineweb——这是核心嫌疑修复。2610.29013 证明非 target-regenerated 数据的增益会归零。
+4. **P3 重训**:先达官方 MTP 3.5 tokens/step 再谈架构。此步的优化器选项 =
+   HSM+HSGD(arXiv 2611.34092:hillclimb 54 BF16 tensor/138s/tau 2.57→6.26)+
+   位置衰减 w_j∝e^{-(j-1)/4}(Floodgates 配方)。DFlash2 架构升级(+0.95-1.50)在其后,
+   OPD(branch-parallel,1-2 天工程)永远最后。
+5. 验收 = live acceptance-weighted cost/token(不是 teacher-forced 离线 acc)。
