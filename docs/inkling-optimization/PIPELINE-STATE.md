@@ -1256,3 +1256,9 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **dspark-distill zip 622MB 下载中**,完事自动 CPU 验收(对照 before [0.42,0.33,0.24])。
 - **魔搭 vigil 在线**,实例 Stopped 等用户点 GPU 启动;BOOT 顺序已修正为 ctrlgate v3 先、
   engram v4 后。Kaggle 周配额 12-05 重置,watchdog 自动重推。
+
+## 2026-12-03 12:40 Floodgates 门 B 判决补录:ADOPT-confirmed
+
+门 B 数据 12-02 已落地但判决含义未入册,现补:rR=0.9537≥0.6 命中第一档——deep-cache
+drafting 无需训练即有预测力,Ouro 综合征不成立。详细判读在 research/floodgates-gatea.md。
+排期纪律不变(draft 最后),训练空档优先级:engram 冷启动 > floodgates LoRA。
