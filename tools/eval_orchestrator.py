@@ -54,6 +54,22 @@ def save_state(st):
     json.dump(st, open(tmp, 'w'), indent=1, sort_keys=True)
     os.replace(tmp, STATE)
 
+QUEUE_SNAP = '/tmp/eval_orch_queue.json'
+
+def save_queue(queue):
+    try:
+        tmp = QUEUE_SNAP + '.tmp'
+        json.dump(queue, open(tmp, 'w'))
+        os.replace(tmp, QUEUE_SNAP)
+    except Exception:
+        pass
+
+def load_queue():
+    try:
+        return json.load(open(QUEUE_SNAP))
+    except Exception:
+        return None
+
 def coverage_of(path, planned_n):
     if not path or not os.path.exists(path) or os.path.getsize(path) == 0:
         return 0.0
@@ -156,13 +172,30 @@ def main():
         for leg in legs_sorted:
             leg['_group'] = g['group']
             queue.append(leg)
-    log(f'orchestrator start: {len(queue)} legs in {len(groups)} groups')
+    persisted = load_queue()
+    if persisted:
+        queue = persisted
+        log(f'orchestrator start: restored persisted queue of {len(queue)} legs (restart-safe; .done no longer destroys in-memory work)')
+    else:
+        log(f'orchestrator start: {len(queue)} legs in {len(groups)} groups')
 
     def scan_dropdir():
         """Late-arriving work (run8 packs produced by harvest while the queue
         is running) lands as one JSON file per group in the dropdir; consumed
-        once (renamed .done) and appended to the live queue. State verdicts
-        still gate the individual legs."""
+        once (renamed .done). Insertion honors the filename priority prefix
+        (00-highest..99-lowest): legs insert BEFORE the first already-queued
+        leg whose group priority is numerically higher (lower priority), so a
+        decision-critical retry never waits behind a bulk diagnostic tail.
+        Same-priority ties stay FIFO. State verdicts still gate the legs."""
+        def prio(grp_name, leg):
+            g = leg.get('_group', grp_name) or ''
+            import re as _re
+            m = _re.match(r'^(\d+)', g)
+            return int(m.group(1)) if m else 50
+        def fname_prio(fn):
+            import re as _re
+            m = _re.match(r'^(\d+)', fn)
+            return int(m.group(1)) if m else 50
         if not dropdir or not os.path.isdir(dropdir):
             return
         for fn in sorted(os.listdir(dropdir)):
@@ -171,11 +204,23 @@ def main():
             p = os.path.join(dropdir, fn)
             try:
                 grp = json.load(open(p))
-                for leg in sorted(grp['legs'], key=lambda l: json.dumps(l.get('env', {}), sort_keys=True)):
+                fprio = fname_prio(fn)
+                legs = sorted(grp['legs'], key=lambda l: json.dumps(l.get('env', {}), sort_keys=True))
+                for leg in legs:
                     leg['_group'] = grp['group']
-                    queue.append(leg)
+                    leg['_prio'] = fprio
+                # insert ahead of the first queued leg with strictly lower priority
+                ins = len(queue)
+                for qi, qleg in enumerate(queue):
+                    if qleg.get('_prio', 50) > fprio:
+                        ins = qi
+                        break
+                for leg in legs:
+                    queue.insert(ins, leg)
+                    ins += 1
                 os.rename(p, p + '.done')
-                log(f'dropdir: queued {len(grp["legs"])} legs from {fn} (group {grp["group"]})')
+                log(f'dropdir: queued {len(grp["legs"])} legs from {fn} (group {grp["group"]}, prio {fprio}, pos {ins - len(legs)})')
+                save_queue(queue)
             except Exception as e:
                 log(f'dropdir: skipping {fn}: {e}')
 
@@ -198,6 +243,7 @@ def main():
         # stale output cleanup — partial files must not survive into analysis
         if out and os.path.exists(out):
             os.remove(out)
+        save_queue(queue)
         verdict = run_leg(leg, st)
         if verdict == 'low-coverage' and leg.get('retry_scale'):
             log(f'{name}: retrying with timecap x{leg["retry_scale"]}')
