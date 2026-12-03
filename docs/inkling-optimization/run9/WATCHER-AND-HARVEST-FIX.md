@@ -41,3 +41,23 @@ run7a-adam packs (12/20/24) were enqueued before the dimuon legs; adam-control
 packs arrive via run8packwatch as the adampack chain produces them. The watcher
 treats step24 as primary and step20 as fallback, so a verdict does not strictly
 require the step24 pack if the step24 eval leg never lands.
+
+## eval-queue incident 2026-12-03 09:45-09:53 (resolved, decision legs running)
+
+Three stacked bugs burned ~3h of GPU time and nearly cost the decision queue:
+
+1. **coverage blind spot**: mc_eval rowless summaries → low-coverage verdict →
+   infinite retry. mmlu-base33 completed cov=1.0 at 07:41 (acc 0.576) and the
+   orchestrator immediately re-ran it. Fixed in eval_orchestrator.py (rowless
+   branch counts n/planned).
+2. **restart amnesia**: dropdir legs live only in the orchestrator's memory.
+   Every manual restart destroyed the consumed-but-unrun run7/run8 legs.
+   Rule: NEVER restart the orchestrator without first re-arming .done files.
+3. **queue starvation**: manifest groups (hours of base/hybrid/sf4/run5 legs)
+   physically precede dropdir-appended decision legs. Fixed by deferring all
+   non-decision groups into zz-/zzm-/zzx-prefixed dropdir files (alphabetical
+   scan order = priority order) with aa-1/2/3 as the decision triple.
+
+Queue now: dimuon-lo-28 → dimuon-mid-28 → run7a-adam-24 (gsm8k+loopstress each,
+~1.5-2h/pack) → diagnostics → run5 longitudinal → PR gates. run9 watcher fires
+on the decision triple + adam-control-24/20 (adampack chain producing).
