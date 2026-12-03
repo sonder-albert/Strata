@@ -56,3 +56,14 @@ floor + underthink band floor at 400).
 - first-mile monitoring: cap_hit rate + think_tok mean trajectory per step —
   abort condition = think_tok mean collapses below 400 floor at ANY step
   (length-collapse hacking signature, run7 lesson)
+
+## Post-launch data pipeline note (2026-12-03 11:05, wave53-informed)
+
+run9 rollouts double as draft-training data — a free synergy the wave53 verdict
+makes valuable: the true acceptance suspect is fineweb-vs-selfgenerated domain
+mismatch, and run9 rollout trajectories ARE target self-generated text at exactly
+the production distribution. When drafting P2 arrives, harvest run9 rollout
+episodes (already logged per-step) instead of burning a separate collection pass.
+Requirement: run9 rollout logging must retain full token ids per episode (it does —
+the loop-reward path consumes think_ids; ensure the episode dump keeps the RAW
+completion ids, not just lengths).

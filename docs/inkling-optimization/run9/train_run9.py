@@ -98,6 +98,33 @@ except Exception as _e:  # never let reward wiring kill the training import chai
     print(f"[run9] reward threading DISABLED: {_e}", file=sys.stderr)
     _R9_ACTIVE = False
 
+    # run9 trajectory dumps must carry RAW completion ids (draft-training reuse,
+    # wave53 data-domain verdict). Text is retained for eyeball checks; ids are the
+    # token-exact substrate the drafter trains on. tok is not in scope here, so we
+    # read ids straight off the rollout objects via the patched Sample attrs.
+    _orig_dump_traj = trl.dump_trajectories
+
+    def _dump_trajectories_r9(tag, step, groups):
+        import json as _json
+        out = []
+        for row, _rolls, samples, terms in groups:
+            for k, (s, t) in enumerate(zip(samples, terms)):
+                think_ids = getattr(s, "think_ids", None)
+                out.append({"id": row["id"], "category": row["category"],
+                            "mix": row.get("mix"), "is_loop_pool": bool(row.get("mix") == "loop"),
+                            "step": step, "group_idx": k, "effort": row.get("effort"),
+                            "prompt": row["prompt"], "gold": row.get("gold"),
+                            "thinking": s.thinking, "answer": s.answer,
+                            "think_ids": think_ids,
+                            "think_tokens": s.think_tokens, "answer_tokens": s.answer_tokens,
+                            "cap_hit": s.think_cap_hit, "runaway": s.answer_runaway,
+                            "reward_total": round(t.total, 4),
+                            "reward_terms": {key: round(getattr(t, key), 4) for key in trl.TERMS},
+                            "flags": t.flags})
+        lc.write_jsonl(lc.LAB_DIR / "trajectories" / f"{tag}-step{step}.jsonl", out)
+
+    trl.dump_trajectories = _dump_trajectories_r9
+
 # ---- end run9 reward threading ----------------------------------------------------
 
 
