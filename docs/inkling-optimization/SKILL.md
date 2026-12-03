@@ -7067,3 +7067,15 @@ noloopv2(90.7 vs 95.3),原因同样是 boxed 格式纪律。loopstress-step28 �
   decoder 保留自身混合器 CT1>CT2)可服务后续 MVE-1 设计,但不是当前队列任务。
 
 校准文档已入档:`research/molt-source-dossier.md`、`research/molt-strata-adaptation.md`。
+
+### 补记 23:45 — run9 四腿验收齐(step24/28 × gsm8k+loopstress)
+- step24:gsm8k acc 0.9667 / strict 0.8933 / tok/s 34.3;loopstress 24/24 finished,0/24 loop,mean 362.3,max 640
+- step28:gsm8k acc 0.9733 / strict 0.9067 / tok/s 35.2;loopstress 24/24 finished,0/24 loop,mean 401.9,max 649
+- 参照:noloopv2 gsm8k 0.9667/0.9533/35.3;loopstress 0/24,mean 354.3,max 635
+- 参照:base33 gsm8k 0.94/0.653-0.693/40.0;sf4trunk strict 0.7067 且 loopstress 1/24
+
+**当前判决(临时,待 ifeval/长上下文)**:run9 的“少思考废话”目标成立且没有 loop 复发;
+step28 在 lenient 答题质量上最好(97.3%),但 strict 口径仍被 boxed 单位/百分号格式拖低。
+若采用 run9,下一步不是继续卷算术,而是修输出格式纪律;若采用 noloopv2,
+牺牲的是 run9-step28 的少量 lenient 正确率和更短推理风格。ifeval-base 已开始(150min cap),
+在它与 hybrid 对照完成前不做最终 adopt。
