@@ -7406,3 +7406,7 @@ fp-solve 应该让位给 ctrlgate-v2/engram 重启。engram 训练 12-01 在 ste
 **verify cycle 成本解剖(6行,DSpark,2K ctx)**:expert 投影 26.4ms(~300GB/s)/dense 7.2/attn 5.0/draft 3.2/输出头 2.2/draft scan 2.0/**conv+depth-mix+norms+routing 小 kernel 合计 12.1ms(21%!)**——与 mzk/nano/我们 moe-tile-gap 的"小 kernel 串行链"第四方独立互证。
 **测过并放弃清单(直接收下,省重复实验)**:固定 verify 行数输给 runtime policy(政策方向独立复现正确);fused attention 负收益;threadgroup KV staging 更慢(M1 代);attention split 64→256 平;depth mixing 融合慢 1.0-1.3ms;wide tile 平或慢。**冲突登记:draft 量化 4/8bit → 接受率真实下降(-0.8% 持平)与 nanoattention"纯利润"结论冲突——判决 TEST 我方仲裁,draft 低比特化前必须 acceptance×rows 联合 A/B**。
 **最高 ROI 行动(半天):同机同 prompt 归因矩阵**——strata SQ-10+DSpark vs inksplash,逐 prompt 比 tok/s 与 token/cycle:token/cycle 相当但 tok/s 差 → kernel/位宽瓶颈;token/cycle 差 → draft 质量/verify 政策瓶颈。paperniuk 证据显示 Apple7/8 需要与 Apple9+ 不同的 Metal 算术路径——**若 strata kernel 一直按 M3+ 假设编写,这可能是 1.6× 差距的最大单一来源假设**。
+
+## 2026-12-04 bare2pass 对照入库(writeback 判决臂补全)
+
+`/tmp/gsm8k_bare2pass.json`(n150, INK_PASSES=2):见上。对比 bare1pass(0.0%/79.3tok/s)与 base 3-pass(65.3 strict/94 number/40 tok/s)——2-pass 的质量/速度位置就是"pass 削减收益上限"的直接量化:即便质量无损,省 1/3 pass 也只买 ~1.3×,而实测质量从来不是无损。writeback kernel 的判别:N-pass bare 与 writeback-N 的差距即"跨 pass 写回信息量"。
