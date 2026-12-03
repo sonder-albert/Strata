@@ -481,9 +481,14 @@ claims) overturns two planks of this design and re-prioritizes the rest:
 4. **copy-prop: keep the gate, not a main line.** nano real-world five-turn
    traffic shows 22.83 tok/s — the copy path is not where the time goes.
 5. **The actual big wins, re-ordered:**
-   - **acceptance length** — nano's 2.58× is entirely mean_step 4.63. Our EMAK
-     adaptive-k is implemented (INK_SPEC_EMAK) and measured (26.15/28.61 vs
-     22.90 fixed). **Decision: make EMAK the default.**
+   - **acceptance length** — nano's 2.58× is entirely mean_step 4.63. NOTE:
+     the survey's "turn on EMAK" recommendation is superseded by local
+     evidence (SKILL.md line 4558): EMAK was RETIRED — q37 negative on the
+     chain fallback path and its depth signal conflicts with D-cut (the
+     margin-discriminator depth controller, offline replay +11.3%, gates
+     passed). The correct adaptive-depth mechanism for us is **D-cut**, not
+     EMAK; D-cut port is already specified in dcut-port-spec.md and sits at
+     the head of the adoption queue.
    - **prefix cache** (cut 4) — already implemented per earlier updates; biggest
      single TTFT win on agent traffic. Push to production default.
    - **bytes per token** — unembed is 358MB/token, the second-largest byte
