@@ -7172,3 +7172,21 @@ run10 的 correct-only 格式罚项(−0.25)第一次给这两类不同梯度。
 - 验收门(canonical n150 same-binary A/B):strict ≥+3pp / lenient 跌幅 ≤1.5pp(硬门)/
   loopstress 0/24 不变 / ifeval 不掉超 2pp / boxed 污染 ≤3/150。
 - 文档:tinker-run8/RUN10-LAUNCH-PREP.md;launch:launch_run10.sh。
+
+## 2026-12-04 01:15 — mtp_ft 权重结案 + distill 数据价值降级
+
+- **mtp_ft.safetensors 已完整就位**（kaggle-results/dspark-distill-20261203-small/,635,801,416B,54 tensors,
+  header/tensors 结构验证 pass)。结案过程中发现并利用了早就存在的 `/tmp/mtp_backup_check.safetensors`:
+  与 `mtp_corrupt_evidence` 逐字节对比显示后者 16.3MB-38.3MB 区间每 16B 块与前一块完全重复
+  (dup16=1.0,垃圾复制块 corruption),backup 则全部健康——**backup 即正确的训练产物**。
+  Kaggle signed URL 已过期(403),若 backup 丢失则无法重新下载,该文件现在是唯一副本,勿删。
+- **distill 训练日志的辩证读法**:step 3000 时 acc 波动巨大(0.0-0.643),mean 远低于 BF16 应有水平——
+  但 E-P 已证明这是 SQ-10 特征 OOD 的必然结果,**不代表蒸馏管线失败**;它恰恰量化了
+  "官方 draft 在 SQ-10 上的 ceiling"。distill_windows.npz(-small 目录,15MB)是不完整下载,
+  且 E-P 后其训练分布价值已降级(bf16 对照出结果前不投入)。
+- **draft 路线现在的完整决策树**:bf16cap kaggle kernel(quota reset 后自动 push)→
+  bf16 恢复 = SQ-10 量化 shift 确诊 → 在 SQ-10 capture 上重训/微调 draft(unary+selector 都要,
+  见 E-P 增补:gold top16 命中率和 edge-rank 需分别报告)→ bf16 也≈0 = 重开 capture 语义审计。
+  E1 trunk-side 实验(喂外部验证的高质量 draft token 测接受)在 bf16 结果出来前冻结。
+- run10 harvest 链已 armed(screen run10mon):训练结束自动下载 step 4-16 → merge → pack sq10repack →
+  自动向 eval_dropdir 投 gsm8k-boxed/ifeval/loopstress 验收腿。验收门见 RUN10-LAUNCH-PREP.md。
