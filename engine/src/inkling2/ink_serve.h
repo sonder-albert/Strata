@@ -412,6 +412,61 @@ inline int copy_proposals(const std::vector<int32_t>& gen_ids,
     return 0;
 }
 
+// ngram-mod speculative drafts (TrevorS/llama.cpp-inkling2 pattern, PR ggml-org#19164):
+// a single session-wide open-addressed hash table mapping n_match-grams to the token that
+// followed them. Key difference from copy_proposals: copy_proposals scans only the tokens
+// GENERATED so far in this request, so it can never fire on the first verbatim copy of
+// prompt content (the dominant agent-edit workload: the reply restates the input). The
+// ngram-mod table is seeded with the PROMPT at admission and incremented as tokens commit,
+// so prompt continuations are proposable from the first decode step. Table is shared across
+// slots (cross-request recall) exactly as in the reference implementation; entries are
+// next-token only, so drafting walks the table greedily up to n_max tokens.
+struct InkNgramMod {
+    std::vector<int32_t> entries;
+    size_t used = 0;
+    int n = 24;  // match length (reference default; <16 warned as poor quality upstream)
+
+    explicit InkNgramMod(int n_match = 24, size_t size = 4 * 1024 * 1024) : n(n_match) {
+        entries.assign(size, -1);
+    }
+    size_t idx(const int32_t* tokens) const {
+        size_t res = 0;
+        for (int i = 0; i < n; ++i) res = res * 6364136223846793005ULL + (size_t)(uint32_t)tokens[i];
+        return res % entries.size();
+    }
+    void add(const int32_t* tokens) {
+        const size_t i = idx(tokens);
+        if (entries[i] == -1) ++used;
+        entries[i] = tokens[n];
+    }
+    int32_t get(const int32_t* tokens) const { return entries[idx(tokens)]; }
+    void reset() { std::fill(entries.begin(), entries.end(), -1); used = 0; }
+    double occupancy() const { return entries.empty() ? 0.0 : (double)used / (double)entries.size(); }
+};
+
+// Draft up to n_max continuation tokens for the tail of `ctx` (prompt_ids ++ gen_ids).
+// Returns count written to out[0..cap). n_min is the floor: shorter hits propose nothing.
+// Walking: the key at step i is ctx-tail shifted by i, seeded from the last n-1 ctx tokens
+// plus the pending next_tok — mirrors the reference draft_one exactly.
+inline int ngram_mod_draft(InkNgramMod& mod, const std::vector<int32_t>& ctx,
+                           int32_t* out, int cap, int n_max, int n_min) noexcept {
+    const size_t cur = ctx.size();
+    const int n = mod.n;
+    if ((int)cur < n) return 0;
+    int32_t key[64];  // n<=32 enforced by caller; window buffer is the rolling key
+    if (n > 32) return 0;
+    for (int i = 0; i < n; ++i) key[i] = ctx[cur - n + i];
+    int m = 0;
+    for (; m < n_max && m < cap; ++m) {
+        const int32_t tok = mod.get(key);
+        if (tok == -1) break;
+        out[m] = tok;
+        std::memmove(key, key + 1, (size_t)(n - 1) * sizeof(int32_t));
+        key[n - 1] = tok;
+    }
+    return m >= n_min ? m : 0;
+}
+
 struct ParsedGen {
     std::string cmd;      // GEN, BGEN, GENERATE
     int slot = 0;         // for BGEN <slot> ...
@@ -686,6 +741,15 @@ struct ActiveReq {
     int drafts_accepted_copy = 0;
     int copy_full_accept = 0;                 // last copy cycle accepted all rows -> allow longer chain
     bool copy_used = false;                   // this step used the copy path (for accounting)
+    // ngram-mod draft state (session-shared table lives in run_serve_loop):
+    // ng_i_last = combined-context index up to which this request's grams were added;
+    // ng_draft_last/ng_n_low drive the acceptance-streak table reset (reference logic).
+    int ng_i_last = 0;
+    int ng_draft_last = 0;
+    int ng_n_low = 0;
+    bool ng_used = false;                     // this step used the ngram-mod path (accounting)
+    int drafts_offered_ng = 0;
+    int drafts_accepted_ng = 0;
     bool cancelled = false;
     bool admitted = false;
     bool slot_read = false;
@@ -768,6 +832,18 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
     int min_slot_chunk = backend.min_prefill_tokens_per_slot();
     if (const char* e = std::getenv("STRATA_INK_PREFILL_MIN_SLOT"); e && *e) min_slot_chunk = std::max(0, std::atoi(e));
     const bool use_dspark = (cfg.draft_mode != "off") && mf.m.dspark.present && backend.dspark_ready();
+    // ngram-mod session-wide draft table (TrevorS/llama.cpp-inkling2 port). Default ON:
+    // the host-side lookup costs microseconds, only fires on high-precision 24-gram hits,
+    // and the verify pass is byte-exact regardless of draft provenance — the worst case is
+    // a rejected chain, i.e. plain-drafter behavior. INK_NGRAM_MOD=0 disables.
+    static const bool ng_on = [] {
+        const char* e = std::getenv("INK_NGRAM_MOD");
+        return !(e && e[0] == '0');
+    }();
+    static const int ng_match = [] { const char* e = std::getenv("INK_NGRAM_MATCH"); return e ? std::max(8, atoi(e)) : 24; }();
+    static const int ng_nmax  = [] { const char* e = std::getenv("INK_NGRAM_MAX"); int v = e ? atoi(e) : 7; return v < 1 ? 1 : (v > 15 ? 15 : v); }();
+    static const int ng_nmin  = [] { const char* e = std::getenv("INK_NGRAM_MIN"); int v = e ? atoi(e) : 2; return v < 1 ? 1 : v; }();
+    InkNgramMod ngmod(ng_match);
     // STRATA_INK_SPEC=block: measurement switch, greedy requests use the linear block-8 drafter + batch verify instead of the beam tree
     const char* spec_env = std::getenv("STRATA_INK_SPEC");
     const bool spec_tree = !(spec_env && std::string(spec_env) == "block");
@@ -902,11 +978,13 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                      "\"prompt_len\":%d,\"generated\":%d,\"prompt_ms\":%.1f,\"decode_ms\":%.1f,"
                      "\"reused\":%d,\"drafts_offered\":%d,\"drafts_accepted\":%d,"
                      "\"drafts_offered_copy\":%d,\"drafts_accepted_copy\":%d,"
+                     "\"drafts_offered_ng\":%d,\"drafts_accepted_ng\":%d,"
                      "\"temp\":%.4f,\"top_p\":%.4f,\"top_k\":%d,\"min_p\":%.4f,\"rep\":%.4f,\"seed\":%llu,",
                      now_s(), rq.req_id.c_str(), rq.slot, reason,
                      rq.prompt_len, rq.generated, rq.prompt_ms, dec_ms,
                      rq.reused_tokens, rq.drafts_offered, rq.drafts_accepted,
                      rq.drafts_offered_copy, rq.drafts_accepted_copy,
+                     rq.drafts_offered_ng, rq.drafts_accepted_ng,
                      (double)rq.s.temperature, (double)rq.s.top_p, rq.s.top_k, (double)rq.s.min_p,
                      (double)rq.s.rep, (unsigned long long)rq.s.seed);
             traj_log << hdr
@@ -1015,6 +1093,12 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         rq.drafts_accepted_copy = 0;
         rq.copy_full_accept = 0;
         rq.copy_used = false;
+        rq.ng_i_last = 0;
+        rq.ng_draft_last = 0;
+        rq.ng_n_low = 0;
+        rq.ng_used = false;
+        rq.drafts_offered_ng = 0;
+        rq.drafts_accepted_ng = 0;
         rq.t_start = now_s();
         rq.prompt_ms = 0.0;
         rq.decode_t0 = 0.0;
@@ -1059,6 +1143,19 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
             err = "prompt length out of range (1.." + std::to_string(eff_max_ctx - 1) + ")";
             rq.active = false;
             return false;
+        }
+        // ngram-mod: seed the session table with this prompt's n-grams at admission.
+        // This is the load-bearing difference from the in-generation copy_proposals scan:
+        // a reply that restates the prompt (agent edit workloads) is proposable from the
+        // first decode step. Occupancy reset mirrors the reference: wipe a stale table
+        // before it dilutes fresh-context hits (threshold 0.25).
+        if (ng_on && rq.prompt_len > ngmod.n) {
+            if (ngmod.occupancy() > 0.25) {
+                ngmod.reset();
+                for (auto& r2 : reqs) r2.ng_i_last = 0;
+            }
+            for (int i = 0; i + ngmod.n < rq.prompt_len; ++i) ngmod.add(rq.prompt_ids.data() + i);
+            rq.ng_i_last = rq.prompt_len - ngmod.n;
         }
         if (pg.images.empty() && pg.pin >= rq.prompt_len) {
             err = "bad pin boundary";
@@ -2022,8 +2119,45 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                         rq.copy_used = true;
                     }
                 }
+                // ngram-mod (TrevorS port): after the cheap in-generation copy scan and BEFORE
+                // the GPU drafter. A hit here skips the entire drafter forward — this is where
+                // the reference implementation's edit-workload 47.7->113.3 tok/s comes from.
+                // Verify is the same greedy copy_spec step (byte-exact regardless of provenance),
+                // so the worst case is a rejected chain == plain behavior.
+                if (n_emit == 0 && ng_on) {
+                    // combined context: prompt ++ generated. gen_ids already ends with the
+                    // pending next_tok (it is pushed at emission time), so it is NOT added
+                    // separately — duplicating it would corrupt every n-gram keyed near the tail.
+                    static thread_local std::vector<int32_t> ctx;
+                    ctx.clear();
+                    ctx.insert(ctx.end(), rq.prompt_ids.begin(), rq.prompt_ids.end());
+                    ctx.insert(ctx.end(), rq.gen_ids.begin(), rq.gen_ids.end());
+                    const int cur_len = (int)ctx.size();
+                    // incremental table update in chunks (reference: batches of >=32 new tokens)
+                    if (rq.ng_i_last + 32 < cur_len - 1) {
+                        for (int i = std::max(0, rq.ng_i_last); i + ngmod.n < cur_len; ++i) ngmod.add(ctx.data() + i);
+                        rq.ng_i_last = cur_len - ngmod.n;
+                    }
+                    int32_t ngprops[16]{};
+                    int n_ng = ngram_mod_draft(ngmod, ctx, ngprops, std::min(15, ng_nmax), ng_nmax, ng_nmin);
+                    if (vsl.active) {
+                        int keep = 0;
+                        while (keep < n_ng && vsl.contains(ngprops[keep])) ++keep;
+                        n_ng = keep;
+                    }
+                    if (n_ng > 0) {
+                        n_emit = backend.copy_spec_step_greedy(
+                            rq.slot, rq.next_tok, rq.cur_pos,
+                            ngprops, n_ng, max_emit, emitted, &drafted, serr);
+                        if (n_emit > 0) {
+                            rq.ng_used = true;
+                            rq.ng_draft_last = drafted;
+                        }
+                    }
+                }
                 if (n_emit == 0) {
                     rq.copy_used = false;
+                    rq.ng_used = false;
                     n_emit = backend.dspark_spec_step_greedy(
                         rq.slot, rq.next_tok, rq.cur_pos, max_emit, emitted, &drafted, serr);
                 }
@@ -2033,6 +2167,24 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 }
                 if (n_emit > 0) {
                     rq.drafts_offered += drafted;
+                    if (rq.ng_used) {
+                        rq.drafts_offered_ng += drafted;
+                        rq.drafts_accepted_ng += (n_emit > 1 ? n_emit - 1 : 0);
+                        // acceptance-streak reset (reference logic): 5 consecutive rounds below
+                        // 25% acceptance mean the table is poisoned for this content stream.
+                        if (rq.ng_draft_last > 0) {
+                            const double f_acc = (double)(n_emit - 1) / (double)rq.ng_draft_last;
+                            if (f_acc < 0.25) {
+                                if (++rq.ng_n_low >= 5) {
+                                    ngmod.reset();
+                                    rq.ng_n_low = 0;
+                                    rq.ng_i_last = 0;
+                                }
+                            } else {
+                                rq.ng_n_low = 0;
+                            }
+                        }
+                    }
                     if (rq.copy_used) {
                         rq.drafts_offered_copy += drafted;
                         rq.drafts_accepted_copy += (n_emit > 1 ? n_emit - 1 : 0);

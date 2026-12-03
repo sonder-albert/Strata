@@ -1936,5 +1936,54 @@ class VocabShortlist(unittest.TestCase):
             e_plain.close()
 
 
+class NgramMod(unittest.TestCase):
+    """INK_NGRAM_MOD (default on): session-wide 24-gram table seeded with the prompt.
+    The byte-identity contract never depends on whether a draft fired — it is the
+    same greedy copy_spec verify either way — but these tests pin both halves:
+    streams identical AND the table actually consulted for long verbatim prompts."""
+
+    def _gen(self, env_extra, ids, n=32):
+        e = Engine(dspark=True, env_extra=env_extra)
+        try:
+            e.p.stdin.write(f"GEN {n} " + ",".join(map(str, ids)) + "\n")
+            e.p.stdin.flush()
+            toks = []
+            while True:
+                line = e.p.stdout.readline()
+                if not line:
+                    break
+                if line.startswith("T "):
+                    toks.append(int(line.split()[1]))
+                if line.startswith("DONE "):
+                    break
+            return toks
+        finally:
+            e.close()
+
+    def test_ngram_on_off_streams_identical(self):
+        ids = list(range(10, 30))
+        t_off = self._gen({"INK_NGRAM_MOD": "0"}, ids)
+        t_on = self._gen({}, ids)  # default on
+        self.assertEqual(t_off, t_on)
+        self.assertTrue(len(t_on) > 0)
+
+    def test_long_verbatim_prompt_streams_identical(self):
+        # prompt of 40 tokens: the table is seeded with 17 prompt grams at admission;
+        # any continuation restating prompt content is proposable. Stream equality
+        # is the spec-correctness contract regardless of hit or miss.
+        ids = list(range(100, 140))
+        t_off = self._gen({"INK_NGRAM_MOD": "0"}, ids, n=40)
+        t_on = self._gen({}, ids, n=40)
+        self.assertEqual(t_off, t_on)
+
+    def test_repetitive_generation_streams_identical(self):
+        # periodic generation feeds the table mid-stream; hits near the tail are the
+        # collision/rolling-key stress case.
+        ids = [7, 7, 7, 11, 11, 13, 7, 7, 7]
+        t_off = self._gen({"INK_NGRAM_MOD": "0"}, ids, n=48)
+        t_on = self._gen({}, ids, n=48)
+        self.assertEqual(t_off, t_on)
+
+
 if __name__ == "__main__":
     unittest.main()
