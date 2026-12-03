@@ -1177,3 +1177,32 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
   将是完整对照:mmlu n500 sq10-vs-sf4trunk + niah 长上下文。
 - **竞态教训泛化**:凡"等待同一 marker 的多条链"必须用 marker 串联而非并联——
   已两次踩中(math500full/run5eval,现在 mmlubase33/run5eval),纳入链设计 checklist。
+
+## 2026-12-03 10:50 repack 判决链全线打通 + 磁盘止血 + wave53 整合落地
+
+- **Godel requant repacker 交付并验证**: strata-to-strata 直转码(无 merged dir),S_K body
+  布局精确逆向(dn_offset=2304+2304*9*sb(gu) 无 padding),15 个 SF4 专家全部落在 nvfp4 层
+  可 verbatim 拷贝。run8-dimuon-lo-step28 首个 repack 完成 10.45GB(vs 原 16.7GB),section4
+  8.60GB 与 sq10 等量。~4min/pack。SQNR S3_K≈14.6dB S2_K≈9.2dB(相对比较公平——sq10 基座
+  用同一套 codec)。产物 strata-fork/tools/requant_sq10_repack.py 已提交推送。
+- **硬件事实纠正(推翻 64GB 假设)**: 本机 32GB。17.5GB pack 加载后 wired 21.6GB 结构性
+  不可加载——run5/7/8 全部 21 个训练 pack 判决链的唯一出路就是 repack。所有"等 harvest
+  GPU 门控"的行为回头看都是对的。
+- **repack_chain v2 链**(screen repackchain):串行 repack 三判决 pack → 完成后删除原始
+  17.5GB(rotation,原始版本反正不可加载)→ 重写 aa/zzx 腿路径重投 dropdir(append 不重启)。
+  已踩并修复:macOS 无 setsid(改用 nohup)。eval 重启失忆教训再次应用:绝不重启编排器。
+- **磁盘止血 32GB→143GB**:删 engram fp16 表本地冗余副本 30GB(实例直建持久 NAS,本地从不
+  回传)+ run5 五个中间步原始 pack 80GB(unloadable 且无 eval 价值——repack 才有;adapter
+  checkpoint 本地还在需要可重建)。run5 中间步诊断永久损失已接受(recorded)。
+- **wave53 三报告落地**:cbserver/draftalign/baidu-lane 全部入库推送。关键判决修正:
+  (1) nanoattention 152tok/s 是单序列数字,无 CB 可抄;(2) draft 差距真实口径 2.37×,
+  tap pass-index 嫌疑被 wave19 交叉证据排除,真嫌疑=fineweb vs self-generated 数据域;
+  (3) EMAK 默认开建议被本地证据推翻(q37 negative+D-cut 信号冲突),D-cut 才是正确的
+  自适应深度机制——三处文档(SKILL.md/cb-design/个人 skill)已修正防漂移。
+- **D-cut 移植开工**(subagent Anscombe):按 dcut-port-spec.md 预注册合同,DCutState host 侧
+  + meff kernel margin 扩展(方案 A)+ mock 回归门禁。预计 2-4h。
+- **zzm 腿重启失忆丢失已修复重投**:zzn-sf4trunk(mmlu n500+niah,nvfp4 PR 主流 bench 证据)、
+  zzn-hybrid-plain(ifeval+mmlu)、zzn-deferred-ifeval-base 重新注入 dropdir,排在 zz 诊断腿后。
+- **魔搭保活加固**:gpu_keepalive.py 上线(ms-relay 20eaefc)——平台空闲检测看 GPU 活动,
+  CPU-only 下载/建表阶段曾致 2.5h 被杀。配额还剩 19.7h 充足,真正边界=单次 10h 硬限
+  +启动滑块必须人工。三实例全 Stopped 等用户点启动。
