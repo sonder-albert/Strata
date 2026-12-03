@@ -205,6 +205,18 @@ def main():
         if not k.startswith('model.visual.') and '.mlp.experts.' not in k)
     Q8_SUBSTR = ('.attn.wq_du.', '.attn.wk_dv.', '.attn.wv_dv.', '.attn.wr_du.',
                  '.attn.wo_ud.', '.attn.gate_attn.')
+
+    def is_bf16x_target(k):
+        # controllers.* (48 down_weight + 96 gain/forget_weight across the 12 core
+        # layers) and the per-layer router mlp.gate.weight. In every Inkling HF
+        # checkpoint these are native BF16; the SQ10 transcode widened them to F32,
+        # doubling their per-token DRAM stream (~113 MB/token lossless subset).
+        # BF16X == the raw bf16 payload (verbatim copy = exact inverse of widening),
+        # consumed by the engine's exact-order BF16W kernels (commit 0d627c978),
+        # bit-identical to reading the widened F32 by construction.
+        return ('controllers.' in k and k.endswith('_weight')) or \
+               (k.startswith('model.llm.layers.') and k.endswith('.mlp.gate.weight'))
+
     trunk_entries = []
     blobs = []
     offset = 0
@@ -236,6 +248,12 @@ def main():
             blob = sqc.encode_sk(w.reshape(shape[0], -1).astype(np.float32), 'S6_K')
             push_blob(k, 'S6_K', shape, blob)
             del w
+        elif is_bf16x_target(k) and meta['dtype'] == 'BF16':
+            # Raw bf16 payload, verbatim bytes. Widening it back yields exactly the
+            # F32 the legacy path would have stored -> lossless restoration of the
+            # native format. F32-sourced targets (already-scale-calibrated trunks)
+            # deliberately fall through to verbatim F32: no lossy narrowing by default.
+            push_blob(k, 'BF16X', shape, raw_bytes(src, base, meta))
         else:
             if meta['dtype'] == 'F32':
                 blob = raw_bytes(src, base, meta)
