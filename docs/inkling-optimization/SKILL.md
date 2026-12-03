@@ -6663,3 +6663,16 @@ limit reached"。盘点:103.8GB 云端 checkpoint,其中 ~96.5GB 是已死 arm
 **nvfp4 PR 证据更新**:sf4trunk-gsm8k-canonical 完成 acc 95.3%/strict 70.7% vs base33
 94.0%/65.3-69.3%(n=150 cov 1.0)——不劣化且 strict 口径略占优,mmlu 已在噪声带内。
 剩 sf4trunk-loopstress 在跑,完成后即具备开 PR 条件。
+
+## 2026-12-03 18:45 — nvfp4 PR #7458 canonical 证据补齐(开 PR 条件达成)
+
+- PR 早已于 12-02 开启(彼时按"bit-exact + speed sanity"证据),按用户
+  "测主流 bench 再提交"的要求,canonical bench 证据今日收齐并发 follow-up 评论:
+  https://github.com/Niko1221/Strata/pull/7458#issuecomment-7375219586
+- 数字:gsm8k canonical sf4 95.3%/70.7% vs base 94.0%/65.3-69.3%;mmlu 0.56 vs 0.576
+  (noparse 噪声带内);loopstress 24/24 done、1/24 loop(base 噪声带 0-1/24 内)。
+- 结论:SF4 dense-trunk 主流 bench 能力中性,PR 验证矩阵关闭,等上游 review。
+- **fork CI 教训回收**:邮件里反复出现的 "PR run failed: Title area / Docs" 是
+  fork 仓库(sonder-albert/Strata)自己 push 触发的 CI——Title area 检查要求标题带
+  [Engine] 类前缀,Docs 检查是另一项;我们的 inkling-metal-opt 实验分支推送频繁触发,
+  属预期噪音,不是上游 PR 失败。上游 PR #7458 标题已合规。
