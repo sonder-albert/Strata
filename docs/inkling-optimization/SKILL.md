@@ -7250,3 +7250,25 @@ run10 的 correct-only 格式罚项(−0.25)第一次给这两类不同梯度。
   (MMLU 79.0%, GSM8K strict 86.7%)。操作约束:**直接消费官方 ckpt 整体转码,不要手工
   patch attention delta**——v2 有 7 层 w13 expert 隐藏编辑(raspy135 声称 experts byte-identical
   不实),verbatim-copy 管线天然无损继承。
+
+## 2026-12-04 02:50 — RSI 可迁移部件落地 run11 预备(vendor rewards,默认 OFF)
+
+- **已实现 + 自检通过**(tinker-run8/vendor/rewards.py + train_rl.py wiring,canonical 副本
+  经 run9/vendor symlink 共享):
+  1. `use_ngram_rep` — RSI detect_repetition 移植:词级 8-gram 重复 ≥5 次 → −0.5。
+     补 v3.1 检测器(span32x3/gram30x20)覆盖不到的短周期退化复读;与 r9 token-ID
+     反重复计数无交互(那条只看 t.loop)。
+  2. `use_completion_penalty` — RSI trunc_penalty 移植:think_cap_hit → −0.25 flat。
+     语义修正(leader 实现时复核 RSI 源码 gspo.py:56-62):RSI 是 flat 罚不是 correct-only,
+     它区分的是"没写完"vs"写完了但答错"(incomplete −0.25 < wrong+complete 0.0),
+     不构成 ACOER 的 wrong 答案长度歧视;answer_runaway 行不叠加(已有 −1.0),
+     ngram 已罚的行按 RSI precedence 不再叠加 completion。
+  3. 两项均 getattr-gated 进 train_rl.reward_cfg,run7-run10 语义 bit-for-bit 不动;
+     vendor selftest 全绿(含 parity 断言)。
+- **无需实施**:全对/全错动态过滤——train_rl.make_data 已有 DAPO dynamic sampling
+  (max-min<1e-6 的组直接丢),RSI 的 frontier filter 早已等价存在。
+- **意外发现**:train_run10.py 的 `--loss` choices 已含 **gspo/cispo**——unbound 系 trainer
+  本来就支持序列级比率,RSI 报告里"Tinker 是否支持 GSPO 待查"结案:支持,run11 可以把
+  loss 切换作为单变量 arm。
+- **留 run11 设计**:hidden-gate checkpoint 选择协议(每 N 步留出集 greedy 严格不降才保留)
+  是四件中价值最高但最重的,必须在 run11 的预注册文档里写死规格后再实施。
