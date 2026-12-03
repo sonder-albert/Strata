@@ -7477,3 +7477,9 @@ eff05 strict 19.0%/n100(inst 41.1%——与 base 持平,inst 轴也无差异)。
 **次要缺陷登记**:INK_DECODE/PREFILL_PASSES<3 时 tap 41 静默陈旧——LoopBridge 交互实验会踩,默认 3-pass 不受影响;修复=passes 非默认时禁用 dspark 或告警。
 **低接受率(23-36% vs 社区 31.63%)真凶定案**:不是 tap 管线,是 bf16 训练 vs SQ-10 推理的 distribution shift(per-pos 0.42→0.16 链式塌缩已有量化证据)——**修复路线唯一:SQ-10 on-policy 重采 + DFlash recipe 重训**(draft 对齐阶段主线)。
 **Neon-Kernels 判决:不移植 kernel,移植机制**——其正确性定义是复刻 MLX 归约树,与我方量化格式/归约序不兼容;值得移植的只有 host 侧 32-token 接受率滑动门控+自适应退避(重复内容防浪费)。**M1 减速矛盾解释**:MLX verify 8× 权重重读+未编译 eager drafter 是框架性成本,我方 verify 行共享单次权重流,同 acceptance length 下正收益,不矛盾——dspark-on 维持生产默认。
+
+## 2026-12-04 运维机制入库:二进制交换哨兵 + Colab fp16 跨代续传 + sparse kernel 落地链
+
+1. **INK_MOE_SPARSE 已落地**(22b8d0b12,Planck):column-GEMV 逃逸+gu K 拆 2,env 默认 OFF,mock 79/79。**A/B 前置义务**:在役二进制(inkling-mac)必须重建后才能跑 sparse 腿,否则 vacuous——为此部署 screen `binswap`(eval_binary_swapwatch):等 gsm8k-mma-on+speed-mma-ab 两腿 verdict 落地后自动 ninja 重建+strings 验证 kernel 嵌入+释放 hold 里的 36-sparse-gu-ab.json。macOS inode 语义保证在跑进程不受覆盖影响,但**两腿 baseline 必须是同一旧二进制,所以重建必须等 mma 腿完成后**。
+2. **vacuous 防线新例**:leg 写好不等于能跑——INK_MOE_SPARSE=1 在无二进制支持时静默无效果(env 未读路径),这正是"A/B 必须能失败"铁律要防的形态。判定工具:`strings binary | grep kernel_name`(MSL 源码内嵌,可直接验证)。
+3. **Colab bootstrap 悖论修复**(lane_watch.py fp16 跨代续传):VM 寿命 12-25min < fp16 转换 35-40min,此前每代从零开始。转换器输出字节布局确定,rsync --inplace --partial 每周期拉增量到 Mac 端镜像(f16-state/),重建后推回 VM,转换跨代续传。**风控教训复用:不要在 watcher 运行中热改它——重启才生效**(python 启动时加载,编辑于磁盘不影响在跑进程;这次我自己差点犯,已重启两次确认新版生效)。
