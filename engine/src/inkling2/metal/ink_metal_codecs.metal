@@ -3370,6 +3370,8 @@ kernel void ink_moe_plan(
         meta[11] = 36u; meta[12] = n_uniq; meta[13] = 1u; // 32-pair/TG (sf4 dn)
         meta[14] = 9u;  meta[15] = n_uniq; meta[16] = 1u; // 128-col/TG MMA gu (ink_moe_gu_sk23_mma)
         meta[17] = 9u;  meta[18] = n_uniq; meta[19] = 1u; // 256-col/TG MMA dn (ink_moe_dn_sk23_mma)
+        meta[20] = 18u; meta[21] = n_uniq; meta[22] = 1u; // sparse column gu, 2 K-parts x 128-col TG (INK_MOE_SPARSE)
+        meta[23] = 9u;  meta[24] = n_uniq; meta[25] = 1u; // sparse fixed-order gu reduce
     }
     for (uint i = e; i < 9504u; i += 128u)   // 132 counters + park[128*72] slots (#megakernel v2)
         atomic_store_explicit(&done[i], 0u, memory_order_relaxed);
@@ -3931,6 +3933,165 @@ kernel void ink_moe_gu_sk23_mm(
     uint tid  [[thread_index_in_threadgroup]]) {
     ink_moe_gu_sk23_tile(sec4, ex, x_in, uexp, uoff, ucnt, pair_list, meta, h_act,
                        sec4_1, sec4_2, sec4_3, int(tgp.y), int(tgp.x), tid);
+}
+
+// INK_MOE_SPARSE column-GEMV escape for the M <= 2 decode/verify plane.
+//
+// Shape: 128 threads own 128 adjacent intermediate output columns. There is no
+// threadgroup stage, no barrier and no simd reduction inside a K part; one
+// thread decodes its column's gate/up rows in registers and forms the fp32 dot
+// chain itself. tgp.x = tile_x * 2 + part splits the expert's K=2304 into two
+// contiguous scale-group halves (groups 0..17 / 18..35), the Apple7 column-tile
+// MOE_MMA_SPLIT=2 geometry transplanted onto SQ-10 sk2/sk3 rows.
+//
+// Numerics contract (rows-unified sparse plane): the runner dispatches this
+// kernel for M=1 decode AND for verify rows whenever the sparse gate is active;
+// M <= 2 plus unique top-k experts per row structurally bounds every expert tile
+// at two live rows. Row 0 and row 1 each accumulate in one independent chain
+// whose operation order does not depend on whether the other row exists, so the
+// same logical row follows one chain across M=1/M=2 within this opt-in plane.
+// The guard below returns for n > 2: that state is outside the M <= 2 contract,
+// and falling back inside the same dispatch would silently mix summation planes.
+// These bits are intentionally NOT the production GEMV bits (different column-vs-
+// lane ownership and split reduce); like INK_MOE_MMA this is a self-consistent
+// experimental numerics plane, default OFF.
+template <int F>
+static inline void ink_moe_sparse_column_accum(
+    device const uchar* gu,
+    const size_t rowb,
+    const int outcol,
+    device const float* x_in,
+    const uint tk0,
+    const uint tk1,
+    const bool row1,
+    const int g_begin,
+    thread float& ag0,
+    thread float& au0,
+    thread float& ag1,
+    thread float& au1) {
+    constexpr int SB = sk_sb_bytes(F);
+    device const uchar* rg = gu + (size_t)(2 * outcol) * rowb;
+    device const uchar* ru = gu + (size_t)(2 * outcol + 1) * rowb;
+    for (int grp = g_begin; grp < g_begin + 18; ++grp) {
+        const int sbi = grp >> 2;
+        const int gg = grp & 3;
+        device const uchar* bg = rg + (size_t)sbi * SB;
+        device const uchar* bu = ru + (size_t)sbi * SB;
+        const float effg = float(as_type<half>(ld16(bg))) * (float(bg[2 + gg]) * (1.0f / 255.0f));
+        const float effu = float(as_type<half>(ld16(bu))) * (float(bu[2 + gg]) * (1.0f / 255.0f));
+        device const uchar* bgp = bg + 6;
+        device const uchar* bup = bu + 6;
+        device const float* x0base = x_in + ulong(tk0) * 2304ul;
+        device const float* x1base = x_in + ulong(tk1) * 2304ul;
+        float sg0 = 0.0f, su0 = 0.0f, sg1 = 0.0f, su1 = 0.0f;
+        #pragma unroll
+        for (int cc = 0; cc < 8; ++cc) {
+            const int col = (grp << 6) + (cc << 3);
+            float4 wg0, wg1, wu0, wu1;
+            sk_w8<F>(bgp, col & 255, wg0, wg1);
+            sk_w8<F>(bup, col & 255, wu0, wu1);
+            device const float4* x0p = (device const float4*)(x0base + uint(col));
+            const float4 x00 = x0p[0], x01 = x0p[1];
+            sg0 += dot(wg0, x00) + dot(wg1, x01);
+            su0 += dot(wu0, x00) + dot(wu1, x01);
+            if (row1) {
+                device const float4* x1p = (device const float4*)(x1base + uint(col));
+                const float4 x10 = x1p[0], x11 = x1p[1];
+                sg1 += dot(wg0, x10) + dot(wg1, x11);
+                su1 += dot(wu0, x10) + dot(wu1, x11);
+            }
+        }
+        ag0 = fma(effg, sg0, ag0);
+        au0 = fma(effu, su0, au0);
+        if (row1) {
+            ag1 = fma(effg, sg1, ag1);
+            au1 = fma(effu, su1, au1);
+        }
+    }
+}
+
+kernel void ink_moe_gu_sk23_sparse(
+    device const uchar* sec4        [[buffer(0)]],
+    device const InkExpertDev* ex   [[buffer(1)]],
+    device const float* x_in        [[buffer(2)]],
+    device const int* uexp          [[buffer(3)]],
+    device const int* uoff          [[buffer(4)]],
+    device const int* ucnt          [[buffer(5)]],
+    device const int* pair_list     [[buffer(6)]],
+    device const uint* meta         [[buffer(7)]],
+    device float* h_sparse          [[buffer(8)]],   // [part][P][1152][gate,up] partial sums
+    device const uchar* sec4_1      [[buffer(9)]],
+    device const uchar* sec4_2      [[buffer(10)]],
+    device const uchar* sec4_3      [[buffer(11)]],
+    uint2 tgp [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    const int y = int(tgp.y);
+    if (y >= int(meta[0])) return;
+    const int part = int(tgp.x) & 1;
+    const int outcol = (int(tgp.x) >> 1) * 128 + int(tid);
+    const int e = uexp[y], off = uoff[y], n = ucnt[y];
+    if (n <= 0 || n > 2) return;   // outside the M <= 2 structural contract; never mix planes here
+    const InkExpertDev ed = ex[e];
+    if (ed.gu_code != 2 && ed.gu_code != 3) return;
+    const int F = int(ed.gu_code);
+    const size_t rowb = 9ul * (size_t)sk_sb_bytes(F);
+    device const uchar* body = ink_sec4_ptr(ed.chunk_idx, sec4, sec4_1, sec4_2, sec4_3) + ed.body_off;
+    device const uchar* gu = body + 2304;
+
+    const uint pid0 = uint(pair_list[off]);
+    const uint pid1 = (n > 1) ? uint(pair_list[off + 1]) : 0u;
+    const uint tk0 = pid0 >> 3u, tk1 = pid1 >> 3u;
+    const bool row1 = n > 1;
+    const int g_begin = part * 18;
+    float ag0 = 0.0f, au0 = 0.0f, ag1 = 0.0f, au1 = 0.0f;
+    if (F == 3) {
+        ink_moe_sparse_column_accum<3>(gu, rowb, outcol, x_in, tk0, tk1, row1, g_begin, ag0, au0, ag1, au1);
+    } else {
+        ink_moe_sparse_column_accum<2>(gu, rowb, outcol, x_in, tk0, tk1, row1, g_begin, ag0, au0, ag1, au1);
+    }
+    device float2* dst0 = (device float2*)(h_sparse + (((size_t)part * 16ul + (size_t)pid0) * 2304ul + (size_t)outcol * 2ul));
+    *dst0 = float2(ag0, au0);
+    if (row1) {
+        device float2* dst1 = (device float2*)(h_sparse + (((size_t)part * 16ul + (size_t)pid1) * 2304ul + (size_t)outcol * 2ul));
+        *dst1 = float2(ag1, au1);
+    }
+}
+
+// Fixed-order merge of the two sparse K parts. part0 + part1 is a single fp32 add
+// with a statically fixed operand order; SITU and the sk-dn row scale then close
+// in the same per-element plane for M=1 and verify rows. No atomics and no spin:
+// the dispatch barrier between the two kernels is the synchronization.
+kernel void ink_moe_gu_sk23_sparse_reduce(
+    device const uchar* sec4        [[buffer(0)]],
+    device const InkExpertDev* ex   [[buffer(1)]],
+    device const int* uexp          [[buffer(3)]],
+    device const int* uoff          [[buffer(4)]],
+    device const int* ucnt          [[buffer(5)]],
+    device const int* pair_list     [[buffer(6)]],
+    device const uint* meta         [[buffer(7)]],
+    device const float* h_sparse    [[buffer(8)]],
+    device float* h_act             [[buffer(9)]],
+    device const uchar* sec4_1      [[buffer(10)]],
+    device const uchar* sec4_2      [[buffer(11)]],
+    device const uchar* sec4_3      [[buffer(12)]],
+    uint2 tgp [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    const int y = int(tgp.y);
+    if (y >= int(meta[0])) return;
+    const int outcol = int(tgp.x) * 128 + int(tid);
+    const int e = uexp[y], off = uoff[y], n = ucnt[y];
+    if (n <= 0 || n > 2) return;
+    const InkExpertDev ed = ex[e];
+    device const uchar* body = ink_sec4_ptr(ed.chunk_idx, sec4, sec4_1, sec4_2, sec4_3) + ed.body_off;
+    const bool is_sk_dn = (ed.dn_code != 15 && ed.dn_code != 16 && ed.dn_code != 20);
+    const float inv_sq = is_sk_dn ? (1.0f / float(as_type<half>(ld16(body + 2 * outcol)))) : 1.0f;
+    for (int i = 0; i < n; ++i) {
+        const uint pid = uint(pair_list[off + i]);
+        const size_t elem = (size_t)pid * 2304ul + (size_t)outcol * 2ul;
+        const float g = h_sparse[elem] + h_sparse[16ul * 2304ul + elem];
+        const float u = h_sparse[elem + 1] + h_sparse[16ul * 2304ul + elem + 1];
+        h_act[ulong(pid) * 1152ul + uint(outcol)] = situ_act(g, u) * inv_sq;
+    }
 }
 
 // Generic mixed-codec MoE gate/up + SITU (Apple M1/M2 G13/G14 GlobalISel-safe: pure uint indexing, single mm<=4 loop!)

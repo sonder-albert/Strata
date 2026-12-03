@@ -1,5 +1,6 @@
 """Real native-protocol scheduler regressions; mock backend checks KV integrity on restore."""
 import os
+import pathlib
 import subprocess
 import sys
 import time
@@ -1983,6 +1984,27 @@ class NgramMod(unittest.TestCase):
         t_off = self._gen({"INK_NGRAM_MOD": "0"}, ids, n=48)
         t_on = self._gen({}, ids, n=48)
         self.assertEqual(t_off, t_on)
+
+
+class MetalSparseWiring(unittest.TestCase):
+    """GPU-free integration contract for the INK_MOE_SPARSE Metal path.
+    The prefix mock deliberately never loads weights or touches a GPU, so this test
+    pins the host/kernel wiring instead of emulating shader arithmetic."""
+
+    def test_sparse_column_contract_is_wired(self):
+        root = pathlib.Path(__file__).resolve().parent
+        codecs = (root / "metal" / "ink_metal_codecs.metal").read_text()
+        ops = (root / "metal" / "ink_metal_ops.metal").read_text()
+        runner = (root / "metal" / "ink_metal_runner.h").read_text()
+        for token in ("ink_moe_gu_sk23_sparse", "ink_moe_gu_sk23_sparse_reduce",
+                      "meta[20] = 18u", "meta[23] = 9u"):
+            self.assertIn(token, codecs)
+        for token in ("meta[20] = 18u", "meta[23] = 9u"):
+            self.assertIn(token, ops)
+        for token in ("INK_MOE_SPARSE", "p_moe_gu_sk23_sparse", "p_moe_gu_sk23_sparse_red",
+                      "ind_off = 20 * sizeof(uint32_t)", "ind_off = 23 * sizeof(uint32_t)",
+                      "M <= 2", "b_moe_hpart"):
+            self.assertIn(token, runner)
 
 
 if __name__ == "__main__":

@@ -155,6 +155,7 @@ struct InkMetalRunner {
     mtl::Pipeline p_unemb_argmax_m_q8, p_unemb_argmax_m_bf16, p_unemb_argmax_m_sk6, p_argmax_part_m;
     mtl::Pipeline p_moe_plan, p_moe_gu, p_moe_dn, p_moe_gu_sk23, p_moe_gu_sk23_stg, p_moe_gu_sk23_lr, p_moe_gu_sk23_mm, p_moe_gu_sk23_mm_xstg, p_moe_dn_sk23, p_moe_dn_sk23_mm, p_moe_red8;
     mtl::Pipeline p_moe_gu_sk23_mma, p_moe_dn_sk23_mma;
+    mtl::Pipeline p_moe_gu_sk23_sparse, p_moe_gu_sk23_sparse_red;
     mtl::Pipeline p_moe_gu_sf4, p_moe_dn_sf4, p_moe_gu_mx8, p_moe_dn_mx8;
     mtl::Pipeline p_moe_gu_sk2, p_moe_dn_sk2, p_moe_gu_sk3, p_moe_dn_sk3, p_moe_gu_sk4, p_moe_dn_sk4, p_moe_gu_sk5, p_moe_dn_sk5;
     mtl::Pipeline p_moe_gu_mm_sf4, p_moe_dn_mm_sf4, p_moe_gu_mm_mx8, p_moe_dn_mm_mx8, p_moe_gu_mm_gen, p_moe_dn_mm_gen;
@@ -330,7 +331,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
     mtl::Buffer b_mlp_in, b_r_logits, b_topk_idx, b_topk_w;
     mtl::Buffer b_topk_trace;            // [48, MB, top_k] per-visit expert ids when INK_TRACE_EXPERTS is set
     mtl::Buffer b_moe_uexp, b_moe_uoff, b_moe_ucnt, b_moe_pairs, b_moe_meta, b_moe_tiles;
-    mtl::Buffer b_moe_h, b_moe_yp, b_moe_raw, b_moe_out;
+    mtl::Buffer b_moe_h, b_moe_hpart, b_moe_yp, b_moe_raw, b_moe_out;
     mtl::Buffer b_moe_done;             // fused gu+dn worker counters (128 per-expert + ticket)
     mtl::Buffer b_h_out, b_h_norm, b_h_gather, b_logits, b_argmax, b_argmax_p, b_ee_norm;
     mtl::Buffer b_taps4;                   // [4, max_batch, 2304] for DSpark taps [5, 23, 41, 48]
@@ -454,6 +455,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         p_moe_dn_sk23_mm = cx->pipeline(lib_codecs, "ink_moe_dn_sk23_mm");
         p_moe_gu_sk23_mma = cx->pipeline(lib_codecs, "ink_moe_gu_sk23_mma");
         p_moe_dn_sk23_mma = cx->pipeline(lib_codecs, "ink_moe_dn_sk23_mma");
+        p_moe_gu_sk23_sparse = cx->pipeline(lib_codecs, "ink_moe_gu_sk23_sparse");
+        p_moe_gu_sk23_sparse_red = cx->pipeline(lib_codecs, "ink_moe_gu_sk23_sparse_reduce");
         p_moe_gu_sf4    = cx->pipeline(lib_codecs, "ink_moe_gu_sf4");
         p_moe_dn_sf4    = cx->pipeline(lib_codecs, "ink_moe_dn_sf4");
         p_moe_gu_mx8    = cx->pipeline(lib_codecs, "ink_moe_gu_mx8");
@@ -842,9 +845,10 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         b_moe_uoff  = cx->alloc(c.n_experts * 4);
         b_moe_ucnt  = cx->alloc(c.n_experts * 4);
         b_moe_pairs = cx->alloc(MB * c.top_k * 4);
-        b_moe_meta  = cx->alloc(20 * 4);   // +meta[14..19]: MMA gu/dn indirect grids (INK_MOE_MMA)
+        b_moe_meta  = cx->alloc(26 * 4);   // +meta[14..19]: MMA gu/dn grids; +meta[20..25]: sparse gu/reduce grids (INK_MOE_SPARSE)
         b_moe_tiles = cx->alloc((MB * c.top_k / 32 + 256) * 8);
         b_moe_h     = cx->alloc(MB * c.top_k * c.inter * 4);
+        b_moe_hpart = cx->alloc(2ul * 16ul * 1152ul * 2ul * 4);  // INK_MOE_SPARSE gu K-split partials [part][pair<=16][col][gate,up] (M<=2)
         b_moe_yp    = cx->alloc(MB * c.top_k * D * 4);
         b_moe_done  = cx->alloc(9504 * 4);  // fused gu+dn v2: 132 counters + park[128*72] slots
         b_moe_raw   = cx->alloc(MB * D * 4);
@@ -3189,7 +3193,43 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                             }();
                             (void)mma_witness;
                         }
-                        if (use_mma && (layer_homog_gu[ip] == 2 || layer_homog_gu[ip] == 3)) { d.p = &p_moe_gu_sk23_mma; d.ind_off = 14 * sizeof(uint32_t); }
+                        // INK_MOE_SPARSE=1 (default OFF): at M <= 2 every expert tile is structurally
+                        // capped at two live rows (unique top-k experts per row), so homogeneous sk2/sk3
+                        // gate/up runs the column-GEMV escape with K split across two threadgroups.
+                        // The M=1 decode and verify-row dispatches both select this plane, making the
+                        // rows-unified chain property a dispatch invariant rather than a tile-size accident.
+                        // Numerics are NOT the production GEMV bits (same experimental-plane discipline
+                        // as INK_MOE_MMA). If both experimental gates are set, SPARSE owns M <= 2 and
+                        // MMA still owns M >= 3; do not run A/B with both unless that is intentional.
+                        static const bool use_sparse_gu = std::getenv("INK_MOE_SPARSE") != nullptr
+                            && std::string(std::getenv("INK_MOE_SPARSE")) != "0";
+                        const bool sparse_gu = use_sparse_gu && M <= 2
+                            && (layer_homog_gu[ip] == 2 || layer_homog_gu[ip] == 3);
+                        if (sparse_gu) {
+                            static bool sparse_witness = [] {
+                                std::fprintf(stderr, "[ink MOE-SPARSE] column-GEMV sk23 gu + K-split reduce active at M<=2 "
+                                             "(rows-unified sparse numerics plane, NOT the GEMV bits)\n");
+                                return true;
+                            }();
+                            (void)sparse_witness;
+                            d.p = &p_moe_gu_sk23_sparse;
+                            d.ind_off = 20 * sizeof(uint32_t);
+                            d.tg[0] = 128; d.indirect = &b_moe_meta;
+                            d.args = {mod->sec4_arg(0), mtl::Arg::B(mod->expert_dev_buf, ex_off), mtl::Arg::B(b_mlp_in),
+                                      mtl::Arg::B(b_moe_uexp), mtl::Arg::B(b_moe_uoff), mtl::Arg::B(b_moe_ucnt),
+                                      mtl::Arg::B(b_moe_pairs), mtl::Arg::B(b_moe_meta), mtl::Arg::B(b_moe_hpart),
+                                      mod->sec4_arg(1), mod->sec4_arg(2), mod->sec4_arg(3)};
+                            ds.push_back(std::move(d));
+                            mtl::Dispatch rd;
+                            rd.p = &p_moe_gu_sk23_sparse_red;
+                            rd.ind_off = 23 * sizeof(uint32_t);
+                            rd.tg[0] = 128; rd.indirect = &b_moe_meta;
+                            rd.args = {mod->sec4_arg(0), mtl::Arg::B(mod->expert_dev_buf, ex_off), mtl::Arg::B(b_mlp_in),
+                                       mtl::Arg::B(b_moe_uexp), mtl::Arg::B(b_moe_uoff), mtl::Arg::B(b_moe_ucnt),
+                                       mtl::Arg::B(b_moe_pairs), mtl::Arg::B(b_moe_meta), mtl::Arg::B(b_moe_hpart), mtl::Arg::B(b_moe_h),
+                                       mod->sec4_arg(1), mod->sec4_arg(2), mod->sec4_arg(3)};
+                            ds.push_back(std::move(rd));
+                        } else if (use_mma && (layer_homog_gu[ip] == 2 || layer_homog_gu[ip] == 3)) { d.p = &p_moe_gu_sk23_mma; d.ind_off = 14 * sizeof(uint32_t); }
                         else if (use_lr_gu && (layer_homog_gu[ip] == 2 || layer_homog_gu[ip] == 3)) { d.p = &p_moe_gu_sk23_lr; d.ind_off = 2 * sizeof(uint32_t); }
                         else if (use_mm_gu && (layer_homog_gu[ip] == 2 || layer_homog_gu[ip] == 3)) {
                             static const bool use_xstg_gu = std::getenv("INK_MOE_XSTG") != nullptr;
@@ -3211,12 +3251,14 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                             d.ind_off = 2 * sizeof(uint32_t);
                         }
                         else                               { d.p = &p_moe_gu;      d.ind_off = 2 * sizeof(uint32_t); }
+                        if (!sparse_gu) {
                         d.tg[0] = 256; d.indirect = &b_moe_meta;
                         d.args = {mod->sec4_arg(0), mtl::Arg::B(mod->expert_dev_buf, ex_off), mtl::Arg::B(b_mlp_in),
                                   mtl::Arg::B(b_moe_uexp), mtl::Arg::B(b_moe_uoff), mtl::Arg::B(b_moe_ucnt),
                                   mtl::Arg::B(b_moe_pairs), mtl::Arg::B(b_moe_meta), mtl::Arg::B(b_moe_h),
                                   mod->sec4_arg(1), mod->sec4_arg(2), mod->sec4_arg(3)};
                         ds.push_back(std::move(d));
+                        }
                     }
                     if (!skip_moe && !(fuse_moe && fused_ok)) {
                         mtl::Dispatch d;

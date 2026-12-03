@@ -1906,6 +1906,8 @@ kernel void ink_router_topk8_plan_m1(
         meta[11] = 36u; meta[12] = 8u; meta[13] = 1u; // 32-pair/TG (sf4 dn)
         meta[14] = 9u;  meta[15] = 8u; meta[16] = 1u; // 128-col/TG MMA gu (ink_moe_gu_sk23_mma)
         meta[17] = 9u;  meta[18] = 8u; meta[19] = 1u; // 256-col/TG MMA dn (ink_moe_dn_sk23_mma)
+        meta[20] = 18u; meta[21] = 8u; meta[22] = 1u; // sparse column gu, 2 K-parts x 128-col TG (INK_MOE_SPARSE)
+        meta[23] = 9u;  meta[24] = 8u; meta[25] = 1u; // sparse fixed-order gu reduce
     }
     for (uint i = tid; i < 9504u; i += 128u)   // 132 counters + park[128*72] slots (#megakernel v2)
         atomic_store_explicit(&done[i], 0u, memory_order_relaxed);
