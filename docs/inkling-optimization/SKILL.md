@@ -7410,3 +7410,10 @@ fp-solve 应该让位给 ctrlgate-v2/engram 重启。engram 训练 12-01 在 ste
 ## 2026-12-04 bare2pass 对照入库(writeback 判决臂补全)
 
 `/tmp/gsm8k_bare2pass.json`(n150, INK_PASSES=2):见上。对比 bare1pass(0.0%/79.3tok/s)与 base 3-pass(65.3 strict/94 number/40 tok/s)——2-pass 的质量/速度位置就是"pass 削减收益上限"的直接量化:即便质量无损,省 1/3 pass 也只买 ~1.3×,而实测质量从来不是无损。writeback kernel 的判别:N-pass bare 与 writeback-N 的差距即"跨 pass 写回信息量"。
+
+## 2026-12-04 MMA verify kernel 落地(Locke agent)——InkSplash 归因的第一块可移植件入树
+
+commit c61e2774a:`ink_moe_gu_sk23_mma`/`ink_moe_dn_sk23_mma`(+382 行,ink_metal_codecs.metal)+ host 门控 `INK_MOE_MMA=1`(默认 OFF,仅接管 M<48 同质 sk2/sk3 层)。编译全绿。
+**数值裁决(重要)**:与 GEMV 逐位等价数学上不可能(fragment 归约树不同 + fp32 激活进 fp16-only MMA 有损);正确协议=nano/mzk 同款 **rows-unified**(rows=1 与 2..8 同 kernel 同 K 升序同 scale 折叠序、padding 零填充)——M-invariance 是构造性的,满足 spec-check 平面内一致的铁律真义。sk2/sk3 整数码格点 fp16 无损可表示,权重通道零新增噪声。
+**测量腿已入 eval 队列(06-mma-verify-ab)**:gsm8k-mma-on canonical n150(正确性门,对照 base 65.3±1.3pp)+ speed-mma-ab(性能门,INK_PASSLOG/TIMELINE 视角)。预注册判读:M8 expert 相 <35ms 为成功(vs 53ms -34%),<28ms 对标 InkSplash 利用率区间。否决条件:M1 decode 回退 >2% → 关闭(不违反 M-invariance 的半吊子回退)。
+**遗留**:同质 sk2/sk3 层占比未量化(若大量 sf4 混合层收益面缩水);寄存器压力是首要性能风险;性能预估(26-32ms/verify-M8 节省)是模型外推非测量。
