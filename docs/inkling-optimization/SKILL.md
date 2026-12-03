@@ -7115,3 +7115,22 @@ step28 在 lenient 答题质量上最好(97.3%),但 strict 口径仍被 boxed �
 - `ifeval_eval.py` 已加 progress JSONL、signature-aware resume、`--analyze-progress`;`ifeval_traj_recover.py` 可从 INK_TRAJ_LOG 的 gen_ids 离线恢复完成行。
 - 当前 ifeval-base 是旧 harness,不能增量写;已布置 `/tmp/ifeval_salvage_watch.sh` 在 cap/退出前自动把 `/tmp/traj_sq10-base-plain_4723.jsonl` 转成 `/tmp/ifeval_canon_base.json.progress.jsonl`。
 - eval_orchestrator 队列快照现在会剪掉 verdict=ok 的腿,避免重启后长时间携带已完成项。
+
+## 2026-12-04 01:00 — user-sourced 复核:Floodgates/TALA/loop_share_cache 与 capture verdict
+
+### 社媒条目裁决(与既有波次一致,无新行动)
+- **Floodgates(2611.33896)**:维持 wave54 死刑(Inkling 3-pass 下单 loop 草拟成本=整步 33%,break-even 不现实)。
+  可迁移仍是:self-generated 训练数据协议 + pass-count/drafting 联合设计轴。代码库 MisakiTaro0414/floodgates 已在 wave43 记录(Apache-2.0,含 7 个模型的训练好 drafter 权重)。
+- **TALA(2611.39694)**:wave42 已入库,pretraining-only。新增值得记录的定量设计输入:**共享 Base 跨度越大越好,
+  直接从 token embedding 构造 base(无上下文建模)效果最佳**;12× KV 压缩 + loss 更低 + 训练 FLOPs -28.4%,
+  loop 2/4/8 全部领先。仅供未来自训/架构魔改设计参考,对已训练 ckpt 零可移植性。
+- **loop_share_cache / 终端 KV 共享**(arXiv 2502.05171/2610.06833/2610.31633 + vllm PR 69028):wave7 已记录
+  vLLM day-0 与 TML-varloop 的 loop_share_cache。确认为社区已解决问题,不改变本仓路线。
+
+### capture 语义终审(本轮最重要代码事实)
+对照 HF transformers 官方 modeling_inkling2_loop.py + incoai sglang 补丁 + CUDA/Metal/SYCL 三后端:
+- tap 编号含义 = “进入第 N 个 visit 时的 hidden”;{5,23,41} 在 visit 起点拷贝 b_cur **正确**;
+  tap48 = final norm 后 hidden **正确**。H1(capture 错位/off-by-one)正式关闭。
+- 官方 DFlash2 近零接受的剩余候选:H2 管线形态(hidden-injection 权重 vs token-replay ctx)>
+  H5 verify 语义 > H4 摄入损坏 > H3 量化漂移。E-P 离线数值实验已作为 sidecar 启动
+  (报告将落 research/dflash2-offline-eval.md)。
