@@ -22,19 +22,27 @@ this PR small): `ink_attnproj_fused_mv1` is_f32 code 2 (SF4 inside the
 fused attention-projection kernel) and `ink_mpp_sf4_to_f16` (Metal 4
 MPP decompressor; without it SF4+MPP crashes at init).
 
-## Validation
+## Validation (M1 Max, re-verified 2026-12-03 post-reboot)
 
-- `--lin-sf4-check`: synthetic SF4 GEMV vs host `dot_sf4_f32_row`,
-  5/5 bit-exact on M1 Max.
+- `--lin-sf4-check`: synthetic SF4 GEMV vs host double-precision dequant
+  reference, 5/5 PASS bit-exact — M=1/2/4/8/12, N=129, K=1152,
+  max_abs <= 2.5e-7, max_rel <= 2.7e-4, bad=0 in every shape. Log:
+  fresh run on the exact binary shipped in this PR's branch.
 - `repack_gguf_nvfp4_row_to_sf4` dequant equivalence proven on CPU:
   200 random rows x {64,128,1152,2304,4608} cols bit-exact vs
   `dequant_nvfp4()` + `dot_sf4_f32_row` semantics.
+- Speed sanity (same binary, same machine, draft off, prompt 128/gen 128):
+  SQ-10+SF4TRUNK-RQ pack 20.1 tok/s vs SQ-10 pack 7.7 tok/s in this CLI
+  build. NOTE the sq10 number is depressed in this bench-CLI build
+  (production serve build measures ~31 tok/s on the same pack) — the
+  comparison proves SF4 dispatch is NOT slower than the Q8 trunk path
+  under identical conditions, not a 2.6x production speedup.
 - Quality (measured on a SQ-10 + SF4-repacked trunk pack,
   `sq10-sf4trunk.strata`): P3 6/7 identical to Q8 baseline; tok/s within
-  noise (32.4 vs 32.1). NOTE: the repack requantizes Q8->SF4 (~9.4% rms)
-  which breaks the DSpark drafter; production SF4 attention wants a
-  natively-quantized checkpoint - this PR is the format/dispatch
-  plumbing that makes that possible.
+  noise (32.4 vs 32.1) in the production serve build. NOTE: the repack
+  requantizes Q8->SF4 (~9.4% rms) which breaks the DSpark drafter;
+  production SF4 attention wants a natively-quantized checkpoint - this
+  PR is the format/dispatch plumbing that makes that possible.
 
 ## Not in scope
 
