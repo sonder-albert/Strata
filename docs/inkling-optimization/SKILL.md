@@ -5992,3 +5992,26 @@ cmp 验证,重复副本)、hf-unbound/mtp.safetensors.aria2(断点续传残留)�
 成本)、engram-hy4-fp16 30GB(实例死亡的重建成本,HF 重下 4h+)、hf-unbound/
 hf-noloop-v2/hf-orig 56GB(转换源,repack/q10 定制的原料)、bf16ctrl(wave31c
 +1~1.3% tok/s 判决腿未跑)。
+
+## 2026-12-03 09:50 — dimuon-vs-adam 训练侧预读:loop-trap 陷阱的强信号(canonical eval 待定)
+
+run8 三臂训练日志逐步轨迹(判决心在 eval 腿,这只是训练侧预示):
+
+| arm | step0 think/cap | step24-27 think/cap | quality 轨迹 |
+|---|---|---|---|
+| adam-control | 2729 / 0.43 | **588-697 / 0.00** | 0.34→0.66,loop -0.43→0.00 全收敛 |
+| dimuon-lo | 2758 / 0.49 | 2453-2556 / 0.41-0.45 | 停在 0.39-0.43,loop 全程 -0.4~-0.5 |
+| dimuon-mid | 2710 / 0.46 | 2144-2267 / 0.27-0.32 | 停在 0.47-0.50,轻微改善未收敛 |
+
+**解读**:adam 把 underthink/overlong 带作为约束吸收了——think_tok 收敛到
+sweet spot 内部(588-697 落在 [400,1500]),cap_hit 归零,loop 罚归零。
+dimuon 两臂**从未走出 loop-trap**:步进太大直接把模型推进循环吸引子,之后的
+优化在陷阱内振荡。这与 muon 系在非凸 RL 地形上的已知行为一致——大谱步长在
+奖励悬崖(loop 罚 -1)附近跳过去回不来。
+
+**对 run9 think_cap=1600 的含义修正**:adam 臂已自发收敛到 588-697 think_tok,
+cap 1600 对收敛后的 adam 几乎不 binding——run9 的奖励带对正确方向的优化器是
+"隐形的",只对失败方向的偏移施压。这正是奖励塑形应有的形状。
+**最终裁决等 canonical**:run7a-adam vs run8-dimuon-{lo,mid} 六组 gsm8k n=150
++ loopstress 腿在 evalorch 队列中(mmlu-base33 之后)。训练侧信号强但训练
+reward 是代理指标,offline acc 才是判决。
