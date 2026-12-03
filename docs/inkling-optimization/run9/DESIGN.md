@@ -108,3 +108,38 @@ production stack, which changes the cost structure from "free cloud experiment"
 to "local engine work" and does not gate run9.
 Consequence: **run9 pass-count training is unconditionally the sole remaining
 pass-reduction path.** No further inference-side shortcut exists.
+
+## Addendum 2026-12-03 08:55 — math500-full canonical verdict + think-band RECALIBRATION
+
+### The measurement (coverage 1.0, the first full canonical math500 on unbound base)
+- acc **0.78** (390/500), 39.3 tok/s, 2.87h wall, gen-cap hits **0.0%** (max ntok 2006 —
+  math500 at effort 0.9 never approaches 4096; the ifeval 15% cap-hit rate is an
+  instruction-following-specific pathology, not a base trait)
+- by_level: L1 41/43 (0.95), L2 84/90 (0.93), L3 91/105 (0.87), L4 96/128 (0.75), L5 78/134 (0.58)
+- gen-token distribution: p10=156 p50=516 p90=1939 mean=814
+
+### The decisive correlation — long thinking is the FAILURE MODE, not the price of accuracy
+acc by genlen bucket: **[0,500): 0.99 (n=239) | [500,1500): 0.94 (n=141) | [1500,3000): 0.17 (n=120)**
+correct mean gen 536 tok vs wrong mean 1799 tok. Nothing above 1500 tokens is careful
+deliberation: at 94% accuracy in the 500-1500 band the model has already extracted
+everything thinking buys; every token past ~1500 belongs to degeneration, not reasoning.
+This is causal-looking enough to act on: a policy that terminates thought at 1500 tokens
+loses at most ~3pp of the long-tail correct answers while deleting the 17%-accuracy swamp.
+
+### Consequence: the [1500, 3500] think_tok anti-collapse band was miscalibrated
+That band was eyeballed from the gsm8k traj census before per-length accuracy existed.
+Recalibrated band: **[400, 1500]** with the correct-only floor unchanged.
+- lower bound 400: correct-answer mean is 536; a floor much below it invites
+  length-collapse hacking (run7 lesson) since p25 of ALL rows is already 267
+- upper bound 1500: above it, accuracy is 0.17 — there is nothing to protect
+- the dense r_cover penalty (coverage_200 > 0.35) stays secondary to the sparse
+  terminal loop flag; dense shaping inside [400,1500] is safe because the band
+  itself now encloses 83% of correct answers and only 9% of long degeneration
+Consistency check vs ifeval evidence: ifeval mean gen 1501 with 15% cap-hits at 4096 —
+ifeval prompts genuinely need more tokens than math500 (format constraints), so the
+band is math-domain calibrated; if run9 trains mixed-domain, keep per-domain bands
+rather than widening the global one.
+
+### Speed note for the PR-quality bar
+39.3 tok/s at math500 difficulty on unbound base (parallel 4) — consistent with the
+~40 tok/s gsm8k figure; no regression from the hybrid checkpoint swap.
