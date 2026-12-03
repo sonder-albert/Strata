@@ -7398,3 +7398,11 @@ fp-solve 应该让位给 ctrlgate-v2/engram 重启。engram 训练 12-01 在 ste
 2. **P3 在线校准 draft 深度**(成本最低先行,上限 ~5%——注意 dcut/EMAK 已实现,剩余增量待评估);
 3. copy merged-verify 获独立消融确认(synthetic 8-12%/natural 25%)——已落地件价值坐实。
 **不要重启**:12-bit 重编码/NVFP4 byte-table LUT/pair-quad tiles——对我们是倒退或死胡同。
+
+## 2026-12-04 wave8 净增量(Raman agent,research/wave8-incremental-2026-12-04.md)——InkSplash 改写 M1 Max 天花板
+
+**论文侧零净增量**(12-02 投稿截止后 arXiv 真空窗,语法验证确认非查询故障;12-04 期 /new 列表 09:00 CST 才放出,补扫是下一 wave 第一任务)。
+**社区重大增量:wtfsayo/inksplash-m1(基于 paperniuk/splash Apple7/8 专用 Metal kernel)在 Mac Studio M1 Max 32GB 上实测 decode 几何均值 67.1 tok/s(DFlash2)/60.8(DSpark)**——同芯片同模型,比我们 strata 31-42 tok/s 快 1.6-2×。方法学严谨(三跑几何均值+per-prompt+KL 0.0012 校验+token/cycle 分解)。**边界:T=1.0 开放聊天只有 42.9 tok/s(接受率 2.10/cycle)——67-71 是混合负载均值,引用必须带口径**。
+**verify cycle 成本解剖(6行,DSpark,2K ctx)**:expert 投影 26.4ms(~300GB/s)/dense 7.2/attn 5.0/draft 3.2/输出头 2.2/draft scan 2.0/**conv+depth-mix+norms+routing 小 kernel 合计 12.1ms(21%!)**——与 mzk/nano/我们 moe-tile-gap 的"小 kernel 串行链"第四方独立互证。
+**测过并放弃清单(直接收下,省重复实验)**:固定 verify 行数输给 runtime policy(政策方向独立复现正确);fused attention 负收益;threadgroup KV staging 更慢(M1 代);attention split 64→256 平;depth mixing 融合慢 1.0-1.3ms;wide tile 平或慢。**冲突登记:draft 量化 4/8bit → 接受率真实下降(-0.8% 持平)与 nanoattention"纯利润"结论冲突——判决 TEST 我方仲裁,draft 低比特化前必须 acceptance×rows 联合 A/B**。
+**最高 ROI 行动(半天):同机同 prompt 归因矩阵**——strata SQ-10+DSpark vs inksplash,逐 prompt 比 tok/s 与 token/cycle:token/cycle 相当但 tok/s 差 → kernel/位宽瓶颈;token/cycle 差 → draft 质量/verify 政策瓶颈。paperniuk 证据显示 Apple7/8 需要与 Apple9+ 不同的 Metal 算术路径——**若 strata kernel 一直按 M3+ 假设编写,这可能是 1.6× 差距的最大单一来源假设**。
