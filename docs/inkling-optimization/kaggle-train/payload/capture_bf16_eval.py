@@ -131,7 +131,11 @@ def main():
     past = None
     t2 = time.time()
     with torch.no_grad():
-        for step in range(MAX_NEW):
+        # MAX_NEW decode steps + one flush pass: the last generated token's feature
+        # row only exists after it is fed back into the model. This mirrors the
+        # production serve capture, whose rows cover every position the target
+        # actually processed (the SQ-10 reference dump has 107 such rows).
+        for step in range(MAX_NEW + 1):
             state['calls'] = []
             state2['norm'] = []
             fed = cur[0].tolist()
@@ -139,6 +143,11 @@ def main():
             out = model(input_ids=cur, past_key_values=past, use_cache=True)
             past = out.past_key_values
             emit(fed, pos_start)
+            nvisits = len(state['calls'])
+            if nvisits != 48:
+                print(f'[warn] step {step}: {nvisits} layer calls (expected 48)', flush=True)
+            if step >= MAX_NEW:
+                break  # flush pass complete — no further token needed
             ntok = int(torch.argmax(out.logits[0, -1]).item())
             cur = torch.tensor([[ntok]], device=dev)
             if step % 20 == 0:
