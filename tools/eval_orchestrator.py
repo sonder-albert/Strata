@@ -81,8 +81,18 @@ QUEUE_SNAP = '/tmp/eval_orch_queue.json'
 
 def save_queue(queue):
     try:
+        # The snapshot is restart recovery, not a history log. Drop legs whose
+        # state verdict is already terminal-ok so restarts do not carry a long
+        # tail of completed names forward and make the live queue look duplicated.
+        # Runtime skips are still authoritative; this only shrinks the artifact.
+        try:
+            st_now = load_state()
+        except Exception:
+            st_now = {'legs': {}}
+        pending = [leg for leg in queue
+                   if st_now.get('legs', {}).get(leg.get('name'), {}).get('verdict') != 'ok']
         tmp = QUEUE_SNAP + '.tmp'
-        json.dump(queue, open(tmp, 'w'))
+        json.dump(pending, open(tmp, 'w'))
         os.replace(tmp, QUEUE_SNAP)
     except Exception:
         pass
