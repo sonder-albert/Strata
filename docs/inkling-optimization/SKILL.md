@@ -7134,3 +7134,41 @@ step28 在 lenient 答题质量上最好(97.3%),但 strict 口径仍被 boxed �
 - 官方 DFlash2 近零接受的剩余候选:H2 管线形态(hidden-injection 权重 vs token-replay ctx)>
   H5 verify 语义 > H4 摄入损坏 > H3 量化漂移。E-P 离线数值实验已作为 sidecar 启动
   (报告将落 research/dflash2-offline-eval.md)。
+
+## 2026-12-04 01:05 — E-P 离线实验完成:draft 归因收敛到特征摄入层
+
+**Beauvoir subagent 完成的判别实验(research/dflash2-offline-eval.md,92 anchors,CPU fp32):**
+官方 incoai DFlash2 在真实 SQ-10 tapdump 上 acc_per_pos = [0.011,0,0,0,0,0,0],prefix_run 0.011/7,
+但**草稿本体健康**:logits 熵 7.33(均匀参考 12.21),top1 prob 0.094 且是高频自然 token,
+padding-vocab 候选仅 2.7%,逐层 sanity(fc/hidden_norm/attn/hfin rms)全绿。
+关键消融:context 通路电气上是通的(cos(hfin真实ctx,hfin零ctx)=0.05;shuffle 后更差);
+**24 种 tap 排列扫描无一能救命中率**——排除接线 bug 类假说。
+**判决:草稿在 SQ-10 特征上输出"像语言但不对齐 target 贪婪链"的 token——OOD 特征摄入漂移,
+与 SQ-10 量化 shift / visit 输入输出语义两个子假说兼容。rope 约定与官方一致(非 bug),
+softcap after_correction 语义已确认。**
+
+**已排除(不要再 reopen 除非新证据):** rope bug、tap 排列、uniform 退化、padding 污染、
+context 断路、H1 capture 错位、accepted==0 deadlock。
+
+**下一步决定性实验已备好并排队**:`payload/capture_bf16_eval.py` + `dflash2_ep_core.py`
+(kaggle-bf16cap kernel,watchdog screen `bf16capw` 等 12-05 GPU quota reset 自动 push)。
+bf16 接受率恢复 → SQ-10 量化 shift 确诊 → 用 SQ-10 capture 重训/蒸馏 draft(离线管线);
+bf16 也 ≈0 → 重开 wave34b capture 语义审计(visit 输入 vs 输出),一切 live draft 工作暂停。
+
+**奖励侧发现(修正 wave55 细节):** run9 legacy lenient quality 对 `\boxed{160\text{ minutes}}`
+本来就给 0(`_norm_num` 只剥整串 `\text{}`),只对 `\boxed{60\%}` 类给满分——
+**问题不是"污染拿满分",而是"正确但污染"与"答错"梯度完全无法区分**。
+run10 的 correct-only 格式罚项(−0.25)第一次给这两类不同梯度。
+
+## 2026-12-04 01:00 — run10 格式修复训练已启动(Tinker)
+
+- 配方:wave55 §3 预注册,run9-adam-step28 trainer state 续训 16 步 save_every 4,
+  单变量 = strict quality extraction + correct-only format penalty(其余全冻结)。
+- 实现:tinker-run8/vendor/rewards.py 新增 strict_quality/boxed_format_penalty(默认 OFF,
+  run7-9 语义不动);strict 规则与 canonical gsm8k_eval 12/12 案例零分歧;
+  vendor selftest PASS;train_run10.py dry-run PASS。
+- 运行:screen `run10`,tag run10-format,启动日志确认 reward_cfg strict_math_quality=true +
+  use_format_penalty=true;step3 观测 r_format=-0.0078(罚项有真实暴露)。
+- 验收门(canonical n150 same-binary A/B):strict ≥+3pp / lenient 跌幅 ≤1.5pp(硬门)/
+  loopstress 0/24 不变 / ifeval 不掉超 2pp / boxed 污染 ≤3/150。
+- 文档:tinker-run8/RUN10-LAUNCH-PREP.md;launch:launch_run10.sh。
