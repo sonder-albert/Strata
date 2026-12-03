@@ -7335,3 +7335,14 @@ fp-solve 应该让位给 ctrlgate-v2/engram 重启。engram 训练 12-01 在 ste
 **成本核算表(H100-bound vs DRAM-bound)**:Floodgates 7.5×/5.1× 是 A100 深循环场景,不可外推;TALA 全部收益、MoLT 推理延迟打平、batch 吞吐 1.9× 在 M1 Max 上存量为零。三篇中唯一与我们收益轴(tokens-per-weight-read)相交的是 Floodgates 的接受率杠杆。**元结论:社区 KV/深度冗余火力全部对准 R≥4 深循环模型,Inkling R=2 不在这条线上**——FlashLoop verdict 获第三、第四篇独立支持。
 
 **磁盘清理(leader 执行)**:run7/run8 已判死权重 108GB + run7 merged tmp 19GB 已删(adapter 全保留可再生),磁盘 795→676Gi 占用。System Data 488GB 的真相即研究权重积累,非系统异常。
+
+## 2026-12-04 run11 代码就绪(Confucius agent)——仅剩两个 GPU 依赖
+
+`tinker-run8/train_run11.py`(600 行) + `tools/gen_run11_holdout.py` 完成,自测全绿:
+- 数据合并 3276 行:maths 2876(87.8%)/ constraints 400(12.2%);每 step 32 组 = loop 13 + constraints 6 + maths 13(round 取整实测精确)。
+- reward 按 spec 全开(ngram_rep −0.5 / completion_penalty −0.25 flat / strict_math_quality / format penalty)。
+- **真实 bug 修补(进程内 monkeypatch,vendor 未动)**:vendor strict_quality 对 constraints 行会 fallback 到写作启发式而非 constraints_quality——run10 纯数学池不受影响(语义 bit-for-bit 保持),但 run11 开 strict 后约束 reward 会被静默替换。
+- hidden-gate 协议实现:step-0 pre-update 权重测 base 参考;greedy(t=0)+ force_answer_after_cap 评测 gsm8k 留出 64 + 约束留出 40;门=strict 跌 ≤1 题且约束满足率跌 ≤2pp;失败保守不进候选。全记录落 hidden_gate_{tag}.jsonl。
+- 留出集:prompts_constraints_holdout.jsonl 40 行 seed43(与训练池精确零重叠)+ data/gsm8k_holdout64.jsonl(canonical n150 子集前段,训练池纯 openr1 零污染)。
+- **遗留决策点(launcher 启动前钉死)**:门参照系当前实现为 vs base checkpoint;若意图是 vs 前一 checkpoint 改一行。**依赖已补装**(absl-py/immutabledict/langdetect/nltk 进 tinker-prime venv)。
+- 未就绪:run10 验收(决定 base ckpt,eval 队列中)+ effort-sweep(0.3/0.5/0.7 ifeval,校准 run11 预期收益)。
