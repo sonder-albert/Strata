@@ -241,6 +241,21 @@ class ServePool:
                     except Exception:
                         pass
             log('engine reader exited')
+            # Engine stdout EOF (crash) or exit while a client is attached: drop the
+            # client connection so the shim fails fast instead of blocking forever on
+            # recv for tokens that can never arrive. Deliberate kill_engine for a dirty
+            # detach also lands here — the client already got detached/EOF'd by its own
+            # close, so closing again is a no-op.
+            c = self.client
+            if c is not None:
+                try:
+                    c.shutdown(socket.SHUT_RDWR)
+                except Exception:
+                    pass
+                try:
+                    c.close()
+                except Exception:
+                    pass
         self.reader_thread = threading.Thread(target=reader, daemon=True)
         self.reader_thread.start()
 
@@ -265,12 +280,18 @@ class ServePool:
 
 def handle_client(conn, pool):
     buf = b''
+    attached = False          # THIS connection became the pool's client at some point
     try:
         while True:
             data = conn.recv(65536)
             if not data:
-                # client died — treat as dirty detach (state unknown)
-                pool.detach(clean=False)
+                # client died — treat as dirty detach (state unknown), but ONLY if this
+                # connection actually owns the session. A read-only status probe or a
+                # refused-attacher closing its socket must not kill the active leg's
+                # engine (the 2026-12-03 deadlock class: probe EOF -> dirty detach ->
+                # mid-run engine kill -> shim/harness/pool three-way silent wait).
+                if attached and pool.client is conn:
+                    pool.detach(clean=False)
                 return
             buf += data
             while b'\n' in buf:
@@ -282,12 +303,16 @@ def handle_client(conn, pool):
                 op = msg.get('op')
                 if op == 'attach':
                     ok, how = pool.attach(msg['key'], conn)
+                    if ok:
+                        attached = True
                     conn.sendall(json.dumps({'ok': ok, 'event': how if ok else 'error',
                                              'error': None if ok else how}).encode() + b'\n')
                 elif op == 'stdin':
-                    pool.to_engine(msg['data'])
+                    if attached and pool.client is conn:
+                        pool.to_engine(msg['data'])
                 elif op == 'detach':
-                    pool.detach(clean=bool(msg.get('clean')))
+                    if attached and pool.client is conn:
+                        pool.detach(clean=bool(msg.get('clean')))
                 elif op == 'quit':
                     pool.kill_engine('client-quit-request')
                 elif op == 'status':
