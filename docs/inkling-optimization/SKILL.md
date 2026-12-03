@@ -6577,3 +6577,30 @@ LD2 2-bit closed-loop delta,alpha 半精度回读),跑在 /tmp/kvdump_xpass 的�
 4. 优先级重述:这是 **≥32K 长上下文解锁项**,短上下文 decode 91% 流量是权重,
    不要指望它提速短 decode;价值排序排在 nvfp4 PR、cache-transfer prefill 之后,
    排在 kernel 化前需要先在长上下文 bench(niah 80 腿已有)上量出 KV 流量占比拐点。
+
+## 2026-12-03 18:00 — MoLT 调研综合判决(Galileo 报告 + 本日 LD2 实测的交叉修正)
+
+报告:docs/inkling-optimization/research/molt-adaptation-analysis.md(含 arXiv 快照,
+MoLT 仓 pin 在 commit 0e84679d,未 vendor)。**注意读该报告前必须先读其末尾勘误**:
+报告引用的 wave27 "跨 pass 近零余弦"证据已被本日 17:50 正确配对复测证伪。
+
+**确立的事实(综合两边证据)**:
+1. Inkling 是 **3-pass**(核心 6-17 循环 3 次,48 visits),无 RoPE(位置信息在
+   hidden-conditioned relbias,不进 K 向量)。跨 pass 同位置 message 门控耦合使
+   MoL/U-MoLT 单遍历 decode 结构性不可用;cache-transfer prefill 也不存在
+   (pass-2 第 ℓ 层依赖本 pass 前 ℓ−1 层 hidden)。**两条"免训练省算"幻想就此关闭,
+   不要再花周期。**
+2. 但跨 pass KV **内容高度冗余**(L11 K cos 0.94-0.96)——免训练的收益不在"少算",
+   而在"少存少搬":KV delta 压缩(LoopDelta-TQ)在 stock ckpt 直接可行。
+3. 训练侧值得做的最小件:ctrlgate payload 的 `--p1-weight`(pass-1 CE 监督,
+   即 MoLT loop forcing 的 1:4 偏深移植)。MVE-0 = 配额重置(12-05)后扫
+   {0, 0.25, 0.5},一次训练成本回答"每 pass 监督在 3-pass looped-MoE 是净正还是零和"。
+   **注意新含义**:既然跨 pass 已天然高相关,per-pass 监督的价值假设也要修正——
+   它更可能改善的是"pass 间语义分化度"(让各 pass 装不同信息)而非建立相关性;
+   alpha/cosine 探针应作为该实验的伴生测量再跑一遍,看训练是推高还是压降相关性。
+4. MoLA/depth-KV 全架构移植不值得做(100B token 级训练,超预算 1-2 个数量级)。
+
+**更新后的路线优先级(infra/inference 重构线)**:
+nvfp4 PR(等 sf4trunk canonical 双腿)→ noloopv2 采纳判决(等验收三腿)→
+cache-transfer 方向关闭、LoopDelta-TQ Metal kernel 立项调研(先量化长上下文收益拐点:
+niah 80 腿已有基础,需 TPROF 分解 KV 流量占比 vs ctx 长度)→ ctrlgate MVE-0(12-05)。
