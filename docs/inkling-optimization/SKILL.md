@@ -7032,3 +7032,14 @@ run8-dimuon-lo mean 696.6;run8-dimuon-mid mean 642.8。**run9-step24 的 loopstr
 3. 或把目标改成真正跨 pass 共享参数的 memory/loop-control 接口适配。
 
 详细校准文档:`docs/inkling-optimization/research/molt-strata-adaptation.md`。
+
+### 补记 23:35 — run9-step24 strict gap 的失败分解(格式污染,不是算术能力)
+逐行重算 boxed strict vs lenient number:
+- run9-step24:number-correct 但 strict-miss **11/150**;其中 9 行是 `\boxed{160\text{ minutes}}`、
+  `\boxed{45\text{ miles}}` 这类单位写进 boxed,2 行是 `\boxed{60\%}` 百分号。
+- noloopv2:同类 miss 只有 **2/150**,且都是 `\boxed{60\%}`/`\boxed{20\%}`。
+- 两者 lenient number/acc 完全相同(145/150=96.7%);run9 的 strict 89.3 vs noloopv2 95.3
+  主要来自 **run9 爱把单位塞进 boxed**,而不是答错题。
+判决影响:strict 差距不能当作核心推理质量差距直接判负;它更像奖励/格式对齐问题。
+对部署的意义相反:如果目标是社区 nokeep strict 口径,run9 需要一条“boxed 里不要单位/百分号”
+的格式约束或后训练修正;如果目标是实际答题质量,lenient 口径下 run9-step24 与 noloopv2 并列。
