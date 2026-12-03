@@ -148,3 +148,22 @@
 2. **accepted==0 repair deadlock 不成立。** verify 循环里首个 target correction token 本身就会 `++accepted`;全 draft 拒绝时 accepted 通常为 1,而不是 0。因此 repair 条件 `accepted >= 1` 能覆盖“全拒”情形。死锁机制除非能构造 accepted==0 且未 done 的真实路径,否则不得作为根因候选。
 
 仍保留的有效增量:两条管线的 hidden-injection vs token-replay 形态差异、E1 trunk-side 分离测试、E-W/E-P CPU 数值单测、词表裁剪/softcap 静态检查。后续 draft 工作必须先按这些判别实验拆解,而不是直接重训。
+
+
+### 追加复核(2026-12-04 00:55)— visit-start 捕获语义 verdict:合规,H1 关闭
+
+对照 HF transformers 官方 `modeling_inkling2_loop.py` 与 incoai 补丁文本后,
+**{5,23,41} 在 visit 起点拷贝 `b_cur` 是正确语义,不是 off-by-one**:
+
+- 官方补丁要求 capture ids 按序唯一且**必须以 final-norm 编号结尾**(num_layer_visits=48)。
+  48 之后不存在更多层,所以编号体系的含义是“进入该编号的 visit 时的 hidden”,而不是“该编号层的输出”。
+- 按此含义:tap5 = 进入 visit5 的 hidden = prelude 最后一层输出;tap41 = 进入 visit41 的 hidden =
+  最后一个 loop core 层(visit40)的输出,即 loop 末态进 coda 前;tap48 = final norm 后。这与训练侧
+  capture_adapter 的“native post-residual visit features and final norm”一致。
+- 反向证据:若 id 指“该层输出”,41 这个值就无法表示最后一个 loop core 层的输出(那应是 40),
+  官方权重却明确用 {5,23,41,48}。
+- 旁证:我们自训 dspark 在同一 capture 管线上离线 pos1≈0.42——capture 若错一整层,该数值很难成立。
+
+**H1(capture 语义错位)关闭。** 剩余候选按先验排序:H2(管线形态 hidden-injection vs token-replay)>
+H5(verify/回滚语义)> H4(摄入/转换损坏)> H3(量化漂移)。下一步 E-P/E-W:CPU 上对官方 draft 做
+纯数值 forward 单测(draft 仅 944MB bf16,不需要 GPU),先排除或确认 H4,再决定 E1 的构造方式。
