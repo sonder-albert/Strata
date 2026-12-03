@@ -7444,3 +7444,13 @@ eff03 已完成(strict 19.0%/n100),与 canon base 逐行配对(同 100 行):base
 ## 2026-12-04 InkSplash 归因预备:ANE split 是 prefill-only 部件,不能解释 decode 差距(静态阅读 internals.md 结案)
 
 查 hyper:「inksplash 67-71 vs 我们 31-42 是否因为它用了 Neural Engine?」——**否,至少不是直接原因**。inksplash 的 ANE split(`--ane-ffn-share`)只接管 prefill 的 dense FFN 块:IOSurface 双缓冲、共享事件排序、chunk≥256 行才配对,M1 Max 上 2048-row prefill 9.13s→7.45s(最好配对比,~1.2×)——**MoE targets、mixer、decode 全留在 GPU**(原文明确:"MoE targets, the mixers and decode stay on the GPU")。Inkling 2 Mini 是 MoE,ANE 能吃的只有 dense trunk 那一小部分,且 decode 完全不在其路径上。所以 1.6-2× 的 decode 差距的归因候选收敛到:(a) Apple7/8 专用 kernel 算术路径(paperniuk 证据,M1/M2 与 M3+ 的 simdgroup 几何/占用率特性不同);(b) verify 窗口的行宽摊销与串行空洞治理(21% 小 kernel 链);(c) 位宽格式(mlx 4bit vs 我们 SQ-10 的字节流差异)。ANE 部分对 CB server prefill 吞吐方向是**远期可借部件**(dense trunk prefill offload),但不进当前 decode 攻坚队列。
+
+## 2026-12-04 Apple7 几何审计(Goodall agent,research/apple7-geometry-audit.md)——decode 差距定位到 compute 形态,不是字节流
+
+**关键否定结论**:我方没有任何 Apple9+ 硬编码几何在 Apple7(M1 Max)上 spill/掉 occupancy 的直接证据——MPP/mm8 门控正确。1.6-2× 差距的来源是**回退平面(逐行 32-lane GEMV)与 InkSplash Apple7 专用 MMA 子系统的 compute 形态差**。
+**可移植件按收益排序**:
+1. **D2 稀疏 tile column-GEMV 逃逸口 + gu 的 K 拆 2(MOE_MMA_SPLIT)**:对方 M1 Max 实测 1-2 行 expert 层 0.093 vs 0.208ms(~2×)。我方 verify 行少时全靠单行 GEMV、expert 内零 K-split——**这正是 D-cut 后的主工况**(自适应深度砍尾后行数普遍 1-3)。
+2. **D1 live-row 自适应 MMA tile(FM=1/2/3 分档、每 expert 单遍流)**:我方 gu 固定 8 行批、dn 只按 2 行批重复点积(FMA ×4 浪费)。六成已在 INK_MOE_MMA 实验内核里,缺 live-row 分档和 SK 的 MMA-order staging。
+3. **D4 窄投影 K-split(split-reduce,12-24 TG/core)**:10-30%/投影,填 48-visit 串行链波前空洞。**唯一需 numerics 决策项**:M=1 与 verify 必须同平面一起切,否则违反 rows-unified 平面内一致铁律。
+**移植必带件**:D3 stride-40 反 bank-conflict + 双缓冲单 barrier(我方全部 mm8/mma 内核都是 stride-32 双 barrier)。
+**实施纪律**:D1/D2 必须等 06-mma-verify-ab A/B 落地后在其基础上扩展(不能并行改同一文件);实现用独立 build 目录,不得覆盖 engine/build/inkling-mac 的在役二进制(A/B 对照系完整性)。
