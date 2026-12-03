@@ -6844,3 +6844,32 @@ DFlash2 +50.5%。**draft 对齐阶段启动时第一动作 = 复刻 iter-037 的
    位置衰减 w_j∝e^{-(j-1)/4}(Floodgates 配方)。DFlash2 架构升级(+0.95-1.50)在其后,
    OPD(branch-parallel,1-2 天工程)永远最后。
 5. 验收 = live acceptance-weighted cost/token(不是 teacher-forced 离线 acc)。
+
+## 2026-12-03 21:50 — survey wave 8(Tesla):GLM-5.4 官方先例 + oMLX decode PR 三连 + Muon 路由预警
+
+报告:research/survey-wave8-2026-12-03.md(12-03 当天 cs.CL/cs.LG 548 篇全量扫描无漏网)
+
+### 1. ctrlgate 的官方参数化先例(GLM-5.4 技术报告)
+per-pass gate = sigmoid(W·RMSNorm(x)+b),pass1 激进/pass2 保守,且训练中 pass2 的 gate
+值趋零——**旗舰模型自己学出"第二遍主要读不写"**,与我们 floodgates 门 A、LoopSkim
+两点实测三方合流。per-module 优化器分工官方版:主干 Muon、embedding AdamW、
+**loop-control 单独 lr 3e-3**——直接对照修正 ctrlgate/engram 训练件选择
+(注意与 hillclimb anti-overfit 的 lr 1.5e-5 的量级差:GLM 是 pretrain-scale,
+hillclimb 是 sidecar-适配 scale,我们的 ctrlgate 属后者,但 3e-3 作为上限参考)。
+
+### 2. oMLX 12-03 当天三个 bit-exact decode perf PR
+- verify gather 直接吃 2/3-bit packed 权重(补齐 wave38 unpack-once 成本模型的 expert 维度)
+- fused sampler 复用 log-density 消除重复 logsumexp
+- **反面教材:官方 DFlash2 checkpoint 缺 num_target_layers 会静默退化为完全无投机**——
+  direct-load 路线 P0 摄入测试的第一个已知坑,写进 wave53-draftalign P0 checklist
+
+### 3. Muon 路由均衡预警(2610.37914)
+Muon 会把第一层 MoE 的 routing 均衡打翻(每种子 bias span 约翻倍、最忙 expert 达公平
+份额 4-7 倍,与 router 用哪个优化器无关)。ctrlgate/engram 训练 payload 零成本加
+routing-bias span 监控;修复首选 batch-mean 减除。注意:我们的 ctrlgate 不动 router,
+风险主要落在未来 engram/矩阵级适配。
+
+### 其他
+- LAQ 论文(2612.03029)机制级佐证 LoopDelta-TQ 归档判决,不翻案
+- DeepSeek V4.1-Flash 确认零 loop 内容,yoco 借鉴线正式关闭
+- 12-02 后 looped 推理潮暂缓,论文侧进入消化期
