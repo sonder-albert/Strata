@@ -6213,3 +6213,25 @@ ctx2048 撞墙变量)+ INK_TRAJ_LOG 进度可视 + cap 降至 60min,05- 优先�
 
 **行动**:仅入库+个人 skill 同步;不改任何队列/训练优先级。架构魔改远期规划里
 latentmoe/engram 之后,MoLA 式深度记忆排第三位。
+
+## 2026-12-03 12:30 — serve_pool EOF-dirty-detach 根因坐实并修复(0e489c82b)+if eval 引擎被杀事故复盘
+
+**事故**:12:10 ifeval-base 腿开跑,12:12:27 引擎被 pool 以 `dirty-detach` 理由杀掉,harness/shim/引擎三方沉默死锁(与 loopstress 两腿同一签名)。12:26 排查时用 status 探针查询,**探针自己就是凶手**——重演了杀引擎全过程。
+
+**根因(代码级)**:`serve_pool.py` 的 `handle_client` 把**任意连接**的 EOF 都当作活跃会话的 dirty detach(`if not data: pool.detach(clean=False)`)。只发过 `status` 请求的只读探针断开时,`detach(clean=False)` 置脏并 `kill_engine('dirty-detach')` 杀掉正在跑腿的引擎。此后:harness 阻塞在读 shim stdout(等 T/DONE 永远不会来),shim 阻塞在 recv pool(连接还在但引擎死了再无输出),pool handler 阻塞在 recv shim——三方各自沉默等待,CPU 全部冻结为 0%。
+
+**为什么 loopstress 两腿死锁而 gsm8k/ifeval-早期全绿**:死锁不是因为 workload(复用引擎 REUSE 路径用假引擎端到端验证 VERDICT:REUSE-WORKS 正常流式),而是**死锁腿期间有非 owner 连接探过池子**(memwatch/人工 status 查询),EOF-detach bug 把引擎杀死在腿中途。shim 对引擎死亡完全没有 fail-fast 通路——这是第二个缺陷。
+
+**修复(0e489c82b,已推送)**:
+1. EOF dirty-detach 仅当该连接确实是 pool.client(attach 成功过的连接)才生效
+2. 非 owner 连接的 stdin/detach 操作直接忽略
+3. 引擎 reader 退出(崩溃或故意 kill)时**主动关闭 client 连接**——shim 收到 EOF 立即退出,harness fail-fast,不再三方死锁
+
+**验证**:mmlu-sf4 腿运行中打 status 探针,session 不受干扰,token 持续流式(stdout_age_s=0)。假引擎 fresh+reuse 双腿复测通过。
+
+**遗留**:loopstress 的**原始**死锁(11:04 lo 腿在 EOF-detach 发生前已 CPU 冻结)可能还有第二层原因。`lsrepro` screen 已部署 A-E 矩阵实验(gen320/4096 × temp0.0/0.6 × raw/pooled,GPU 空闲自动跑),区分 workload 形状 vs 引擎状态腐蚀。REPRO_DONE 后看 /tmp/reuse_repro/results.log。
+
+**血泪纪律新增**:
+- **永远不要在腿运行期间用裸 socket 探 serve_pool**(修复前)——任何非 owner 连接关闭即杀引擎
+- orchestrator 吃腿时的内存副本在 ingestion 时刻冻结:**改 .done 文件不会更新在跑队列**——zzn-hybrid 腿因 repack 前旧路径在内存里而空跑失败,用 symlink 把旧文件名指向 repack 后 pack 救回(x-base-trunk-unbound-exp.strata -> -sq10repack.strata)
+- 假引擎协议测试(/tmp/reuse_repro/fake_engine.py + client_test.py)是隔离"水暖工程 vs 引擎"的标准件,排障第一步就该跑它
