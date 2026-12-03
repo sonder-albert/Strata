@@ -61,6 +61,14 @@ def coverage_of(path, planned_n):
         d = json.load(open(path))
         if isinstance(d, dict) and 'coverage' in d:
             return float(d['coverage'])
+        if isinstance(d, dict):
+            # row-less summary formats (mc_eval: mmlu/ifeval write only counters).
+            # completed rows = correct + incorrect outcomes; noparse/cap_hit are
+            # still terminal outcomes, so every attempted row counts as covered.
+            # the 'n' field is the ATTEMPTED count in these formats (they early-exit
+            # on cap) — coverage is attempted/planned, not perfect-completion.
+            if 'n' in d and 'detail' in d and not d['detail']:
+                return min(1.0, float(d['n']) / max(planned_n, 1)) if planned_n else 1.0
         rows = d if isinstance(d, list) else d.get('rows', d.get('results', d.get('details', d.get('detail', []))))
         if isinstance(rows, dict):
             rows = list(rows.values())
