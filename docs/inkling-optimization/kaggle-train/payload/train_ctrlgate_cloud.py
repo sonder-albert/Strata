@@ -264,7 +264,11 @@ def main():
     first_dev = next(model.parameters()).device
     bank = PassBiasBank().to(first_dev).float()
     # All-vectors -> AdamW only (Muon has nothing to orthogonalize).
-    adamw = torch.optim.AdamW(bank.parameters(), lr=args.lr)
+    # WD=0 on all-1D/vector adapts — hillclimb iter-039 blood lesson: tiny-scalar
+    # SFT drifts catastrophically at high pass depth; GLM-5.4/hillclimb anti-overfit
+    # recipe fixes WD=0 for every 1D vector, norm, and AttnRes term. AdamW default
+    # (0.01) would silently pull biases toward zero and mask the signal.
+    adamw = torch.optim.AdamW(bank.parameters(), lr=args.lr, weight_decay=0.0)
 
     # ---- pass-1 supervision tap (MoLT loop-forcing prior) ----
     # The first loop pass ends at physical layer LOOP_END-1 (index 17); later
