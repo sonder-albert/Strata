@@ -70,3 +70,29 @@
   ~/dageno-modelbench/strata-fork/tools/dflash2_offline_ep_eval.py \
   --out /tmp/dflash2_ep_result.json    # 25s, CPU, 92 anchors
 ```
+
+## 增补:leader 复核的 gold-rank / selector 诊断(2026-12-04 01:05,/tmp/ep_goldrank.py)
+
+在 E-P 管线内补测的判别量(n=40 anchors 子样本):
+
+| 指标 | row0 | row1 | row2 |
+|---|---|---|---|
+| gold 落入 unary top16 的比例 | **0.20** | 0.0 | 0.0 |
+| gold 落入 top256 的比例 | 0.425 | 0.0 | 0.0 |
+| gold log10(rank) 中位数 | 2.57 | 5.19 | 4.86 |
+| gold softmax prob 均值 | 6.9e-3 | 1.0e-7 | 4.3e-6 |
+
+selector 解剖(first anchor):unary top16 内部 std 仅 1.12,而 edge 修正 std 2.10、
+均值 −5.86——**edge 的幅度远大于 unary 的候选间差异,选择实际由 edge 主导**。
+在 gold 恰在 top16 的 14 个案例中,gold 的 edge 平均排名 4.64/16、落后最优 edge −2.34:
+edge 信号有弱偏向但不足以在 after_correction 打分下翻盘。
+
+**解读(修正主报告的侧重):**
+- row0 gold 20% 落进 top16 但接受率只有 1.1% —— unary( token 预测头通路)不是唯一的断点;
+  即使候选集正确,selector 阶段仍会选错。**断点是全链路的:特征摄入 OOD 同时污染
+  unary 分布(row0 弱错位、row1-2 灾难性错位)和 hp/edge 几何。**
+- row1-2 的 log10rank≈5(20 万词表几乎均匀位置)显示 mask 行的 hidden 完全不在
+  训练分布——与 OOD 摄入判决一致,且排除了"只是边缘校准问题"的可能。
+- 操作性含义:(a) 任何"调 edge/unary 权重配比"的工程修补都不可能救活这条链,
+  不要尝试;(b) bf16 对照实验必须同时报告 unary-top16 命中率和 edge-rank-of-gold,
+  而不只是 prefix_run——前者恢复而后者不恢复意味着 selector 需要单独重训。
