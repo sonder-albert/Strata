@@ -6146,3 +6146,18 @@ loopstress-lo-step28。
 **魔搭 lane**:vigil v2 上线(401 自愈+实例保活提前+runner supervisor),实例目前
 Stopped,等用户控制台点 GPU 行启动。keepalive 从今早 10:24 才存在于仓库,
 此前所有死亡都是保活诞生前的闲置误杀;10h 硬顶是平台规则不可绕。
+
+## 2026-12-03 11:35 — /tmp 清剿是失忆事故的另一半根因;durable eval-results 防线落地
+
+**根因补全**:macOS 对 /tmp 超过数天的文件静默清剿——这解释了为什么 dropfile
+集体 .done 的同时 /tmp 下输出全部消失。两条腿缺一不可:重启失忆(改名时未验证
+产出)+ /tmp 清剿(产出本身蒸发)。
+
+**三层防线(已上线)**:
+1. orchestrator 腿完成即时镜像到 `~/dageno-modelbench/eval-results/`(commit 521a27013)
+2. 幸存者抢救:gsm8k 判决系 11 个 + ifeval/mmlu/math500 基线 7 个已入 durable 目录
+3. `evalrestorer` screen 每 2 分钟把 durable 里 /tmp 缺位的文件回填——watcher 读
+   /tmp 路径不会因为清剿而失明
+
+**注意**:/tmp 里 ifeval_hybrid.json/ifeval_unbound.json 是 n150 的非 canonical
+老产物(与 zzn 腿要的 n541 canonical 不同规格),不能复用——zzn 三腿照跑不跳过。
