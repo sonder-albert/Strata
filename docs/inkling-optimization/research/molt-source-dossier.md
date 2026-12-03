@@ -2,6 +2,15 @@
 
 日期:2026-12-03。任务性质:差分校准——核查 `molt-analysis-2026-12-03.md`(下称 **A 文**)与 `molt-adaptation-analysis.md`(下称 **B 文**)的 claim 是否与一手来源一致,不重复精读。只读研究,未跑 GPU、未动队列、未改 git。
 
+> **Erratum(2026-12-03 23:40,优先级高于本文旧段落)**:Darwin 的本地 autograd
+> 校准(`research/molt-strata-adaptation.md`)进一步证明:虽然 `--p1-weight` 的
+> **实现形式**确与论文 Table 3 的浅层监督插值一致,但它在 ctrlgate 当前冻结
+> backbone、只训 pass-conditioned message-gate bias 的表面上**没有可训练梯度路径**。
+> pass-1 无 messages,bank 第一次生效在 pass-2,因此 `ce1` 对 `bank.bias.grad`
+> 恒为 0。凡本文把 `--p1-weight` 扫描称作 MVE-0/最小可行侦察的段落,都应按此修正:
+> **当前不可执行;复活前必须先做梯度见证或新增 pass-1 上游可训练面。**
+> 这不影响 MoLT 论文事实核验,只影响 ctrlgate payload 的可执行性结论。
+
 **校准用一手来源(本次重新抓取)**:
 - arXiv 2611.34923v1 PDF(35 页,逐页核对 §3-§5、附录 A/B 全部关键页);
 - github.com/hustvl/MoLT 全新浅克隆(main 分支,`language_tasks/BlaGPT/bla_gpt/u_molt.py` 487 行 + `libs/mola_triton` + `configs/umolt_s.json`,README TODO 核对);
