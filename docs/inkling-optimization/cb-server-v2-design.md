@@ -459,3 +459,36 @@ blocks at different pipeline stages coexisting in the batch. Read appendix G.3
 (cache identity / reusable computation) and G.4 (work accounting equivalence)
 before finalizing the SNAP/verify-pass design here. See
 research/loopahead-integration-assessment.md for the adoption-order analysis.
+
+## Update 9 (2026-12-03): wave53 external-evidence audit — plan revisions
+
+Linnaeus's wave53-cbserver survey (research/wave53-cbserver.md, 24 sourced
+claims) overturns two planks of this design and re-prioritizes the rest:
+
+1. **KV/conv snapshots: CUT.** Our own 2026-11-29 analysis already showed conv
+   state is 14MB/position/slot, making SNAP snapshots a memory absurdity; the
+   survey confirms no production engine does rollback-via-snapshot for this
+   reason. Cut 2 and the preemption plank that depends on it are REMOVED.
+   Partial-accept rollback stays limited to the chain tail (positions still in
+   the rolling window), which is what the engine already does.
+2. **Merged verify during prefill: demoted from "the real CB win" to experiment.**
+   SGLang's `--enable-mixed-chunk` defaults False; vLLM documents small token
+   budgets as required to protect ITL; mlx-lm decodes first and prefills
+   separately. Nobody ships this as default. Cut 3 stays behind
+   INK_SPEC_BATCH_PREFILL as an A/B, not a default.
+3. **PassComposer cut 1 expectation reset: ~0.** It's an if-chain→enum refactor
+   with no row merge across pass kinds. Keep as hygiene, not a perf item.
+4. **copy-prop: keep the gate, not a main line.** nano real-world five-turn
+   traffic shows 22.83 tok/s — the copy path is not where the time goes.
+5. **The actual big wins, re-ordered:**
+   - **acceptance length** — nano's 2.58× is entirely mean_step 4.63. Our EMAK
+     adaptive-k is implemented (INK_SPEC_EMAK) and measured (26.15/28.61 vs
+     22.90 fixed). **Decision: make EMAK the default.**
+   - **prefix cache** (cut 4) — already implemented per earlier updates; biggest
+     single TTFT win on agent traffic. Push to production default.
+   - **bytes per token** — unembed is 358MB/token, the second-largest byte
+     stream; harder than any scheduling work but bounds everything.
+   - The 152 tok/s nanoattention headline is single-sequence speculative, NOT a
+     batching number: decode is always 1 row in their engine. Bandwidth-normalized
+     to M1 Max it is ~29–32 tok/s, i.e. parity with us. There is no scheduling
+     magic to copy; the gap is draft quality (see wave53-draftalign).
