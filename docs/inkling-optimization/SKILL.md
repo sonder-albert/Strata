@@ -7358,3 +7358,9 @@ fp-solve 应该让位给 ctrlgate-v2/engram 重启。engram 训练 12-01 在 ste
 - **cut 6 device-side scheduler**:TPROF 时间线里 host 调度开销不可见,关闭。
 
 **结论:CB server v2 的剩余价值集中在一件事——merged verify+prefill 的吞吐测量与默认开启决策**,以及 future workload 变化时的 reassessment。infra 重构线的本地可执行增量基本耗尽,重心应回到训练侧(run10 验收/run11)与云端算力恢复。
+
+## 2026-12-04 fp8 KV 上游贡献线关闭(Avicenna agent 核实)——上游已实现且更完整
+
+**准备提取 PR 前的上游核对推翻了任务前提**:Niko1221/Strata upstream/main(03bb4f48b)已含 fp8 KV——`6bae9c958`(11-30,UmiAoi PR)使 `--kv fp8` 在任意 Metal GPU 生效,`3dca18b19` 独立编译 `lib_ops_fp8`(默认 fp16 路径零开销),`d1d0f59c7`/`4ce01c3f0` `--kv auto` 规则收尾。上游实现覆盖我们 f2805f7b6 的全部核心语义,且多两块:prefill 一致性 staging(prefill 与 decode 读到的 KV 逐位一致——我们没有的路径)+ fp8 读出独立编译库(避免运行时分支 ~7% 损失)。
+**zero-scale norm-bound trick 对 fp8 不构成差异化卖点**:E4M3 是浮点格式,量化误差是相对误差,常数 scale 仅在指数域平移,SNR 不变(都落在 fp8 固有 ~31.5dB);该 trick 只对整数量化(K8V8)有意义。
+**行动**:fp8 KV PR 线关闭。剩余贡献形式=上游 issue/discussion 贴 M1 Max SQ-10 质量验证数据(非代码 PR,低优先)。**教训:开上游贡献线前必须先核对 upstream 近 2 周提交**——我们在 11-29 实现 fp8 KV 时上游 11-30 就合入了等价实现,并行重复劳动。后续评估:上游 fp8 的 prefill-consistency staging 是否值得回流进 fork(vs 我们已验证的实现,非紧急)。
