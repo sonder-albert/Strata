@@ -85,11 +85,16 @@ def serve_batch(jobs, parallel, gen, env_extra, gen_kwargs='', model=None, timec
     while done_ct < target and time.time() - t0 < timecap:
         line = p.stdout.readline()
         if not line: break
-        if line.startswith('T r'):
+        # rid is caller-chosen (gsm8k uses r%d, loopstress p%d, math500 m%d):
+        # match the protocol shape 'T <rid> <tok>' / 'DONE <rid> ...', not a
+        # hard-coded 'r' prefix — the 2026-12-03 loopstress "deadlock" was this
+        # prefix filter silently discarding every DONE, leaving the batch to
+        # idle out the full timecap with zero rows finished.
+        if line.startswith('T '):
             parts = line.split()
             rid = parts[1]
             outs.setdefault(rid, []).append(int(parts[2]))
-        elif line.startswith('DONE r'):
+        elif line.startswith('DONE '):
             rid = line.split()[1]
             done_ct += 1
             done_rids.add(rid)
