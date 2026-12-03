@@ -6555,3 +6555,25 @@ pos=100、512 截断到 prompt 长度,q10.strata stock ckpt,temp 0.6 gsm8k 前 3
 **方法论教训(血泪)**:配对类探针必须内置 sanity control(本次跨层对照+0.01
 救了整案——没有它无法区分"真零相关"和"配对错误");**vengine 的 visit/phys/slot
 三层编号必须在 dump 工具里直接落盘到 manifest**(本次已浪费一轮取证)。
+
+### 同日补证 — LD2 codec 离线复刻在真实 KV 上的 SNR 实测(/tmp/ld2_codec_test.py)
+
+完整复刻 Squidling codec 链(FWHT128+Rademacher 旋转、TQ4 4-bit Lloyd-Max anchor、
+LD2 2-bit closed-loop delta,alpha 半精度回读),跑在 /tmp/kvdump_xpass 的真实 L11 KV 上:
+
+| 对象 | fp16 基线 | TQ4(4-bit 每 pass 独立) | LD2 p1(2-bit delta) | LD2 p2 |
+|---|---|---|---|---|
+| K | 73.7 dB | 20.4 dB | **20.4 dB(打平!)** | 17.6 dB |
+| V | 73.7 dB | 20.5 dB | 17.5 dB | **13.3 dB(掉 7dB)** |
+
+结论:
+1. **K 上 LD2 严格占优**——2-bit delta 达到 4-bit 独立量化同等 SNR,bit 减半;
+   alpha 实测 0.959±0.029(p1)/0.917±0.042(p2),与前表 cosine 一致。
+2. **V 是短板**:p2 的 V 只有 13.3dB,alpha 0.735±0.126 不稳——V 的跨 pass 漂移大,
+   delta 编码收益打折。Squidling 端到端 KL 6.7e-3 大概率主要亏在 V。
+3. **Metal 版差异化方案**(超越空间):K 走 LD2、V 的 delta-pass 用 3-bit 或保持 TQ4,
+   混合预算 ~(4×2×528 + 4×288 + 4×528)B ≈ 7.4KiB/token 仍有 4.3× 压缩但 V 不掉点;
+   或干脆只压 K(长 ctx 下 K 占一半流量)。最终档位由端到端 spec-check/gsm8k 决定。
+4. 优先级重述:这是 **≥32K 长上下文解锁项**,短上下文 decode 91% 流量是权重,
+   不要指望它提速短 decode;价值排序排在 nvfp4 PR、cache-transfer prefill 之后,
+   排在 kernel 化前需要先在长上下文 bench(niah 80 腿已有)上量出 KV 流量占比拐点。
