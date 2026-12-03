@@ -14,7 +14,11 @@ Usage: moefuse_ab.py --out /tmp/moefuse_ab.json [--gen 256]
 """
 import argparse, json, os, subprocess, sys, time
 
-EXE = '/Users/sonder/dageno-modelbench/strata-fork/engine/build/inkling-mac/src/inkling2/strata-inkling'
+EXE = os.environ.get('INK_EXE',
+    '/Users/sonder/dageno-modelbench/strata-fork/engine/build/inkling-mac/src/inkling2/strata-inkling')
+# pool-shim safety (2026-12-04 dual-engine hazard audit): when the orchestrator sets
+# INK_EXE, go through the shim so the pool owns engine lifetime. Raw spawn races the
+# resident engine that survives up to 10min after the previous shim leg detached.
 ENVKEY = os.environ.get('AB_ENV_KEY', 'INK_MOE_FUSE')  # env-var parameterization (mma-verify-ab reuse)
 TOKD = '/Users/sonder/dageno-modelbench/hf-orig'
 MODEL = os.environ.get('MOEFUSE_MODEL', '/Users/sonder/dageno-modelbench/sq10.strata')
@@ -38,7 +42,8 @@ def serve_leg(model, prompts, gen, fuse_on):
         env[ENVKEY] = '1'
     else:
         env.pop(ENVKEY, None)
-    p = subprocess.Popen([EXE, '--serve', '--native', model, '--draft', 'on',
+    cli = [EXE] if os.access(EXE, os.X_OK) and not EXE.endswith('.py') else [sys.executable, EXE]
+    p = subprocess.Popen(cli + ['--serve', '--native', model, '--draft', 'on',
                           '--parallel', '1', '--max-context', '4096'],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=open('/tmp/inkengine_moefuse.stderr', 'w'), text=True, env=env)
