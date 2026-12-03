@@ -327,7 +327,14 @@ def handle_client(conn, pool):
                         'engine_pid': pool.proc.pid if pool.proc else None}).encode() + b'\n')
     except Exception as e:
         log(f'client handler error: {e}')
-        pool.detach(clean=False)
+        # Ownership-guarded, same as the EOF path: an EBADF/EINTR on a READ-ONLY
+        # status probe or a refused attacher must NEVER invalidate the active
+        # leg's engine. The 15:15 incident: reader closed the client socket on
+        # engine reload, the handler's recv raised EBADF, and this bare detach
+        # killed the freshly loaded replacement engine — a self-perpetuating
+        # dirty-detach cascade that masqueraded as the "loopstress deadlock".
+        if attached and pool.client is conn:
+            pool.detach(clean=False)
 
 def main():
     if os.path.exists(SOCK):

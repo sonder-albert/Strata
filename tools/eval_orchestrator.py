@@ -117,6 +117,12 @@ def coverage_of(path, planned_n):
             rows = list(rows.values())
         n = len(rows)
         nr = sum(1 for r in rows if isinstance(r, dict) and (r.get('not_run') or r.get('status') == 'not_run'))
+        # loopstress rows use finished=False (not not_run) for rows the engine
+        # never completed. The 15:15 incident: a shim-cascade-aborted leg wrote
+        # 24 rows with done=0/24 and coverage computed 1.0 — a vacuous PASS fed
+        # straight into the run9 checkpoint verdict. finished=False is exactly
+        # the same information as not_run and must count the same way.
+        nr += sum(1 for r in rows if isinstance(r, dict) and r.get('finished') is False)
         return (n - nr) / max(planned_n, 1)
     except Exception:
         return 0.0
