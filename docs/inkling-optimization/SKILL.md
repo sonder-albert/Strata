@@ -6276,3 +6276,32 @@ pack,32GB 机结构性不可加载)入队了 eval 腿,repack_chain.sh v2 名单�
 dropdir 组文件改写为 -sq10repack 路径 + repack24 screen 武装(等 step28 merge 完 RAM
 窗口→requant→final→轮转删除原始 17.5GB)。**纪律:新 pack 入队前必须确认在 repack
 名单里,否则 eval 腿与 repack 抢 RAM 的死结会重演。**
+
+## 2026-12-03 13:40 — 文献扫荡 wave6 入库:执行优先级重排,TrevorS/llama.cpp-inkling2 升为 P0 对照系
+
+完整报告 research/survey-wave6-2026-12-03.md(26 条,13 ADOPT/TEST + 13 REJECT)。要点:
+
+**P0 — TrevorS/llama.cpp-inkling2(GitHub,11-26)**:同模型同问题的当前最佳开源实现。
+M4 Max no-spec 37.0→47.6 tok/s,n-gram+k3 DSpark 下 edit prompts 113.3 tok/s 且与无投机
+bitwise 一致;MXFP8 专家权重 bitwise 无损省 3.7GB;Metal 融合 3541→2105 dispatch/step;
+公开"测过并放弃"清单。其路线图(1701 barriers×2µs/step 瓶颈、DFlash2 drafter 移植)
+与我们单 command buffer 架构直接相关。**Kant 解剖中,产出可移植 TOP5。**
+
+**ADOPT 级新增(training-free 推理)**:LoopAhead(2611.40037,浅层 bonus logits + draft
+automaton,3.75-7.97×)、LoopFill(2611.19649,n-gram+浅层 loop 同一 draft tree,5.85×,
+与 TrevorS 路线互证)、RIVET(2612.01990,唯一 MoE 专家级 training-free 自投机 1.55×,
+正对症专家权重带宽瓶颈)。三者机制正交,组合空间 5×+。
+
+**TEST 级**:LoopD(2612.03418,LoRA-only 扩散草稿 5.76× bitwise 无损)、One-Loop Inference
+(2611.37142,明确引 Inkling 式用法,首末 loop 预测诊断价值)、FlyingStart(2611.34492,
+fixed-point 型才适用)、ChainFlow(超 DFlash 11% 的对照证据)、TALA/DLA(loop-KV 压缩,
+需训练,自训时必选)。
+
+**ADOPT 级训练侧**:ELGO(2611.31939,自外推 teacher 解决 looped RL 1-bit 奖励稀释)
++ Shallow-Training-Deep-Gains(2612.03067,浅层 RL 训练成本砍半)——与 NeMo GRPO 管线互补。
+
+**负结果确认**:engram/记忆增强无交叉新材料;DSA/YoCo 类 prefill 无 looped 命中;
+CB on unified memory 仅 vllm-rlt(并发 serving,单流不适用);Muon 无 loop-aware 新工作。
+
+**执行序**:Kant 解剖 TrevorS(进行中)→ LoopFill/LoopAhead/RIVET 机制对照现有 n-gram+k3
+框架 → 训练侧 ELGO+Shallow 并入 run9+ 规划。
