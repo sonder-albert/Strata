@@ -7489,3 +7489,10 @@ eff05 strict 19.0%/n100(inst 41.1%——与 base 持平,inst 轴也无差异)。
 `speed-mma-ab`(moefuse_ab.py,ENVKEY=INK_MOE_MMA,spec-on solo GEN,6 prompts × gen256):fuseoff wallclock **31.45 tok/s**(cond_acc 0.640)vs fuseon **26.50 tok/s**(cond_acc 0.814),speedup **0.8426×,adopt=false**(eval-results/mma_speed_ab.json)。两腿的 acceptance 明显不同(0.64 vs 0.81)——这正是设计文档 §2.5 预言的**跨 numerics 平面 near-tie 分叉**的实测证据,证明 env 确实到达了代码路径(非 vacuous);但也意味着 wallclock 对比混入了输出流差异,不能当成纯 kernel 速度差。
 **判读纪律**:mma-verify-port-design.md §8 的性能门是"M8 expert 相 TIMELINE 分段 <35ms",本轮 leg 没有 TIMELINE 分段、且 solo verify 行宽分布未审计——**0.84× 是"在当前负载形态下不采用"的判决,不是 MMA 机制的死刑**。机制死刑需要 M8 桶分段证据。当前行动:默认 OFF 不变;gsm8k-mma-on 正确性门(±1.3pp 容忍带)照常排队——若正确性也失败(超出容忍带),MMA 线直接关闭并归档;若正确性通过,是否补 TIMELINE 分段重测取决于 sparse(D2)腿的 readout:D2 若命中,verify 主工况行数被压到 1-2,MMA 的目标工况(M4-8)权重下降,重测优先级降档。
 **教训入库**:速度 A/B 的腿设计必须包含机制级分段(INK_TIMELINE 已植入),否则聚合数字只能判"用/不用",不能判"为什么"——而"为什么"才决定下一步修什么。
+
+## 2026-12-04 run10-format-step12 gsm8k 验收第一读数：边界失败——strict 93.33% vs 门 93.67%，污染 7/150 vs 门 ≤3
+
+canonical n150 boxed 双评分(eval-results 镜像):**strict 0.9333 / lenient-number 0.9800 / tok/s 34.7**(run9-step28 参照:strict 0.9067 / lenient 0.9733)。
+逐行分解(tail 窗口重放 strict/number 规则):**真正答错只有 3/150**(r12/r93/r119),strict-miss 的其余 7 行全部是 `\boxed{45\text{ miles}}`/`\boxed{60\%}` 类**单位/百分号污染**(r8/r14/r16/r38/r41/r51/r140)——即 lenient 98% 里"答对但格式脏"仍占 7 行。
+对照预注册门:strict +3pp 差 0.34pp 未达(单题之差,噪声带内但门是门);lenient 硬门过(0.958 要求,实测 0.98);**boxed 污染 ≤3/150 门未过(7/150)**——format penalty −0.25 压制了污染但力度不够,与预注册 failure action("+0.25→+0.5 penalty, 8 more steps, once")指向一致。
+决策暂挂:等 ifeval(修复后的腿已重投——原版命令带了 ifeval_eval.py 不支持的 `--timecap`,20 秒即死,已剔参重排队)与 loopstress 两腿落地后,按 RUN10-LAUNCH-PREP 的门表一次性判决;run11 base checkpoint 选择(run10-step12 vs run9-step28)取决于该判决,不因单腿提前行动。教训入库:**给验收脚本投腿前,命令行参数必须对着 harness 的 argparse 核一遍**——`--timecap` 是 gsm8k_eval 的参数不是 ifeval_eval 的,抄写错误烧掉一次排队位。
