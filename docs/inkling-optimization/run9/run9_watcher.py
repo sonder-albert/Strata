@@ -30,7 +30,12 @@ STATE = '/tmp/eval_orch_state.json'
 MB = '/Users/sonder/dageno-modelbench'
 PYT = os.path.expanduser('~/dageno-modelbench/tinker-prime/.venv/bin/python')
 
-ADAM_ARMS = {'step24': 'run8-adam-control-step24', 'step20': 'run8-adam-control-step20'}
+# adam reference: run8-adam-control-step24/20 preferred when those packs land
+# (engine-free windows only on this 32GB machine); run7a-adam-step24 is the
+# fallback reference per WATCHER-AND-HARVEST-FIX.md CORRECTION 10:05 — confound
+# (run7a is a slightly different training line) is recorded in the decision file.
+ADAM_ARMS = {'step24': ['run8-adam-control-step24', 'run7-run7a-adam-step24'],
+             'step20': ['run8-adam-control-step20', 'run7-run7a-adam-step20']}
 DIMUON = {'lo': ('run8-dimuon-lo-step28', 3e-4), 'mid': ('run8-dimuon-mid-step28', 1e-3)}
 
 def log(*a):
@@ -82,8 +87,17 @@ def loopstress_rate(tag):
 
 def evidence_table():
     ev = {}
-    for key, tag in ADAM_ARMS.items():
-        ev[key] = {'tag': tag, 'acc': gsm8k_acc(tag), 'loop': loopstress_rate(tag)}
+    for key, tags in ADAM_ARMS.items():
+        acc = loop = None
+        used = None
+        for tag in tags:
+            acc = gsm8k_acc(tag)
+            loop = loopstress_rate(tag)
+            if acc is not None and loop is not None:
+                used = tag
+                break
+        ev[key] = {'tag': used or tags[0], 'acc': acc, 'loop': loop,
+                   'fallback': used is not None and used != tags[0]}
     for key, (tag, lr) in DIMUON.items():
         ev[key] = {'tag': tag, 'acc': gsm8k_acc(tag), 'loop': loopstress_rate(tag)}
     return ev
@@ -106,6 +120,7 @@ def decide(ev):
         'optimizer': 'dimuon' if win else 'adam',
         'lr': DIMUON[arm][1] if win else 1e-4,
         'margin_rule': 'dimuon wins iff acc >= adam+2pp and loop rate not worse',
+        'adam_reference_fallback': adam.get('fallback', False),
     }
     return out
 
