@@ -6789,3 +6789,36 @@ lcd=0.3 -3.4pp 的判决,LoopCD-hidden 封存案二审维持原判。只有 logi
 ### 负面情报(省得再走弯路)
 - **looped KV 没有共享省内存的 trick**:48 个 visit 各有各的 KV,语义上必须如此——
   与 LoopDelta P0 归档判决互证,跨 pass KV 压缩方向二审维持归档。
+
+## 2026-12-03 21:30 — hillclimb 54 轮消融精读(Russell):四个判决级输入
+
+报告:research/hillclimb-ablation-digest.md(lmvdz/inkling-loopcd-hillclimb iter-000→053 全记录,
+RTX PRO 6000 GDDR7 1460GB/s;绝对数字不可比,方向性结论对带宽更紧的 M1 Max 只会更强)
+
+### 1. 杠杆排序实证:模型权重 > drafter tau > kernel
+kernel 到 61% 带宽利用率 plateau(+0.9%);DSpark 对齐训练(138 秒、54 BF16 tensor)+25.2%;
+DFlash2 +50.5%。**draft 对齐阶段启动时第一动作 = 复刻 iter-037 的 HSM+HSGD 配方
+(held-out tau 2.57→6.26),不是重新设计。**这与用户"draft 最后"的排序不冲突——
+它说的是 draft 阶段内部做什么。
+
+### 2. pass 数是训练契约(对 FP-Solve down2 的重要交互)
+2-pass +15% 速度换 44/44→7/44,LoopCD 救不回来。**含义:FP-Solve down2 的验收标准
+必须从严——它不是"免费午餐验证"而是"修复是否可能"的存在性实验**;即便 down2 成功,
+部署也必须配 CopyLoop 式 full-depth verify 兜底。pass 裁剪/早退方向降级为研究项。
+
+### 3. LoopCD 终极形态:per-request 开关,机制本性任务选择性
+深度任务 +12.4pp / 短任务负收益(作者明确披露),与我们 GSM8K -3.4pp 互证——
+**我们的掉分不是 bug 是机制本性**。若可变 pass 落地后复活 LoopCD:按任务路由 alpha
+(0/0.35/0.5),默认关;GSM8K 类短链评测的掉分不作修复目标。
+
+### 4. ctrlgate/适配训练配方修正(血泪负结果直抄)
+- anti-overfit 三件套:lr 1.5e-5、max_rel 0.03、WD=0 于一切 1D/norm/AttnRes
+- **微小标量子集(180 scalars)SFT 在高 pass 深度灾难漂移(65%→53%,FPR 100%)——
+  ctrlgate 偏置属同级别小适配,验收必须包含 R4/R5 深度退化测试,否则不算通过**
+- router 漂移比(mlp.gate/wo_ud)是退化先行指标,写进验收 checklist
+- QLoRA 碰 NVFP4 expert 严格被支配:永远不碰量化 expert(与我们 merge 链纪律一致)
+- 零训练 Ortho-WO(正交 Procrustes)可达训练相当效果——ctrlgate 训练的对照 baseline
+
+### 附带:sidecar 热替换工程(未来多域适配的参照)
+384 BF16 tensor 原地覆盖写 2.8ms、bit-exact、多 sidecar 正交共存(|cos|≤0.0091)——
+若 ctrlgate 多域并存,先测 weight-space Gram 体积再上线。
