@@ -145,7 +145,32 @@ class ServePool:
         env = dict(os.environ)
         env.update(key.get('env', {}))
         log(f"starting engine: {' '.join(cli[:6])}... key-env={len(key.get('env', {}))} vars")
-        errf = open('/tmp/inkengine_pool.stderr', 'w')
+        # Per-engine stderr path. The old single /tmp/inkengine_pool.stderr was
+        # opened with 'w' on every load, so the next key-change erased the previous
+        # engine's diagnostics. That destroyed the 2026-12-03 INK_EF_PROF evidence:
+        # the probe leg completed, then ifeval's fresh engine overwrote the file
+        # before anyone could read the encode/gpu lines. Keep a compatibility
+        # symlink at the old path for live inspection, but never let a later
+        # engine truncate an earlier engine's log.
+        ts = time.strftime('%Y%m%d-%H%M%S')
+        model_tag = 'engine'
+        try:
+            if '--native' in cli:
+                model_tag = os.path.splitext(os.path.basename(cli[cli.index('--native') + 1]))[0]
+        except Exception:
+            pass
+        safe_tag = ''.join(c if c.isalnum() or c in '._-' else '_' for c in model_tag)[:80]
+        errpath = f'/tmp/inkengine_pool_{safe_tag}_{ts}.stderr'
+        errf = open(errpath, 'w')
+        try:
+            tmplink = '/tmp/inkengine_pool.stderr.tmp'
+            if os.path.exists(tmplink):
+                os.unlink(tmplink)
+            os.symlink(errpath, tmplink)
+            os.replace(tmplink, '/tmp/inkengine_pool.stderr')
+        except Exception as e:
+            log(f'stderr symlink update failed (non-fatal): {e}')
+        self.engine_stderr_path = errpath
         self.proc = subprocess.Popen(cli, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=errf, text=True, env=env, bufsize=1)
         self.key = key

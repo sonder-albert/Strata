@@ -7079,3 +7079,25 @@ step28 在 lenient 答题质量上最好(97.3%),但 strict 口径仍被 boxed �
 若采用 run9,下一步不是继续卷算术,而是修输出格式纪律;若采用 noloopv2,
 牺牲的是 run9-step28 的少量 lenient 正确率和更短推理风格。ifeval-base 已开始(150min cap),
 在它与 hybrid 对照完成前不做最终 adopt。
+
+## 2026-12-03 23:50 — loop-forcing 复活前置门 + EFPROF 证据链修复
+
+### ctrlgate grad witness(未跑云,代码已就绪)
+`train_ctrlgate_cloud.py` 新增 `--grad-witness`:第 0 步只诊断不更新,分别报告
+`bank.grad.total` 与 `bank.grad.p1only`。预期按 Darwin 静态校准为 `p1only=0/None`;
+这必须在任何 loop-forcing 训练排程前跑完。Kaggle 打包侧 `run.py` 已支持
+`GRAD_WITNESS=1` 注入,`kernel.py` 已本地重建验证包含该开关。**当前不占 GPU quota**,
+因为 quota reset 未到且原 MVE-0 三臂扫描已废止。
+
+### serve_pool stderr 覆盖事故修复(代码已提交,运行中 pool 待腿间切换)
+事故:`serve_pool` 每次 engine start 都以 `w` 打开同一个 `/tmp/inkengine_pool.stderr`;
+`INK_EF_PROF` probe 刚跑完,下一条 ifeval engine 启动就把 encode/gpu 证据截断覆盖,
+导致 `efprof-gsm8k-probe` verdict=ok 但没有测量产物。修复:每个 engine 写独立
+`/tmp/inkengine_pool_<model>_<timestamp>.stderr`,旧路径只保留 symlink 作为 live view。
+运行中 pool 不能立刻重启(ifeval-base 正在通过它跑),已布置 `poolfixroll` watcher:
+等 ifeval harness 自然退出后冻结 orchestrator、重启 pool、再拉起 orchestrator。
+
+### early-flush 真相校正
+`gpu_queue63` 从未执行过:它在等 `/tmp/gpu_queue62_done`,而该文件不存在。
+所以 early-flush 现在不是“测过无效”,而是“从未测成”。EFPROF 的 encode/gpu 比值
+仍是第一门:enc/gpu >=15% 才值得做 INK_EARLY_FLUSH byte-identity A/B;<5% 则关闭。

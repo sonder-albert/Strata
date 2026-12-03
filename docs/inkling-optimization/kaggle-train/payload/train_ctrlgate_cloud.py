@@ -210,6 +210,11 @@ def main():
                          'shallow-pass supervision trades against deep-pass quality '
                          'but the lever is tunable; 1:4 early:late ≈ 0.25 for the '
                          'first of two messaged passes. Set 0 to ablate.)')
+    ap.add_argument('--grad-witness', action='store_true',
+                    help='first-step autograd probe: print bank.grad after total-loss '
+                         'backward and after isolated pass-1 CE backward. Prevents '
+                         'vacuous loop-forcing scans when the shallow CE has no path '
+                         'to the trainable surface.')
     args = ap.parse_args()
 
     from transformers import AutoModelForCausalLM, DynamicCache
@@ -367,6 +372,7 @@ def main():
             ignore_index=int(inkt.eos_token_id or 0))
         final_ce = float(loss.detach().item())
         p1_ce = None
+        ce1_tensor = None
         if args.p1_weight > 0 and 'hidden' in p1_capture:
             h1 = final_norm(p1_capture['hidden'].float())
             lg1 = lm_head(h1).float()
@@ -374,11 +380,28 @@ def main():
                 lg1.view(-1, lg1.shape[-1]), gold.reshape(-1),
                 ignore_index=int(inkt.eos_token_id or 0))
             p1_ce = float(ce1.detach().item())
+            ce1_tensor = ce1
             loss = (1.0 - args.p1_weight) * loss + args.p1_weight * ce1
             p1_capture.clear()
 
-        loss.backward()
-        adamw.step(); adamw.zero_grad()
+        if args.grad_witness and step == 0:
+            # Diagnostic-only first step: do not apply an optimizer update. The
+            # point is to measure reachability, not to train on a contaminated
+            # gradient. First backward retains the graph so the isolated p1 CE
+            # backward can traverse the same activations.
+            loss.backward(retain_graph=True)
+            g_total = None if bank.bias.grad is None else float(bank.bias.grad.detach().abs().max().item())
+            if ce1_tensor is not None:
+                adamw.zero_grad()
+                ce1_tensor.backward()
+                g_p1 = None if bank.bias.grad is None else float(bank.bias.grad.detach().abs().max().item())
+            else:
+                g_p1 = None
+            log(f'GRADWITNESS step0 bank.grad.total={g_total} bank.grad.p1only={g_p1} (optimizer step skipped)')
+            adamw.zero_grad()
+        else:
+            loss.backward()
+            adamw.step(); adamw.zero_grad()
         tlosses.append(loss.item())
         if step % args.eval_every == 0:
             recent = tlosses[-args.eval_every:]
