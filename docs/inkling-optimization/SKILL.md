@@ -7458,3 +7458,7 @@ eff03 已完成(strict 19.0%/n100),与 canon base 逐行配对(同 100 行):base
 ## 2026-12-04 run10 harvest 假依赖破除:merge/pack 全是 CPU,GPU 门是虚设的
 
 run10mon 的 `gpu_free()` 门让 merge/pack 链陪 eval 队列空等数小时——核查 merge_adapter.py:`--device` 默认 `cpu`;pack_unbound_strata.py/requant_sq10_repack.py 纯 numpy。**整条 harvest 链没有一个 GPU 作业**。已手工启动 screen run10harvest 并行执行(step12→8,trailing reward 选定,best-2=[12,8]),原 run10mon 已 quit。教训入库:**为守门写的忙碌检查要对着作业的实际资源需求写,不是对着"怕撞车"写**——虚假串行化是最隐蔽的时间浪费。注:step16 无 trailing reward(log 尾被 checkpoint 事件截断),best-2 为 [12,8] 按预注册 fallback 规则。
+
+## 2026-12-04 ifeval effort-sweep 二读数:effort05 同样逐行等价——effort 轴对约束任务彻底死亡(2/3 臂)
+
+eff05 strict 19.0%/n100(inst 41.1%——与 base 持平,inst 轴也无差异)。配对:n100 共同行 both=18 base-only=0 eff05-only=1,与 eff03 完全同型(both=18/0/1)。**三个 effort 点(0.3/0.5/0.9)在 ifeval strict 上无法区分**,run11 校准结论加固:H1(+8pp)只能靠"学会遵守约束"本身,H4 约束池满足率是唯一诚实先行指标。effort07 结果预计同型,出来后补最终确认即可,不改变行动。
