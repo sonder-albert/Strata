@@ -6073,7 +6073,7 @@ layer-0 tensor,单 kernel 调用对比 maxdiff,二分 nibble/scale/amax 三路�
    copy-prop 是"免费彩票"(41.8% bigram 是触发率不是接受长度,nano 真实流量
    22.83 tok/s 是反例)——**KV snapshot 直接删**(14MB/pos/slot 物理死刑)
 3. **新执行顺序(替代原 cut 0-6)**:P0 numerics gate(near-tie flip,所有 A/B
-   前置)→ P1 acceptance(EMAK 默认开,已在手只差开关)→ P2 prefix cache 上生产
+   前置)→ P1 acceptance(D-cut,非 EMAK——EMAK q37 negative 已退役见 line 4558,D-cut 双门已过移植规格 dcut-port-spec.md)→ P2 prefix cache 上生产
    (agent 流量共享 system prompt,TTFT 最大单点)→ P3 non-blocking prefill
    (时间片而非合并行)→ P4 merged prefill A/B/C 三臂只在 P3 不足时做 →
    P5 SLC expert tile packing(prefill 1.6-2x)→ KV snapshot 移出 v2
