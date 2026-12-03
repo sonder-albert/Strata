@@ -6121,3 +6121,28 @@ A800 lane 打通后第一件事(半天,已记录于 wave19 决策)。
    run 末期 1.0-2.5/7——与 fineweb vs self-generated 数据域错配判决一致,这个产物
    大概率是又一例证而非可用 drafter。产物 zip 下载中(~500MB)。engram/loopgate/
    ctrlgate 三 kernel cancelled=配额耗尽,12-05 重置后 watchdog 自动重推。
+
+## 2026-12-03 11:30 — eval 队列"伪完成"事故:重启失忆波及全部后置腿,已重装弹并去重
+
+**事故**:aa-2/aa-3 判决腿(mid-step28、adam-step24)在 dropdir 里已是 .done 但
+/tmp 下结果文件全部不存在——orchestrator 重启失忆时 .json 被批量改名 .done,
+**腿一次都没跑过**。同一批遇害的还有 20-zzn 三条 PR 证据腿(sf4trunk mmlu+niah、
+hybrid-plain、ifeval-base)、30-dcut-speedab、40-zz 诊断系。唯一真跑完的是
+aa-1 的 gsm8k(lo-step28 acc 0.9667 strict 0.8267 n=150 cov1.0)和正在跑的
+loopstress-lo-step28。
+
+**处置(leader 直接执行)**:
+- 凡 dropfile 的全部 out 都缺失 → 改回 .json 重装弹(11 条腿);
+- zzm-* 与 20-zzn-* 内容逐字节相同的重复腿删除 3 条;
+- zzx 诊断腿(step12/20 repack 判读)与判决腿同优先级 00- 是 repackchain 尾部
+  redrop 逻辑的历史错误,已降为 90-(判决腿和 PR 证据腿优先);
+- 队列现状:aa-2 → aa-3 → 20-zzn → 30-dcut → 40-zz 系,serial 执行无并发冲突。
+
+**教训补记(血泪纪律扩展)**:orchestrator 重启恢复队列时,改名 .done 之前必须
+校验该腿 out 文件存在且 coverage 达标——"dropfile 改名 .done"只应发生在
+**产出已验证**之后。eval_orchestrator.py 的 skip 逻辑(line ~179)本来就按这个
+原则设计(skip 条件=out 存在且 cov 够),失忆事故是重启脚本绕过了它。
+
+**魔搭 lane**:vigil v2 上线(401 自愈+实例保活提前+runner supervisor),实例目前
+Stopped,等用户控制台点 GPU 行启动。keepalive 从今早 10:24 才存在于仓库,
+此前所有死亡都是保活诞生前的闲置误杀;10h 硬顶是平台规则不可绕。
