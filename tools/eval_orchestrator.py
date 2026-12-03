@@ -243,6 +243,22 @@ def main():
         # stale output cleanup — partial files must not survive into analysis
         if out and os.path.exists(out):
             os.remove(out)
+        # Model-existence gate: legs whose model pack has not landed yet (repack
+        # chains run for hours) must not burn a failure verdict — defer them to
+        # the tail of the live queue. The leg is re-examined after every
+        # intervening leg, so it fires as soon as the file appears. Legs whose
+        # model path can never materialize still fail eventually, but only after
+        # everything runnable has run, which is the correct order regardless.
+        model_paths = [str(v) for v in leg.get('env', {}).values() if str(v).endswith(('.strata', '.safetensors'))]
+        missing = [p for p in model_paths if not os.path.exists(p)]
+        if missing:
+            if leg.get('_defer_count', 0) < len(queue) + 4:
+                leg['_defer_count'] = leg.get('_defer_count', 0) + 1
+                log(f'{name}: model missing ({os.path.basename(missing[0])}), deferring to tail (x{leg["_defer_count"]})')
+                queue.append(leg)
+                save_queue(queue)
+                continue
+            log(f'{name}: model still missing after {leg["_defer_count"]} defers — running anyway (will fail fast)')
         save_queue(queue)
         verdict = run_leg(leg, st)
         if verdict == 'low-coverage' and leg.get('retry_scale'):
