@@ -7101,3 +7101,17 @@ step28 在 lenient 答题质量上最好(97.3%),但 strict 口径仍被 boxed �
 `gpu_queue63` 从未执行过:它在等 `/tmp/gpu_queue62_done`,而该文件不存在。
 所以 early-flush 现在不是“测过无效”,而是“从未测成”。EFPROF 的 encode/gpu 比值
 仍是第一门:enc/gpu >=15% 才值得做 INK_EARLY_FLUSH byte-identity A/B;<5% 则关闭。
+
+## 2026-12-04 00:30 — wave55 leader 裁决与 ifeval 防白跑
+
+### 研究裁决(详档 research/wave55-*.md)
+- Late Entry 论文已核实:正确实体是 arXiv 2611.24576;需要 lightweight fine-tuning,不是免训练推理 trick。R=2 Inkling 上只能 K=1,先不进当前 infra 队列。
+- wave55-inference 原报告有 3 个 hallucinated arXiv ID(2611.34887/34212/33052 全部对应无关论文),相关条目作废。
+- serving 线有效结论:verify acceptance/top-k 不要跨行批化;量化直读/行数分段是正确方向;压缩 hidden/kept-state 必须按布局变更管理;INK_EARLY_FLUSH 只在 EFPROF enc/gpu ≥15% 时启用。
+- draft 线有效结论:先做 hidden-injection vs token-replay 的机制拆解和 E1 trunk-side 分离测试;leader 静态复核已排除“visit48 抓错 pre-norm”和“accepted==0 repair deadlock”两个早期嫌疑。
+- posttrain 线有效配方:run9 boxed strict gap 是奖励提取器/eval strict 不一致;下一轮最小训练只改 reward strict 化 + correct-only 小额格式罚项。
+
+### ifeval 防白跑
+- `ifeval_eval.py` 已加 progress JSONL、signature-aware resume、`--analyze-progress`;`ifeval_traj_recover.py` 可从 INK_TRAJ_LOG 的 gen_ids 离线恢复完成行。
+- 当前 ifeval-base 是旧 harness,不能增量写;已布置 `/tmp/ifeval_salvage_watch.sh` 在 cap/退出前自动把 `/tmp/traj_sq10-base-plain_4723.jsonl` 转成 `/tmp/ifeval_canon_base.json.progress.jsonl`。
+- eval_orchestrator 队列快照现在会剪掉 verdict=ok 的腿,避免重启后长时间携带已完成项。
