@@ -6896,3 +6896,41 @@ stock mtp 即正确文件。主权重 1244 tensor 全零扫描通过(0 个异常
 
 **纪律新增**:hf 目录 intake 必须检查 *.aria2 残留控制文件(存在即未完成);
 重量文件投入使用前的全零 tensor 扫描应列为 intake 标准步骤(本次扫描 30 秒)。
+
+## 2026-12-03 22:15 — eval-orchestrator 两连修 + nanoprobe 竞争定序(基础设施事故取证)
+
+### 事故 1:dropdir 死信 bug(run9 验收腿差点永远不执行)
+dropdir 插入逻辑按"第一个更低优先级腿"的全队列索引定位,但主循环游标 `idx`
+只前进不回退。**插入位置落在游标后方 = 死信**:腿在持久化队列文件里存在,
+却永远不会被执行。12-03 21:42 实测发生:run9-adam-step24/28 四条验收腿插入 pos 8-14
+时游标已越过,orchestrator 直接跑去执行 ifeval。
+修复:insertion 扫描增加 `scan_dropdir.floor = idx` 下界,插入永远落在剩余窗口内
+(tools/eval_orchestrator.py,已含注释说明症状)。重启 orchestrator 后游标归零,
+持久化队列按正确顺序恢复执行——state verdict 保证幂等,重启零成本。
+
+### 事故 2:ifeval cap 幽灵腿
+eval cap 新纪律(实测时长 1.5×)落进队列文件是 21:42 之后,当次启动的 ifeval-base
+载入的仍是旧 75min cap——**必然超时白烧**。识别后提前终止该腿(手动 kill harness,
+verdict failed 不跳过,重启后按新 150min cap 重跑)。教训:cap 类参数修改只对
+**尚未启动**的腿生效,正在跑的腿要单独决策。
+
+### 事故 3:nanoprobe × orchestrator GPU 竞争
+eval 队列重启瞬间恰逢 nanoprobe 检测到 GPU 空闲(ifeval 被杀后的空窗),
+nano bench(19.5GB mmap)抢占 GPU,orchestrator 的 run9 腿 spawn 后秒级触发
+wired>22GB MEMORY ABORT,白烧两条 'failed' verdict。
+处置:清掉这两条假 verdict(state 内删除即重跑);orchestrator 暂停;
+orchrestart watcher 等 nanoprobe 结束后自动重启 orchestrator。
+修复(代码):run_leg 增加 pre-spawn wired gate——spawn 前 wired 已超阈就等
+(上限 40min),不再把腿 spawn 进必死状态。spawn 前的 wired 高水位与运行中的
+真泄漏用同一阈值但语义不同:前者等,后者杀。
+
+### 顺序澄清(避免复盘时误解)
+nanoprobe 的 P0 摄入测试优先级安排在 run9 验收**之前**并非乱序:DFlash2 官方
+权重是否有害决定 draft 对齐整条支线的立项方向,10 分钟成本换立项级信息;
+run9 四条腿(~40min)紧随其后。ifeval 双腿(150min cap × 2)是 nvfp4 PR 已关闭
+矩阵的遗留,优先级最低,排在最后不阻塞任何决策。
+
+### 本轮 verdict 快照(全部 cov 1.0,此前已入档)
+- sf4trunk-gsm8k-canonical: acc 95.3%/strict 70.7%(vs base33 94.0%/65.3-69.3%)不劣化
+- sf4trunk-loopstress: 1/24 loop,think_tok_median 1078(base 噪声带内)
+- noloopv2 canonical 三腿全 ok → ADOPT 判决已生效(见 19:15 条目)

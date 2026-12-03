@@ -130,6 +130,27 @@ def coverage_of(path, planned_n):
 def run_leg(leg, st):
     name = leg['name']
     log(f'== LEG {name} starting ({leg.get("kind","bench")}) ==')
+    # 2026-12-03 pre-spawn memory gate: the nanoattention probe (or any other
+    # weight-mapping process) can hold the GPU/wired budget at the exact
+    # moment a leg starts. Previously the leg spawned into that state and the
+    # mid-run abort killed it within seconds, burning a 'failed' verdict on a
+    # leg that never began. Now we wait (up to 40min, beyond which the leg is
+    # better off failing loudly) for wired memory to fall below the abort
+    # threshold BEFORE spawning. Mid-run aborts stay — they protect the GPU
+    # from genuine leak/runaway states.
+    waited = 0
+    while waited < 2400:
+        w = wired_mb()
+        if w is None or w < WIRED_ABORT_MB:
+            break
+        if waited == 0:
+            log(f'{name}: wired={w}MB already at/over abort threshold — waiting for GPU memory to free')
+        time.sleep(20)
+        waited += 20
+    if waited >= 2400:
+        log(f'{name}: wired still high after 40min wait — running anyway')
+    elif waited:
+        log(f'{name}: memory wait cleared after {waited}s')
     env = dict(os.environ)
     env['INK_EXE'] = SHIM
     env['STRATA_METAL_KEEPALIVE_MS'] = '0'
@@ -220,6 +241,14 @@ def main():
         leg whose group priority is numerically higher (lower priority), so a
         decision-critical retry never waits behind a bulk diagnostic tail.
         Same-priority ties stay FIFO. State verdicts still gate the legs."""
+        # 2026-12-03 dead-letter fix: insertion positions are computed in the
+        # REMAINING window only. Before this fix, a dropfile that landed while
+        # the loop index had already passed the target position was inserted
+        # behind the cursor — the loop never revisits earlier indices, so
+        # run9/efprof acceptance legs sat in the queue unexecuted forever.
+        # `_seen` was the only observable symptom: legs present in the
+        # persisted queue file but absent from the run log.
+        floor = scan_dropdir.floor
         def prio(grp_name, leg):
             g = leg.get('_group', grp_name) or ''
             import re as _re
@@ -242,12 +271,17 @@ def main():
                 for leg in legs:
                     leg['_group'] = grp['group']
                     leg['_prio'] = fprio
-                # insert ahead of the first queued leg with strictly lower priority
+                # insert ahead of the first still-pending queued leg with
+                # strictly lower priority — never before the loop floor
                 ins = len(queue)
                 for qi, qleg in enumerate(queue):
+                    if qi < floor:
+                        continue
                     if qleg.get('_prio', 50) > fprio:
                         ins = qi
                         break
+                if ins < floor:
+                    ins = floor
                 for leg in legs:
                     queue.insert(ins, leg)
                     ins += 1
@@ -257,6 +291,7 @@ def main():
             except Exception as e:
                 log(f'dropdir: skipping {fn}: {e}')
 
+    scan_dropdir.floor = 0
     scan_dropdir()
     idx = 0
     while idx < len(queue):
@@ -301,6 +336,7 @@ def main():
             leg2['cap_min'] = int(leg.get('cap_min', 90) * leg['retry_scale'])
             leg2['name'] = name  # same state slot
             run_leg(leg2, st)
+        scan_dropdir.floor = idx
         scan_dropdir()
     log('ALL-GROUPS-DONE')
     st['done'] = time.time()
