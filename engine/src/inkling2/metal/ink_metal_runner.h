@@ -867,7 +867,15 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         if (use_dspark) {
             const size_t dtkv = 32ul * c.n_kv * c.head_dim * sizeof(uint16_t);
             for (int l = 0; l < 3; ++l) {
-                dsp_kv_stride[l] = c.dspark_is_swa[l] ? std::min(max_ctx, c.dspark_swa_win) : max_ctx;
+                // SWA-1025 ring with a +63 entry margin (64-aligned like the trunk ring).
+                // swa-ring audit 2026-12-03: stride == win gave ZERO slack — after a rejected
+                // speculative chain at pos >= win, the drafter context window's leftmost column
+                // read the rejected draft's KV for one step before self-healing. Output correctness
+                // was never at risk (greedy argmax verify is provenance-agnostic), but the acceptance
+                // rate took a small hit on every post-wrap rejection. Cost of the margin:
+                // 2 layers x max_slots x 63 rows x 8 x 128 x 2B ~= 4MB at 32 slots.
+                const int dstride = c.dspark_swa_win + 63;
+                dsp_kv_stride[l] = c.dspark_is_swa[l] ? std::min(max_ctx, dstride) : max_ctx;
                 const size_t dkv = (size_t)max_slots * (size_t)dsp_kv_stride[l] * c.n_kv * c.head_dim * sizeof(uint16_t);
                 dsp_ctx_k[l] = cx->alloc(dkv);
                 dsp_ctx_v[l] = cx->alloc(dkv);
