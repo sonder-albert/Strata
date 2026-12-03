@@ -6338,3 +6338,20 @@ CB on unified memory 仅 vllm-rlt(并发 serving,单流不适用);Muon 无 loop-
 
 **我们领先他们的**:LoopCD/pass-reduction、单 CB 48-visit 融合深度、norm→matvec 融合
 (他们 README "下一步"我们已做掉一大块)、M=2 near-tie argmax 发散诊断。
+
+## 2026-12-03 14:40 — ngram-mod 投机通道上线(TrevorS TOP1 移植完成,serve 层纯 host)
+
+**实施**(commit 已推送):ink_serve.h 新增 InkNgramMod(24-match/4M 条目开放寻址哈希表,
+共享跨 slot)+ 仲裁链 copy_proposals → ngram-mod → GPU drafter 兜底。关键设计差异:
+copy_proposals 只扫 gen_ids 永远抓不到首次复述 prompt 的场景(agent 编辑负载主体);
+ngram-mod 在 admission 时就把 prompt 种进表,第一个 decode step 即可命中。命中时整个
+GPU drafter forward 被跳过——参照实现 edit prompts 47.7→113.3 tok/s 的收益主体。
+验证语义零变化(同一个 greedy copy_spec verify,provenance 无关逐字节精确),最坏情况
+= 拒链 = plain 行为。参照逻辑完整移植(≥32 token 增量更新、5 轮 <25% 接受率表重置、
+admission 占用率 >0.25 重置)。**有意偏差**:Trevor 的"多 slot 停发新草稿"规则不移植
+——我们 merged multi-slot verify 下宽 batch 投机仍然盈利(实测 14.3→25 tok/s/req)。
+默认开启,INK_NGRAM_MOD=0 关。mock 回归 78/78 含 3 个新 byte-identity 用例。
+真机证据腿 82-ngram-ab-editstyle 已入队(edit 场景 on/off 流一致性 + 速度 + 命中计数)。
+
+**deviation 纪律**:移植报告中每条"有意不移植"都必须写明理由存在 PIPELINE-STATE,
+防止后续会话把偏差当遗漏"修回去"。

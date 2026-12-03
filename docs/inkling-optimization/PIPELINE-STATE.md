@@ -1318,3 +1318,15 @@ drafting 无需训练即有预测力,Ouro 综合征不成立。详细判读在 r
   诊断尾巴在后);orchboundary 等无子进程窗口自动重启 evalorch 到修复版(持久化+优先级
   插入生效),零内存工作损失。
 - **step24 adam merge 完成度**:.tmp 全量 18.6GB 就位,merge 进程 CPU 时间持续增长中。
+
+## ngram-mod deliberate deviations (2026-12-03, do not "fix" back)
+
+- TrevorS rule "no new drafts while >1 slot generates" is NOT ported: our merged
+  multi-slot verify keeps speculation profitable at width (measured 14.3->25 tok/s/req
+  at 3-concurrent greedy). Their engine pays per-slot verify passes; ours amortizes.
+- Arbitration order is copy_proposals FIRST, then ngram-mod, then GPU drafter (Trevor:
+  ngram first, drafter fallback; they have no short local-copy scan). The in-generation
+  scan catches short (5-token) local repeats the 24-gram table is blind to.
+- INK_NGRAM_MOD default ON. Worst case is a rejected chain == plain behavior because
+  verification is provenance-agnostic greedy copy_spec.
+
