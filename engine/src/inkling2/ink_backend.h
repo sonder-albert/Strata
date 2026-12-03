@@ -205,6 +205,22 @@ public:
         return 0;
     }
 
+    // D-cut observability of the MOST RECENT dspark_draft call on this slot
+    // (dcut-port-spec.md §2/§4). gpu_ms is the draft forward's own GPU time (run_graph
+    // is synchronous and the draft graph is one call), 0 when the backend has no GPU
+    // timing — the caller then falls back to wall time. margins[i] is the chain step
+    // (i+1) top1-top2 margin (0 when unsupported / D-cut disabled).
+    struct DraftFeedback {
+        float margins[8] = {};
+        double gpu_ms = 0.0;
+    };
+    virtual void dspark_draft_feedback(int slot, DraftFeedback& out) const {
+        (void)slot; (void)out;
+    }
+    // GPU ms of the most recent forward_batch / forward_batch_cand / forward_batch_argmax
+    // (the verify pass in the spec loop), 0 when the backend cannot time it.
+    virtual double last_forward_gpu_ms() const { return 0.0; }
+
     // The one drafter rule (strata/core/ink_draft_rule.hpp, ported from upstream 50d9661d2): true when the step at
     // `ctx_pos` is a plain step (no drafting at all — neither the fused tree step nor the dspark_draft + forward_batch
     // path). The serve loop skips its whole single-stream drafting block on it. Default false (no rule; Metal keeps

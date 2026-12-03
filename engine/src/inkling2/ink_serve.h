@@ -38,6 +38,10 @@ inline double now_s() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+// nanoattention dflash2.zig default_verify_ratios: per-depth verify cost as a fraction of the
+// deepest window (Zeno-verified anchor, ported with DCutState below).
+inline constexpr double kDCutVerifyRatios[8] = {0.598, 0.710, 0.780, 0.838, 0.887, 0.941, 0.974, 1.000};
+
 #ifndef _MSC_VER
 inline void proto(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 #endif
@@ -1568,7 +1572,13 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
     static const EmakCfg emak_cfg = [] {
         EmakCfg k;
         const char* sw = std::getenv("INK_SPEC_EMAK");
-        k.on = sw && sw[0] != '0';   // INK_SPEC_EMAK=1 enables; =0 (or unset) keeps pre-EMAK behavior bitwise
+        // D-cut retirement (q37 verdict, spec §6): the two adaptive-depth mechanisms must
+        // never stack — both adapt depth and their signals conflict. When INK_SPEC_DCUT is
+        // enabled EMAK cedes ALL depth decisions (and stops consuming acceptance observations,
+        // so a later D-cut-off process starts cold, not mis-warmed).
+        const char* dsw = std::getenv("INK_SPEC_DCUT");
+        const bool dcut_active = dsw && dsw[0] != '0';
+        k.on = sw && sw[0] != '0' && !dcut_active;   // INK_SPEC_EMAK=1 enables; =0 (or unset) keeps pre-EMAK behavior bitwise
         if (const char* e = std::getenv("INK_SPEC_EMA_ALPHA")) k.alpha = std::atof(e);
         if (const char* e = std::getenv("INK_SPEC_EMA_WARMUP")) k.warmup = std::max(1, std::atoi(e));
         if (const char* e = std::getenv("INK_SPEC_EMA_CUTS")) {
@@ -1604,6 +1614,127 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         if (!emak_cfg.on || rq.emak_obs < emak_cfg.warmup || rq.emak_acc < 0.0) return 0;
         const double e = rq.emak_acc;
         return (e < emak_cfg.c2) ? 2 : (e < emak_cfg.c3) ? 3 : (e < emak_cfg.c5) ? 5 : 7;
+    };
+
+    // INK_SPEC_DCUT=1 (dcut-port-spec.md, pre-registered 2026-12-01): cost-benefit online verify
+    // depth. Port of nanoattention dflash2.zig DCutState (lines 177-274, Zeno-verified anchor):
+    //   - selectVerifyLen: r* = argmax_r util[r-1] / (draft_ms + verify_ms[r-1]), where
+    //     util[r-1] = 1 + sum_{k<r} surv[k] and surv[k] = surv[k-1] * c_{k-1}^gamma. The leading
+    //     1 is the trunk-produced token every verify yields regardless of depth, so depth 0 is
+    //     never attractive — the chain cap itself bounds r*.
+    //   - observe: verify_ms EMA (alpha 0.25) with the bilateral monotone clamp (0.15 ms row
+    //     spacing, forward AND backward — dropping one direction degenerates the table, Zeno
+    //     warning); first measurement extrapolates the whole table through default_verify_ratios.
+    //   - gamma calibration: forward-simulated predicted accepts vs measured,
+    //     gamma <- gamma * exp(0.08 * err), clamped to [0.25, 4].
+    //   - c_k = sigmoid((margin_k - 13.0) / 8.5) — the offline verrow fit (canonical-evidence.md,
+    //     calibration error 0.0001). INK_SPEC_DCUT_CONST=1 replaces the margins with the
+    //     per-position acceptance means {0.624, 0.585, 0.655, 0.681, 0.75 tail} (scheme C
+    //     fallback leg; loses the per-chain discriminative power the offline replay proved).
+    // Depth is scheduling-only: greedy output is bitwise identical at every depth, only the
+    // acceptance/throughput distribution changes. Default off; off means every depth decision
+    // and counter is bitwise identical to pre-D-cut.
+    struct DCutState {
+        bool initialized = false;
+        double draft_ms = 3.9;
+        double verify_ms[8];
+        double gamma = 1.0;
+        int cycles = 0;          // chain-verify passes observed under D-cut
+        int slow_streak = 0;     // consecutive cycles whose realized cost/token beat the
+                                 // counterfactual fixed-depth cost (the auto-disable counter)
+        bool disabled = false;   // auto-disabled: fixed depth resumes (shouldDisableD2Gate pattern)
+        DCutState() {
+            for (int i = 0; i < 8; ++i) verify_ms[i] = 30.4 * kDCutVerifyRatios[i];
+        }
+        // r* in [1, max_len]; confs[j] is the acceptance confidence of chain step j+1's token.
+        int select(const float* confs, int n_confs, int max_len) const {
+            if (max_len <= 1) return max_len;
+            double surv[8] = {}, util[8] = {};
+            surv[0] = 1.0;
+            util[0] = 1.0;
+            for (int k = 1; k < max_len; ++k) {
+                const double c_raw = (k - 1 < n_confs) ? (double)confs[k - 1] : 0.0;
+                const double c = std::min(1.0, std::max(1e-6, c_raw));
+                surv[k] = surv[k - 1] * std::pow(c, gamma);
+                util[k] = util[k - 1] + surv[k];
+            }
+            int best_r = max_len;
+            double best_tp = -1.0;
+            for (int r = 1; r <= max_len; ++r) {
+                const int idx = r - 1;
+                const double cost = std::max(1e-3, draft_ms + verify_ms[idx]);
+                const double tp = util[idx] / cost;
+                if (tp > best_tp) { best_tp = tp; best_r = r; }
+            }
+            return best_r;
+        }
+        // Counterfactual fixed-depth throughput estimate in tok/ms, for the auto-disable
+        // comparison: same confidence input, chain run at max_len as before D-cut.
+        double fixed_tp(const float* confs, int n_confs, int max_len) const {
+            if (max_len < 1) return 0.0;
+            double surv = 1.0, util = 1.0;
+            for (int k = 1; k < max_len; ++k) {
+                const double c_raw = (k - 1 < n_confs) ? (double)confs[k - 1] : 0.0;
+                const double c = std::min(1.0, std::max(1e-6, c_raw));
+                surv *= std::pow(c, gamma);
+                util += surv;
+            }
+            return util / std::max(1e-3, draft_ms + verify_ms[max_len - 1]);
+        }
+        void observe(double draft_ms_obs, int verify_r, double verify_ms_obs,
+                     const float* confs, int n_confs, int acc, int max_len) {
+            if (verify_r < 1 || verify_r > 8) return;
+            const int r_idx = verify_r - 1;
+            if (!initialized) {
+                initialized = true;
+                if (draft_ms_obs > 0.1 && draft_ms_obs < 1000.0) draft_ms = draft_ms_obs;
+                const double r_ref = kDCutVerifyRatios[r_idx];
+                if (verify_ms_obs > 0.5 && verify_ms_obs < 5000.0) {
+                    for (int j = 0; j < std::min(max_len, 8); ++j)
+                        verify_ms[j] = std::max(0.5, verify_ms_obs * (kDCutVerifyRatios[j] / r_ref));
+                }
+            } else {
+                const double alpha = 0.25;
+                if (draft_ms_obs > 0.1 && draft_ms_obs < 1000.0)
+                    draft_ms = (1.0 - alpha) * draft_ms + alpha * draft_ms_obs;
+                if (verify_ms_obs > 0.5 && verify_ms_obs < 5000.0) {
+                    verify_ms[r_idx] = (1.0 - alpha) * verify_ms[r_idx] + alpha * verify_ms_obs;
+                    for (int j = r_idx + 1; j < 8; ++j)
+                        if (verify_ms[j] < verify_ms[j - 1] + 0.15) verify_ms[j] = verify_ms[j - 1] + 0.15;
+                    for (int j = r_idx; j > 0; --j)
+                        if (verify_ms[j - 1] > verify_ms[j] - 0.15) verify_ms[j - 1] = std::max(0.5, verify_ms[j] - 0.15);
+                }
+            }
+            // gamma calibration only on windows that ended in a rejection inside the chain:
+            // full-accept windows carry no negative evidence (zig: verify_r > 1 and acc + 1 <= verify_r).
+            if (verify_r > 1 && acc + 1 <= verify_r) {
+                double s = 1.0, pred = 0.0;
+                for (int k = 0; k + 1 < verify_r && k < n_confs; ++k) {
+                    const double c = std::min(1.0, std::max(1e-6, (double)confs[k]));
+                    s *= std::pow(c, gamma);
+                    pred += s;
+                }
+                const double err = std::min(1.0, std::max(-1.0, (pred - (double)acc) / (double)(verify_r - 1)));
+                gamma = std::min(4.0, std::max(0.25, gamma * std::exp(0.08 * err)));
+            }
+        }
+    };
+    static const bool dcut_on = [] {
+        const char* e = std::getenv("INK_SPEC_DCUT");
+        return e && e[0] != '0';
+    }();
+    static const bool dcut_const = std::getenv("INK_SPEC_DCUT_CONST") != nullptr;
+    // Offline per-position acceptance means, verrow-base replay (canonical-evidence.md 2026-12-01):
+    // p(0..3) measured; positions 4+ extrapolate the rising tail at 0.75 (scheme C fallback only).
+    static const float dcut_const_confs[8] = {0.624f, 0.585f, 0.655f, 0.681f, 0.75f, 0.75f, 0.75f, 0.75f};
+    DCutState dcut;
+    if (dcut_on) {
+        fprintf(stderr, "dcut witness: enabled gamma=%.2f conf=%s\n", dcut.gamma,
+                dcut_const ? "const-fallback" : "margin");
+    }
+    // margin -> acceptance confidence: the offline sigmoid fit (mu=13.0, s=8.5).
+    auto dcut_c_from_margin = [](double margin) -> float {
+        return (float)(1.0 / (1.0 + std::exp(-(margin - 13.0) / 8.5)));
     };
     // Rotation cursor for verify-cap oversubscription (per-server, like spec_multi's
     // rr_cursor). Only advances when the cap actually truncates the slot set.
@@ -1956,7 +2087,34 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
             const int spec_nd_rows = verify_row_cap > 0 ? std::min(chain_cap, verify_row_cap - 1) : chain_cap;
             const int max_d = std::min(spec_nd_rows, rq.max_new - rq.generated - 1);
             const double gov_b0 = now_s();
+            const double dcut_draft_t0 = now_s();
             int nd = backend.dspark_draft(rq.slot, rq.next_tok, rq.cur_pos, max_d, draft_ids, derr);
+            // ---- D-cut insertion point (dcut-port-spec.md §3, solo chain only) ----
+            // The draft kernel runs a fixed chain regardless (measured draft_ms already sunk),
+            // so the v1 semantic is: decide how many of the drafted rows to VERIFY. The
+            // emissions are depth-invariant (verify of the trunk rows is an exact greedy
+            // argmax); only the acceptance distribution across cycles changes.
+            float dcut_confs[8] = {};
+            int dcut_nd_drafted = 0;
+            double dcut_draft_ms = 0.0;
+            int dcut_sel = 0;
+            const bool dcut_active = dcut_on && !dcut.disabled;
+            if (dcut_on && nd > 0) {
+                const double wall_ms = (now_s() - dcut_draft_t0) * 1000.0;
+                InkBackend::DraftFeedback fb;
+                backend.dspark_draft_feedback(rq.slot, fb);
+                dcut_draft_ms = fb.gpu_ms > 0.0 ? fb.gpu_ms : wall_ms;
+                dcut_nd_drafted = nd;
+                for (int i = 0; i < nd && i < 8; ++i)
+                    dcut_confs[i] = dcut_const ? dcut_const_confs[i] : dcut_c_from_margin(fb.margins[i]);
+                if (dcut_active) {
+                    const int sel = dcut.select(dcut_confs, nd, nd);
+                    if (sel >= 1 && sel < nd) {
+                        dcut_sel = sel;
+                        nd = sel;
+                    }
+                }
+            }
             if (rowbudget_log && nd > 0) {
                 fprintf(stderr, "[rowbudget] pass=solo slot=%d depth=%d rows=%d cap=%d\n",
                         rq.slot, nd, nd + 1, verify_row_cap);
@@ -1981,6 +2139,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 bool use_amax = !amax_off && backend.supports_greedy_argmax() && rq.s.greedy() && !rq.s.penalties();
                 bool use_cand = !use_amax && cand_ok && backend.supports_candidates() && rq.s.greedy() && !rq.s.penalties();
                 std::string ferr;
+                const double dcut_verify_t0 = now_s();
                 if (use_amax) {
                     use_amax = backend.forward_batch_argmax(batch, amax_ids, ferr);
                     if (!use_amax && !ferr.empty() && backend.last_failure_is_kv_growth()) {
@@ -2077,6 +2236,37 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 // EMAK: one acceptance observation per solo chain-verify pass (drafts only —
                 // the bonus/correction token is trunk output, not a draft decision).
                 emak_update(rq, rq.drafts_accepted - emak_acc0, nd);
+                // ---- D-cut observation (cost table EMA + gamma calibration) and the
+                // shouldDisableD2Gate-pattern auto-fallback: consecutive slow cycles (realized
+                // cost/token worse than the counterfactual fixed-depth estimate) disable the
+                // adaptive cut and fixed depth resumes. Observation continues either way —
+                // the counters belong to the experiment, not the gate.
+                if (dcut_on && dcut_nd_drafted > 0) {
+                    const double vgpu = backend.last_forward_gpu_ms();
+                    const double vwall = (now_s() - dcut_verify_t0) * 1000.0;
+                    const double verify_ms_obs = vgpu > 0.0 ? vgpu : vwall;
+                    const int accepted_drafts = rq.drafts_accepted - emak_acc0;
+                    dcut.observe(dcut_draft_ms, nd, verify_ms_obs,
+                                 dcut_confs, dcut_nd_drafted, accepted_drafts, dcut_nd_drafted);
+                    ++dcut.cycles;
+                    const double realized = (dcut_draft_ms + verify_ms_obs) / (double)std::max(1, accepted);
+                    const double cost_full = 1.0 / std::max(1e-9, dcut.fixed_tp(dcut_confs, dcut_nd_drafted, dcut_nd_drafted));
+                    if (!dcut.disabled) {
+                        if (realized > cost_full) {
+                            if (++dcut.slow_streak >= 3) {
+                                dcut.disabled = true;
+                                fprintf(stderr, "[dcut] auto-disabled after %d consecutive slow cycles (realized %.2f ms/tok vs fixed-est %.2f); fixed depth resumed\n",
+                                        dcut.slow_streak, realized, cost_full);
+                            }
+                        } else {
+                            dcut.slow_streak = 0;
+                        }
+                    }
+                    if (dcut.cycles % 64 == 0) {
+                        fprintf(stderr, "[dcut] depth=%d gamma=%.2f cost=%.1f\n",
+                                nd, dcut.gamma, realized);
+                    }
+                }
                 if (!done) {
                     if (accepted <= nd) {
                         // Rolled back to anchor + accepted tokens

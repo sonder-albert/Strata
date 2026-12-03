@@ -184,6 +184,8 @@ struct InkMetalRunner {
     mtl::Pipeline p_dsp_comb_s1, p_dsp_comb_s2;
     mtl::Pipeline p_dsp_add_bias7, p_dsp_top512, p_dsp_score512_bf16, p_dsp_score512_q8, p_dsp_score512_sk6, p_dsp_score512_red;
     mtl::Pipeline p_dsp_build_meff_q8, p_dsp_meff_argmax_q8, p_dsp_meff_top3_q8, p_dsp_top3_red;
+    // D-cut (INK_SPEC_DCUT=1, spec dcut-port-spec.md): Top-2 chain argmax + margin reduce.
+    mtl::Pipeline p_dsp_meff_argmax2_q8, p_dsp_margin2_red;
     mtl::Pipeline p_dsp_meff_top4_q8, p_dsp_beam4_init_s1, p_dsp_mjoint_beam4_bf16, p_dsp_mjoint_beam4_q8;
     mtl::Pipeline p_dsp_mrnn_beam4, p_dsp_meff_beam4_top2_q8, p_dsp_beam4_select;
     mtl::Pipeline p_vsl_remap;
@@ -200,6 +202,15 @@ struct InkMetalRunner {
         ds.push_back(std::move(d));
     }
     bool use_dspark_meff = false;
+    // D-cut (dcut-port-spec.md §2 scheme A): INK_SPEC_DCUT=1 switches the chain argmax to the
+    // Top-2 variant so every chain step also emits its top1-top2 margin. Off = the classic
+    // Top-1 kernel pair runs, bitwise identical to pre-D-cut.
+    bool use_dcut_margins = [] {
+        const char* e = std::getenv("INK_SPEC_DCUT");
+        return e && e[0] != '0';
+    }();
+    float last_draft_margins[8] = {};
+    double last_draft_gpu_ms = 0.0;
 
     // Limits & capacities
 int max_slots = 1;
@@ -330,6 +341,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
     mtl::Buffer bd_mg, bd_mu, bd_mh, bd_logits, bd_comb;
     mtl::Buffer bd_state, bd_joint, bd_rproj, bd_latent, bd_corr;
     mtl::Buffer bd_tok_chain, bd_part_val, bd_part_idx, bd_cand_val, bd_cand_idx;
+    mtl::Buffer bd_dcut_margin;   // [8] floats, per-step top1-top2 margins (dcut only)
     mtl::Buffer bd_meff_sc, bd_meff_q;
 
     // Metal 4 MPP workspace & optional concatenated FP16 trunk cache (on >= 24 GiB working-set Macs)
@@ -553,6 +565,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         p_dsp_score512_red  = cx->pipeline(lib_dspark, "dspark_score_512_reduce");
         p_dsp_build_meff_q8 = cx->pipeline(lib_dspark, "dspark_build_meff_q8");
         p_dsp_meff_argmax_q8 = cx->pipeline(lib_dspark, "dspark_meff_argmax_q8");
+        p_dsp_meff_argmax2_q8 = cx->pipeline(lib_dspark, "dspark_meff_argmax2_q8");
+        p_dsp_margin2_red    = cx->pipeline(lib_dspark, "dspark_margin2_reduce");
         p_dsp_meff_top3_q8  = cx->pipeline(lib_dspark, "dspark_meff_top3_q8");
         p_dsp_top3_red      = cx->pipeline(lib_dspark, "dspark_top3_reduce");
         p_dsp_meff_top4_q8  = cx->pipeline(lib_dspark, "dspark_meff_top4_q8");
@@ -895,6 +909,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             bd_latent      = cx->alloc(256 * 4);
             bd_corr        = cx->alloc(D * 4);
             bd_tok_chain   = cx->alloc(8 * 4);
+            bd_dcut_margin = cx->alloc(8 * 4);
             bd_cand_val    = cx->alloc(7ul * 512ul * sizeof(float));
             bd_cand_idx    = cx->alloc(7ul * 512ul * sizeof(int32_t));
 
@@ -4357,16 +4372,34 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             if (use_dspark_meff) {
                 const size_t boff = (size_t)(s - 1) * (size_t)V * sizeof(float);
                 mtl::Dispatch dm;
-                dm.p = &p_dsp_meff_argmax_q8;
-                dm.grid[0] = (uint32_t)nparts_meff; dm.tg[0] = 256;
-                dm.args = {mtl::Arg::B(b_logits, boff), mtl::Arg::B(bd_meff_sc), mtl::Arg::B(bd_meff_q),
-                           mtl::Arg::B(bd_latent), mtl::Arg::B(bd_part_val), mtl::Arg::B(bd_part_idx), mtl::Arg::V(V)};
-                ds.push_back(std::move(dm));
-                mtl::Dispatch dr;
-                dr.p = &p_argmax_part; dr.grid[0] = 1; dr.tg[0] = 256;
-                dr.args = {mtl::Arg::B(bd_part_val), mtl::Arg::B(bd_part_idx),
-                           mtl::Arg::B(bd_tok_chain, (size_t)s * 4), mtl::Arg::V(nparts_meff)};
-                ds.push_back(std::move(dr));
+                if (use_dcut_margins) {
+                    // D-cut scheme A: Top-2 partials (stride 2) + margin reduce; the chain id
+                    // comes from the same scan with the same tie-break, so drafting is exact.
+                    // The VSL remap below is orthogonal: it rewrites only the crop-row id, the
+                    // margin (a difference of crop-space values) is unaffected.
+                    dm.p = &p_dsp_meff_argmax2_q8;
+                    dm.grid[0] = (uint32_t)nparts_meff; dm.tg[0] = 256;
+                    dm.args = {mtl::Arg::B(b_logits, boff), mtl::Arg::B(bd_meff_sc), mtl::Arg::B(bd_meff_q),
+                               mtl::Arg::B(bd_latent), mtl::Arg::B(bd_part_val), mtl::Arg::B(bd_part_idx), mtl::Arg::V(V)};
+                    ds.push_back(std::move(dm));
+                    mtl::Dispatch dr;
+                    dr.p = &p_dsp_margin2_red; dr.grid[0] = 1; dr.tg[0] = 256;
+                    dr.args = {mtl::Arg::B(bd_part_val), mtl::Arg::B(bd_part_idx),
+                               mtl::Arg::B(bd_tok_chain, (size_t)s * 4),
+                               mtl::Arg::B(bd_dcut_margin, (size_t)s * 4), mtl::Arg::V(nparts_meff)};
+                    ds.push_back(std::move(dr));
+                } else {
+                    dm.p = &p_dsp_meff_argmax_q8;
+                    dm.grid[0] = (uint32_t)nparts_meff; dm.tg[0] = 256;
+                    dm.args = {mtl::Arg::B(b_logits, boff), mtl::Arg::B(bd_meff_sc), mtl::Arg::B(bd_meff_q),
+                               mtl::Arg::B(bd_latent), mtl::Arg::B(bd_part_val), mtl::Arg::B(bd_part_idx), mtl::Arg::V(V)};
+                    ds.push_back(std::move(dm));
+                    mtl::Dispatch dr;
+                    dr.p = &p_argmax_part; dr.grid[0] = 1; dr.tg[0] = 256;
+                    dr.args = {mtl::Arg::B(bd_part_val), mtl::Arg::B(bd_part_idx),
+                               mtl::Arg::B(bd_tok_chain, (size_t)s * 4), mtl::Arg::V(nparts_meff)};
+                    ds.push_back(std::move(dr));
+                }
                 // crop-row -> original id before the next chain step reads it (embed/markov rows)
                 push_vsl_remap(ds, mtl::Arg::B(bd_tok_chain, (size_t)s * 4), 1);
             } else {
@@ -4390,7 +4423,12 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             }
         }
 
-        cx->run_graph(ds);
+        last_draft_gpu_ms = cx->run_graph(ds) * 1e3;
+        if (use_dcut_margins) {
+            std::memcpy(last_draft_margins, bd_dcut_margin.ptr, 8 * sizeof(float));
+        } else {
+            std::memset(last_draft_margins, 0, sizeof(last_draft_margins));
+        }
         const int32_t* chain = bd_tok_chain.as<int32_t>();
 
         // INK_DRAFTDUMP: dump block inputs/outputs for offline distillation alignment.

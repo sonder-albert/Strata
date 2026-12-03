@@ -181,6 +181,7 @@ public:
     int draft_calls[2] = {};
     bool dspark_enabled() const { return std::getenv("INK_TEST_DSPARK") != nullptr; }
     bool dspark_ready() const override { return dspark_enabled(); }
+    ink2::InkBackend::DraftFeedback dcut_fb[2];
     int dspark_draft(int slot, int32_t anchor_tok, int anchor_pos, int max_draft,
                      int32_t* out, std::string&) override {
         if (!dspark_enabled()) return 0;
@@ -188,12 +189,21 @@ public:
         for (int i = 0; i < max_draft; ++i) {
             r = r * 131 + (i == 0 ? anchor_tok : out[i - 1]);
             out[i] = predict(r);
+            // Deterministic per-step margins for the D-cut harness: spread around the
+            // sigmoid midpoint (mu=13) so chain content moves the chosen depth. Steps
+            // hash the running recurrent state; values cover both tails of the fit.
+            const double h = (double)((r >> 7) % 2000) / 100.0;   // [0, 20)
+            dcut_fb[slot].margins[i] = (float)(h - 2.0);          // [-2, 18)
         }
+        dcut_fb[slot].gpu_ms = 0.0;   // no GPU timing on the mock: serve falls back to wall ms
         const int ordinal = draft_calls[slot]++;
         const std::vector<int>& erratics = erratic_ordinals();
         if (max_draft >= 2 && std::find(erratics.begin(), erratics.end(), ordinal) != erratics.end())
             out[1] += 1;
         return max_draft;
+    }
+    void dspark_draft_feedback(int slot, ink2::InkBackend::DraftFeedback& fb) const override {
+        fb = dcut_fb[slot];
     }
     // Position reset alone is not a faithful model of the real backend's overwrite semantics:
     // the real trunk keeps state per position, so rows fed-then-rolled-back become unobservable

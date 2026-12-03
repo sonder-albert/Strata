@@ -1355,6 +1355,126 @@ class EmakAdaptiveK(unittest.TestCase):
             self.assertIn("pass=solo", err)
 
 
+class DCutAdaptiveDepth(unittest.TestCase):
+    """INK_SPEC_DCUT=1 cost-benefit online verify depth (dcut-port-spec.md, pre-registered
+    2026-12-01 — the solo-chain port of nanoattention's DCutState).
+
+    Depth is scheduling-only: the greedy token stream is identical at every depth, so the
+    bitwise-invariance gate compares the full stream with D-cut off vs on in the SAME erratic
+    scenario (rejected drafts exercise gamma calibration — the only state that feeds back
+    into selection). The functional observables are the stderr witness lines and the depth
+    telemetry: the margin leg must spread depth across the chain window (per-chain margins
+    discriminate), and the INK_SPEC_DCUT_CONST=1 fallback leg (scheme C) must still move its
+    depth as gamma calibrates — a distribution degenerate to one fixed depth would mean the
+    mechanism is dead."""
+
+    SHORT = list(range(30, 50))
+
+    def _spawn(self, env_extra):
+        import os as _os
+        env = dict(_os.environ)
+        env["INK_TEST_DSPARK"] = "1"
+        env["INK_ROWBUDGET_LOG"] = "1"
+        env["INK_TEST_DSPARK_ERRATICS"] = ",".join(str(i) for i in range(0, 200, 3))
+        env.update(env_extra)
+        p = subprocess.Popen([ENGINE], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, env=env)
+        while True:
+            line = p.stdout.readline()
+            if line.startswith("READY "):
+                break
+            if not line:
+                raise AssertionError("engine exited before READY")
+        return p
+
+    def _close(self, p):
+        p.stdin.write("QUIT\n")
+        p.stdin.flush()
+        p.stdin.close()
+        p.wait(timeout=10)
+        err = p.stderr.read()
+        p.stdout.close()
+        p.stderr.close()
+        self.assertEqual(p.returncode, 0, f"engine exit {p.returncode}")
+        return err
+
+    def _gen_solo(self, env_extra, ids, n):
+        p = self._spawn(env_extra)
+        toks, done = [], None
+        p.stdin.write(f"GEN {n} " + ",".join(map(str, ids)) + "\n")
+        p.stdin.flush()
+        while True:
+            line = p.stdout.readline()
+            if not line:
+                break
+            if line.startswith("T "):
+                toks.append(int(line.split()[1]))
+            if line.startswith("DONE "):
+                done = line.strip()
+                break
+        err = self._close(p)
+        return toks, err, done
+
+    @staticmethod
+    def _depths(err):
+        import re as _re
+        return sorted({int(d) for d in _re.findall(r"pass=solo slot=\d+ depth=(\d+)", err)})
+
+    def test_bitwise_stream_identical_on_and_off(self):
+        """The ironclad gate: same erratic scenario, depth varies on one leg and never on the
+        other, the emitted token stream must be byte-identical either way."""
+        t_off, err_off, done_off = self._gen_solo({}, self.SHORT, 400)
+        t_on, err_on, done_on = self._gen_solo({"INK_SPEC_DCUT": "1"}, self.SHORT, 400)
+        self.assertEqual(len(t_off), 400)
+        self.assertEqual(t_off, t_on)
+        # anti-vacuity: the on leg must actually have varied depth
+        self.assertGreater(len(self._depths(err_on)), 1)
+
+    def test_witness_follows_the_env_gate(self):
+        """dcut witness present when on, absent when off and for the explicit =0 spelling;
+        the periodic [dcut] depth=/gamma=/cost= line must fire under the margin leg."""
+        _, err_on, _ = self._gen_solo({"INK_SPEC_DCUT": "1"}, self.SHORT, 400)
+        self.assertIn("dcut witness: enabled", err_on)
+        import re as _re
+        periodic = _re.findall(r"\[dcut\] depth=\d+ gamma=[\d.]+ cost=[\d.]+", err_on)
+        self.assertTrue(periodic, "no periodic [dcut] witness in stderr")
+        _, err_off, _ = self._gen_solo({}, self.SHORT, 12)
+        self.assertNotIn("dcut witness", err_off)
+        self.assertNotIn("[dcut]", err_off)
+        _, err_zero, _ = self._gen_solo({"INK_SPEC_DCUT": "0"}, self.SHORT, 12)
+        self.assertNotIn("dcut witness", err_zero)
+        self.assertNotIn("[dcut]", err_zero)
+
+    def test_margin_leg_depth_distribution_nontrivial(self):
+        """Scheme A discriminative power: per-chain margins must spread the chosen depth
+        across the window — offline replay showed bimodal behaviour (some chains easy,
+        some hard), so a single constant depth here means the confidence input is dead."""
+        t, err, _ = self._gen_solo({"INK_SPEC_DCUT": "1"}, self.SHORT, 400)
+        depths = self._depths(err)
+        self.assertGreaterEqual(len(depths), 2, f"margin leg degenerate to one depth: {depths}")
+        self.assertTrue(any(d < 7 for d in depths), f"margin leg never cuts: {depths}")
+
+    def test_const_fallback_leg_depth_distribution_nontrivial(self):
+        """Scheme C fallback leg: constant per-position confidences, gamma calibration alone
+        moves the depth. Tokens stay bitwise-exact and the depth distribution must not
+        degenerate to the uncut maximum."""
+        t_off, _, _ = self._gen_solo({}, self.SHORT, 400)
+        t_con, err_con, _ = self._gen_solo(
+            {"INK_SPEC_DCUT": "1", "INK_SPEC_DCUT_CONST": "1"}, self.SHORT, 400)
+        self.assertEqual(t_off, t_con)
+        self.assertIn("dcut witness: enabled gamma=1.00 conf=const-fallback", err_con)
+        depths = self._depths(err_con)
+        self.assertTrue(any(d < 7 for d in depths), f"const leg never cuts: {depths}")
+        self.assertGreaterEqual(len(depths), 2, f"const leg degenerate: {depths}")
+
+    def test_emak_cedes_when_dcut_enabled(self):
+        """Spec §6 retirement: INK_SPEC_EMAK=1 + INK_SPEC_DCUT=1 must NOT stack — no EMAK
+        witness line at all (depth belongs to D-cut alone)."""
+        _, err, _ = self._gen_solo({"INK_SPEC_DCUT": "1", "INK_SPEC_EMAK": "1"}, self.SHORT, 40)
+        self.assertNotIn("EMAK witness", err)
+        self.assertIn("dcut witness: enabled", err)
+
+
 class DeferRepair(unittest.TestCase):
     """INK_SPEC_DEFER_REPAIR=1 deferred dsp_ctx repair (the experiment that removes the only
     standalone M=1 weight pass from the spec decode loop).

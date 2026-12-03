@@ -836,6 +836,13 @@ public:
         return n;
     }
 
+    void dspark_draft_feedback(int /*slot*/, DraftFeedback& out) const override {
+        std::memcpy(out.margins, runner_.last_draft_margins, sizeof(out.margins));
+        out.gpu_ms = runner_.last_draft_gpu_ms;
+    }
+
+    double last_forward_gpu_ms() const override { return runner_.last_gpu_ms; }
+
     int dspark_spec_step_greedy(
         int slot,
         int32_t anchor_tok,

@@ -855,6 +855,117 @@ kernel void dspark_meff_argmax_q8(
 }
 
 // ============================================================================
+// 12b. D-cut per-step confidence extraction (spec: docs/inkling-optimization/dcut-port-spec.md)
+//      Identical full-vocab M_eff scan to dspark_meff_argmax_q8, but each partial tracks its
+//      LOCAL Top-2 so the reduce stage can compute the global top1 - top2 margin of every
+//      chain step. Only dispatched when the host enables INK_SPEC_DCUT: the classic Top-1
+//      kernel above stays bitwise untouched for the default configuration.
+// ============================================================================
+
+static inline void dsp_top2i_insert(thread float (&tv)[2], thread int (&ti)[2], float v, int idx) {
+    if (v > tv[1] || (v == tv[1] && idx < ti[1])) {
+        if (v > tv[0] || (v == tv[0] && idx < ti[0])) {
+            tv[1] = tv[0]; ti[1] = ti[0];
+            tv[0] = v; ti[0] = idx;
+        } else {
+            tv[1] = v; ti[1] = idx;
+        }
+    }
+}
+
+// grid (ceil(V / 32), 1, 1), 256 threads -> part_v/part_i hold 2 entries per TG (stride 2).
+// The top1 lane reproduces dspark_meff_argmax_q8 exactly: same scan order, same first-max
+// tie-break by smaller vocab index.
+kernel void dspark_meff_argmax2_q8(
+    device const float* base_row [[buffer(0)]],
+    device const float* meff_sc  [[buffer(1)]],
+    device const char* meff_q    [[buffer(2)]],
+    device const float* latent   [[buffer(3)]],
+    device float* part_v         [[buffer(4)]],  // [ceil(V/32) * 2]
+    device int* part_i           [[buffer(5)]],  // [ceil(V/32) * 2]
+    constant int& V              [[buffer(6)]],
+    uint tg  [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]]) {
+    threadgroup float4 sh_lat[64];
+    threadgroup float sh_v[16];
+    threadgroup int sh_i[16];
+    if (tid < 64u) sh_lat[tid] = ((device const float4*)latent)[tid];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const uint sg = tid >> 5, lane = tid & 31;
+    const int v0 = int(tg) * 32 + int(sg) * 4;
+    float tv[2] = {-1e30f, -1e30f};
+    int   ti[2] = {0, 0};
+    if (v0 < V) {
+        const bool h1 = (v0 + 1) < V, h2 = (v0 + 2) < V, h3 = (v0 + 3) < V;
+        const int l0 = int(lane) * 2, l1 = l0 + 1;
+        const float4 x0 = sh_lat[l0], x1 = sh_lat[l1];
+        device const char4* q0 = (device const char4*)(meff_q + (size_t)v0 * 256);
+        device const char4* q1 = (device const char4*)(meff_q + (size_t)(v0 + (h1 ? 1 : 0)) * 256);
+        device const char4* q2 = (device const char4*)(meff_q + (size_t)(v0 + (h2 ? 2 : 0)) * 256);
+        device const char4* q3 = (device const char4*)(meff_q + (size_t)(v0 + (h3 ? 3 : 0)) * 256);
+        float a0 = dot(float4(q0[l0]), x0) + dot(float4(q0[l1]), x1);
+        float a1 = h1 ? (dot(float4(q1[l0]), x0) + dot(float4(q1[l1]), x1)) : 0.0f;
+        float a2 = h2 ? (dot(float4(q2[l0]), x0) + dot(float4(q2[l1]), x1)) : 0.0f;
+        float a3 = h3 ? (dot(float4(q3[l0]), x0) + dot(float4(q3[l1]), x1)) : 0.0f;
+        dsp_top2i_insert(tv, ti, base_row[v0] + simd_sum(a0) * meff_sc[v0], v0);
+        if (h1) dsp_top2i_insert(tv, ti, base_row[v0 + 1] + simd_sum(a1) * meff_sc[v0 + 1], v0 + 1);
+        if (h2) dsp_top2i_insert(tv, ti, base_row[v0 + 2] + simd_sum(a2) * meff_sc[v0 + 2], v0 + 2);
+        if (h3) dsp_top2i_insert(tv, ti, base_row[v0 + 3] + simd_sum(a3) * meff_sc[v0 + 3], v0 + 3);
+    }
+    if (lane == 0) {
+        sh_v[sg * 2 + 0] = tv[0]; sh_i[sg * 2 + 0] = ti[0];
+        sh_v[sg * 2 + 1] = tv[1]; sh_i[sg * 2 + 1] = ti[1];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0) {
+        float bv[2] = {-1e30f, -1e30f};
+        int   bi[2] = {0, 0};
+        for (int k = 0; k < 16; ++k) dsp_top2i_insert(bv, bi, sh_v[k], sh_i[k]);
+        part_v[tg * 2 + 0] = bv[0]; part_i[tg * 2 + 0] = bi[0];
+        part_v[tg * 2 + 1] = bv[1]; part_i[tg * 2 + 1] = bi[1];
+    }
+}
+
+// Global Top-2 reduce across nparts partial pairs: writes the chain token id AND the
+// top1 - top2 margin for this chain step. 1 TG x 256 threads.
+kernel void dspark_margin2_reduce(
+    device const float* part_v   [[buffer(0)]],  // [nparts * 2]
+    device const int* part_i     [[buffer(1)]],  // [nparts * 2]
+    device int* tok_chain_dst    [[buffer(2)]],  // [1]
+    device float* margin_dst     [[buffer(3)]],  // [1]
+    constant int& nparts         [[buffer(4)]],
+    uint tid [[thread_index_in_threadgroup]]) {
+    threadgroup float sh_v[256 * 2];
+    threadgroup int sh_i[256 * 2];
+    float tv[2] = {-1e30f, -1e30f};
+    int   ti[2] = {0, 0};
+    for (int p = int(tid); p < nparts; p += 256) {
+        dsp_top2i_insert(tv, ti, part_v[p * 2 + 0], part_i[p * 2 + 0]);
+        dsp_top2i_insert(tv, ti, part_v[p * 2 + 1], part_i[p * 2 + 1]);
+    }
+    sh_v[tid * 2 + 0] = tv[0]; sh_i[tid * 2 + 0] = ti[0];
+    sh_v[tid * 2 + 1] = tv[1]; sh_i[tid * 2 + 1] = ti[1];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 128; s > 0; s >>= 1) {
+        if (tid < s) {
+            float bv[2] = {sh_v[tid * 2 + 0], sh_v[tid * 2 + 1]};
+            int   bi[2] = {sh_i[tid * 2 + 0], sh_i[tid * 2 + 1]};
+            const uint o = (tid + s) * 2;
+            dsp_top2i_insert(bv, bi, sh_v[o + 0], sh_i[o + 0]);
+            dsp_top2i_insert(bv, bi, sh_v[o + 1], sh_i[o + 1]);
+            sh_v[tid * 2 + 0] = bv[0]; sh_i[tid * 2 + 0] = bi[0];
+            sh_v[tid * 2 + 1] = bv[1]; sh_i[tid * 2 + 1] = bi[1];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (tid == 0) {
+        tok_chain_dst[0] = sh_i[0];
+        margin_dst[0] = sh_v[0] - sh_v[1];
+    }
+}
+
+// ============================================================================
 // 13. Multi-Branch Tree DSpark Kernels (Exact 0.00000 KLD!)
 //     - Zero extra 3-layer DSpark or unembed compute!
 //     - Single-pass Top-3 extraction over full 200,058 vocab via M_eff (~0.10 ms/step)
