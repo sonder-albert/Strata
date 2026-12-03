@@ -6709,3 +6709,14 @@ canonical 三腿全部 verdict=ok(cov 1.0):
 - 含义固化:Inkling 的 128 experts 是近乎正交的稀疏容量,压缩/合并/共享方向
   在数学上不存在剩余结构。expert 方向唯一剩下的杠杆是**调度层**(batch 内 dedup、
   prefetch、verify 窗口合并读取),不是表示层。
+
+### 同日补 — run9 恢复与 abort 规则修正(监控误杀事件)
+
+1. run9 训练数据健康:reward -1.0→+0.45 单调爬升,cap_hit 0.73→0.0,质量 0.57-0.64 稳定,
+   think_tok 1180→360(变短是训练目标,不是坍塌)。
+2. monitor 的 length-collapse 规则(think<400 即杀)误杀:floor 400 本来就是 reward 的
+   underthink 地板,训练成功时均值会自然逼近。规则已修为 <400 AND r_quality<0.3 联合条件。
+3. 存储周期性 groom:训练中 trainer state(4.35GB/个)只保留最新 resume 点,
+   sampler weights(1.45GB)全留作选拔池。step16/20 state 已删,云端 11.6GB。
+4. 从 step24 trainer state resume(--start-step 24),4 步收尾后 run9mon 自动 harvest
+   (下载 ckpt、best-2 选拔、merge 进 hf-noloop-v2、pack sq10、验收腿自动入队)。
