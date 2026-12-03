@@ -6032,3 +6032,29 @@ LUT 嵌套 where)——**所有索引算术与 torch 链在纸面上完全一致
 移交云端 lane**(kaggle/baidu/modelscope 任一,triton 可用环境):加载真实 w13
 layer-0 tensor,单 kernel 调用对比 maxdiff,二分 nibble/scale/amax 三路输入。
 在修复前 _HAS_TRITON=False 永久有效,代价已量化(torch 链 ~135GB/s vs HBM 理论)。
+
+## 2026-12-03 10:30 — wave53 draft-alignment 判决:Draft-OPD 死刑复核维持,真差距 2.37x,行动序列重排
+
+报告全文 research/wave53-draftalign.md(22K,全部来源分级)。关键判决:
+
+1. **口径修正吃掉 1.9x 假差距**:我们 prefix_run 1.088/7 = tokens/step **2.088**
+   (含 bonus),DFlash2 卡片 4.96 是同口径——真差距 2.37x 不是 4.56x。
+   采样温度差异几乎不影响(top1 概率 0.932 近 one-hot,最优温度 alpha 也只 0.36)
+2. **Draft-OPD 复核维持死刑**:OPD-A mechanism_not_confirmed(induced-context 只掉
+   9% < 30% 阈值)+ q57 ft 全线差于 base + 文献 OPD 增益上限 +2.7~4.6%(27B/125B
+   强 drafter)——在 pos1=0.5 的坏 drafter 上做 OPD 是错误轴上花钱
+3. **P0 最高优先(零训练,半天)**:官方 incoai DFlash2 权重摄入测试——若官方权重
+   在我们引擎也只 ~2.1 tokens/step,**引擎/tap 路径有 bug**,一切训练都是在固化 bug;
+   若官方正常(≥4.2),问题锁定在 distill/repack 链路。** blocker:引擎目前没有
+   DFlash2 block-diffusion 架构的实现**(candidate_selector/two-tap conv/codebook
+   81 个 tensor 与 DSpark 结构完全不同)——P0 前需要先确定最低成本的摄入路径
+   (nanoattention 现成参照 4.64 实测可作为对照环境)
+4. **第一嫌疑(零成本)**:tap provenance——taps4_ctx 取的是 pass-1 还是 final pass?
+   LoopCD probe 实测 pass1→pass3 NLL 1.134→0.174,如果训练/参考期望 final pass
+   而我们喂了 pass-1 或混合,pos1=0.5 就得到完美解释。**这条先查,不烧 GPU**
+5. 重训目标阶梯修正:先达官方 MTP 3.5 tokens/step,再谈 DFlash2 架构升级
+   (+0.95-1.50),OPD 永远最后(+0.1-0.2,branch-parallel)
+
+对 run9/draft 排期的影响:draft 对齐本来就是用户优先级#3(最后做),wave53 给了
+正确的行动序列——**P0/P1 是 GPU-zero 审计,可以在 eval 间隙穿插;训练类全部
+押后在 engram/run9 之后不变**。
