@@ -4,6 +4,33 @@ Updated 2026-11-30 21:50. Standing order: arch mods+adaptation → prompt/trajec
 capture → infra/CB-server → draft alignment (LAST). Local = ai-infra only;
 >20GB train → cloud (Kaggle now, rented platform pending); Muon everywhere.
 
+## 2026-12-03 delta (15:25, loopstress 死锁终审 — 真凶是 pool EBADF 级联,不是引擎)
+
+- **死锁终审(决定性证据链)**:此前归因"loopstress gen4096 死锁"实际是 serve_pool 的
+  自伤级联——`handle_client` 异常路径对**任何连接**无条件 `detach(clean=False)`:引擎重载
+  时 reader 线程关 shim socket → handler recv 抛 EBADF → 异常路径 dirty-detach → **把刚加载的
+  替换引擎杀掉**。证据:15:15:41 日志三连(engine reader exited → client handler error EBADF
+  → detach clean=False → kill 新引擎)+ 引擎 sample 显示主线程在 ServeInput::wait_next 空转
+  (队列空)而 harness 永远等 DONE。已修(EOF 路径同款 ownership guard)。
+- **协议层判决修正**:parallel=1 raw 复现(gen4096/ctx2048)两次干净完成,length-cap 正确发
+  DONE(`DONE r0 1997 … length`)——引擎协议无死锁;真正的 desync 是 pool 杀引擎后 harness 与
+  pool 的三方静默互等。lsrepro 早期 matrix 的混杂数据(rc124 NO-OUTPUT)归因双引擎争抢+本 bug,
+  不作判决依据;A-E 矩阵**无限期搁置**,除非 pooled 模式下死锁重现。
+- **coverage 二次翻案**:loopstress 行用 `finished=False` 而非 `not_run`,编排器把 24 行全空的
+  中止腿算成 coverage 1.0 → adam-step24 loopstress 假阳性 ok(0/24 done!)直接喂向 run9 watcher。
+  已修 coverage 语义、核销三个 loopstress verdict、删除 vacuous 输出+durable 镜像、按 watcher
+  契约文件名(/tmp/loopstress_<tag>.json)重投三腿 prio-0。**血泪纪律再加一条:verdict-grade
+  输出必须核对 done 计数,不能只看文件存在**。
+- **rc=-15 之谜闭环**:memwatch 12-02 后零 kill、orchestrator 无 timeout 日志——历次 TERM 是
+  EBADF 级联后 harness stdin 断裂退出(rc=0)+ 我手工清场 kill 的叠加,不再需要独立解释。
+- **poolfix watcher 已武装**:下一个无 harness 窗口自动重启 pool(detach 修复生效)+
+  orchestrator(coverage 修复生效),然后 loopstress 三腿以正确语义重跑。ifeval-base(541 行)
+  正在跑,窗口预计 30-60min 后。
+- **MoLT/MoLA 判决入库**(research/molt-analysis-2026-12-03.md,Hubble):推理侧零 training-free
+  零件(单遍历解码在 Inkling 反馈接口上数学不成立);训练侧 100B-token CT 差 1-2 个数量级整体关闭;
+  意外收获:Table 3 loop 损失权重对照证明浅/深 pass 质量零和但杠杆可调——loopgate/ctrlgate 训练
+  配方白拿的超参先验;loop forcing 点亮浅 pass 死刑的训练侧出路。
+
 ## 2026-12-03 delta (15:05, duplicate-orchestrator incident + lsrepro halt)
 
 - **双 orchestrator 事故已核销**:orchboundary 重启链把 evalorch 拉起了两次(67670/67716
