@@ -7523,3 +7523,10 @@ canonical n150 boxed 双评分(eval-results 镜像):**strict 0.9333 / lenient-nu
 关键纠正：`forward_batch` 已是单 command buffer + 单次 waitUntilCompleted——**"single-sync"步内早已成立**。T4 真正目标：(a) buffer 内默认 memoryBarrier 的 drain/refill 串行空洞（21% 小 kernel 链）；(b) verify cycle 每轮 2-3 次 host/GPU 往返（每次 ~780µs 固定税）。
 **反证前置**：nano 自家 bench 的 single-sync 无提速（mean_step 4.70→4.64 几乎不变）、mzk"固定行数亏盈相抵"——因此目标函数定为**无依赖 kernel 并发**（verify 边际 8.25→5.7ms/row 字节线是上限）而非零 sync；ctrl/attnproj 链人工优化已梳过，残余 barrier 大部分可能是真依赖——**P0 判平（±2%）即正式关闭整个方向**，防沉没成本。
 分期预注册：P0 去假 barrier（构造 bitwise，T8 total −8% 判胜）→ P1 double-buffer+cycle 级单同步（d2Keep 硬义务落点：argmax/fk/margins 小件 epilogue copy+ping-pong；b_logits 用"fused 才流水线化"规避拷贝）→ P2 early-flush（EFPROF enc/gpu <5% 则整期取消）。timeline_probe（队列 prio 7）数据第一用途=**写代码前先校准 P0 是否值得做**。
+
+## 2026-12-04 eval 编排器运维修正批量入库（一条命令烧 GPU 小时的教训）
+
+1. **编排器死亡时会用内存队列覆盖 /tmp/eval_orch_queue.json**——修剪/重排顺序必须是：先杀编排器进程（确认 ps 无存活）→ 再改快照 → 再重启。反序操作会被静默覆盖（本轮实测两次）。
+2. **A/B harness 双引擎隐患修复**：moefuse_ab/pack_ab/timeline_probe 全部改为 INK_EXE pool-shim 优先——此前 moefuse_ab raw spawn 与 pool resident engine（detach 后存活 10min）构成双权重并存窗口，正是 wired-memory 事故的场景重现。所有新 harness 必须默认走 shim。
+3. **InkSplash 归因 watcher 触发条件修复**：原条件只看 dropdir+进程名，编排器腿间隙会误触发；现加 /tmp/eval_orch_queue.json 空判据，且 run_ab.sh 开头先向 pool 发 quit 退役 resident engine。iswatch 已重启生效。
+4. **队列修剪落地**：tglut（LUT 死胡同）、lcdw02/08（pass 削减死刑）、passprobe-p1/p3（pass 削减死刑）、niah-pf1/pf2（prefill-skip pf1≈pf2 已结案）、重复 dcut 腿、vacuous ifeval-base/speed-mma-ab 重跑全部剔除——**已关闭方向的排队腿必须随判决同步清理，否则 GPU 小时烧在僵尸实验上**。30→17 腿。
