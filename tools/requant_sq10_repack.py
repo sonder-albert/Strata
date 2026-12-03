@@ -351,12 +351,14 @@ def main():
     if snr_stats:
         worst = {}
         mean = {}
+        cnt = {}
         for st in snr_stats:
             for k, v in st.items():
                 worst[k] = min(worst.get(k, 1e9), v)
                 mean[k] = mean.get(k, 0.0) + v
+                cnt[k] = cnt.get(k, 0) + 1
         for k in sorted(worst):
-            print(f'SQNR {k}: worst {worst[k]:.2f} dB, mean {mean[k]/len(snr_stats):.2f} dB', flush=True)
+            print(f'SQNR {k}: worst {worst[k]:.2f} dB, mean {mean[k]/max(1,cnt[k]):.2f} dB (n={cnt[k]})', flush=True)
     print('DONE', args.out, f'{os.path.getsize(args.out)/1e9:.2f} GB', flush=True)
 
 
