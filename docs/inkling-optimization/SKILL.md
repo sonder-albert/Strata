@@ -7272,3 +7272,26 @@ run10 的 correct-only 格式罚项(−0.25)第一次给这两类不同梯度。
   loss 切换作为单变量 arm。
 - **留 run11 设计**:hidden-gate checkpoint 选择协议(每 N 步留出集 greedy 严格不降才保留)
   是四件中价值最高但最重的,必须在 run11 的预注册文档里写死规格后再实施。
+
+## 2026-12-04 03:05 — LoopD/FlashLoop 精读 + writeback kernel 补强 + eval 队列
+
+- **LoopD 集成规格**(research/loopd-integration-spec.md):精读全文后修正两处精度——
+  drafter 读的是 shallow first-loop cache(不是 deep);蒸馏损失 Eq.1 首项 ||p−q||₁=2TV
+  正是接受率上界。**调度消融是全文最有信息量的表:加速一半以上来自 token-tree
+  fallback 调度而非 drafter**。MoE 行宽成本终审(wave28d)意味着"verify block 近免费"
+  在 Inkling 不成立,D-cut cost table 机制复用为 block 宽度校准器。行动序列:
+  ① TV+KL+CE 损失已并入 dspark-v2-onpolicy-design.md(低成本高确定性,已提交);
+  ② fallback 调度中期改造;③ mask diffusion drafting 最高风险最后做。
+- **FlashLoop 判决**(research/flashloop-verdict.md):**预注册级否定,不占实验位**——
+  冗余随 loop 数单调增长而 Inkling R=2 只有最弱的 1→2 transition;"lossless" 是分数级
+  非 bitwise 进不了 verify 路径;KV 压缩不在我们的 DRAM weight-stream 瓶颈上。
+  元结论:社区免训练火力集中在 R≥4 深循环冗余,Inkling 的收益轴不在这条线上。
+- **writeback kernel 补强**:payload 加入 visit-count witness(step0 探针,r_L=1 必须
+  恰好 1 次 final core layer 触发,不符即 SystemExit(3) 拒训)——闭合预注册 vacuous
+  防线的缺口(原只有 grad witness)。kernel.py 已重建,wbpush watchdog 推送时自动生效。
+- **eval 队列新投**:04-efprof-reprobe(INK_EF_PROF encode/gpu 比值重测,stderr 这次
+  落盘 /tmp/efprof_reprobe.stderr——上一腿静默无输出,INK_EARLY_FLUSH 生死仍待定)。
+- **NF4 重quant 失真记录**:writeback 设计复核发现 NVFP4 原生 experts 经 bnb NF4
+  二次量化。风险可控(teacher/student 同 backbone,蒸馏相对量不cancel 失真;
+  部署 LoRA fold 回原生 NVFP4 字节)但已在案:若两臂均败,证伪结论前必须排除
+  NF4 失真混淆——bf16 INK_BF16=1 腿是预留的判别臂(需 A800 80GB,Kaggle 放不下)。
