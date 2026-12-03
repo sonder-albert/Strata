@@ -6376,3 +6376,12 @@ admission 占用率 >0.25 重置)。**有意偏差**:Trevor 的"多 slot 停发�
 - reset_slot 不清 KV 环的安全性依赖"slot 复用必须从 pos 0 完整重 prefill"的上层契约。
 - seeded-sampling identity harness 降级 P1(故障类别结构性不存在);P2 替代:
   wrap 区 deterministic-logit 对比 harness(pos>1025 强制拒绝注入 vs 不注入比 target logits)。
+
+## 2026-12-03 15:20 — TOP5#3 verify 行共享审查关闭:已持有,无 3× 流量浪费
+
+对照 TrevorS 2-8 行 decode kernel 的审查结论:**我们的 MoE 与 dense linear 路径全部已按
+专家/权重共享构建**——ink_moe_gu/dn 按唯一专家 y 分组遍历 (t0,mm≤4) token 块,每个专家
+权重只读一次服务全部路由到它的行;push_linear 在 M=2-8 走 mv/mm8 多行 kernel(注释明确
+bitwise=batch1 的 FP32 activation 语义)。M=4 verify 窗不存在"每行独立读专家"的浪费。
+Trevor 差距(42 vs 113 tok/s)的真正来源排序因此更新:ngram 通道(已移植)>> 融合深度差异
+> 其他,行共享排除。此项关闭,不再排期。
