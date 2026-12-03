@@ -122,6 +122,20 @@ def run_leg(leg, st):
     cov = coverage_of(out, leg.get('planned_n', 1)) if out else (1.0 if rc == 0 else 0.0)
     verdict = 'ok' if (rc == 0 and not aborted and cov >= leg.get('cov_need', 0.95)) else \
               'low-coverage' if (rc == 0 and not aborted) else 'failed'
+    # durable copy: /tmp is purged by macOS after days of uptime (verified loss
+    # 2026-12-03: 11 legs' outputs vanished while dropfiles sat renamed .done).
+    # verdict-relevant jsons get mirrored into the repo-adjacent eval-results/
+    # the moment the leg finishes; /tmp stays the live-write target.
+    if out and os.path.exists(out):
+        try:
+            durable = os.path.join(HOME, 'eval-results')
+            os.makedirs(durable, exist_ok=True)
+            dst = os.path.join(durable, os.path.basename(out))
+            if not os.path.exists(dst) or os.path.getsize(dst) != os.path.getsize(out):
+                import shutil as _sh
+                _sh.copy2(out, dst)
+        except Exception as e:
+            log(f'{name}: durable copy failed (non-fatal): {str(e)[:80]}')
     st['legs'][name] = {'rc': rc, 'verdict': verdict, 'coverage': cov,
                         'wall_s': dt, 'finished_at': time.time(), 'aborted': aborted}
     save_state(st)
