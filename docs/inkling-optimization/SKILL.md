@@ -7312,3 +7312,13 @@ run10 的 correct-only 格式罚项(−0.25)第一次给这两类不同梯度。
      RSI 拆解中最有价值的件,首次引入我们管线。
 - **run12 候选(预登记,不进 run11)**:GSPO loss 单变量 arm(trainer 本来就支持);
   effort-sweep ifeval 免训练实验(若 effort 0.5 治好大半,run11 预期收益需重校准)。
+
+## 2026-12-04 03:55 — Kaggle quota-reset 队列优先级复核(leader 判决,不干预已武装 watchdog)
+
+quota 12-05 reset 后各 watchdog 自动 push,当前顺序:bf16cap → writeback(wbpush)/ fpsolve(fpsolve-push)→ loopgate(kaggle_seq)。
+**复核结论:bf16cap 第一、writeback 第二 不变(正确)**。fp-solve replication 优先级下调理由:
+RSI 拆解(wave56 入库)证实 FP-Solve 的机制前提是原版 ckpt 的 pass-3 不动点,
+与 unbound-noloop 基座**互斥**;其价值仅剩"原版 ckpt 4-pass 稳定性的数值裁决",
+不是当前主路线的阻塞项。**不重新武装**(避免动在产出的 harness),但如果 quota 紧张,
+fp-solve 应该让位给 ctrlgate-v2/engram 重启。engram 训练 12-01 在 step 1220 被实例终止
+(loss 5.6 仍在下降,非收敛)——重启在案,平台=A800 或 Kaggle 余量。
