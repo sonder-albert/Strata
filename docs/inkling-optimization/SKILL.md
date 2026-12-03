@@ -7530,3 +7530,7 @@ canonical n150 boxed 双评分(eval-results 镜像):**strict 0.9333 / lenient-nu
 2. **A/B harness 双引擎隐患修复**：moefuse_ab/pack_ab/timeline_probe 全部改为 INK_EXE pool-shim 优先——此前 moefuse_ab raw spawn 与 pool resident engine（detach 后存活 10min）构成双权重并存窗口，正是 wired-memory 事故的场景重现。所有新 harness 必须默认走 shim。
 3. **InkSplash 归因 watcher 触发条件修复**：原条件只看 dropdir+进程名，编排器腿间隙会误触发；现加 /tmp/eval_orch_queue.json 空判据，且 run_ab.sh 开头先向 pool 发 quit 退役 resident engine。iswatch 已重启生效。
 4. **队列修剪落地**：tglut（LUT 死胡同）、lcdw02/08（pass 削减死刑）、passprobe-p1/p3（pass 削减死刑）、niah-pf1/pf2（prefill-skip pf1≈pf2 已结案）、重复 dcut 腿、vacuous ifeval-base/speed-mma-ab 重跑全部剔除——**已关闭方向的排队腿必须随判决同步清理，否则 GPU 小时烧在僵尸实验上**。30→17 腿。
+
+## 2026-12-04 07:25 — 队列修剪误伤修复：NIAH prefill 门 pf1/pf2 两臂恢复
+
+运维修正第 4 条把 `niah-pf1/niah-pf2` 当作"prefill-skip pf1≈pf2 已结案"的僵尸腿剔除——**这是错误的合并**：结案的是 gsm8k 数学分布上的 pf1-vs-pf2 等价性判决，而 NIAH 是独立的**长上下文检索部署硬门槛**（wave20 的 2913-token 长 prompt 输出仍乱警告未解除）。缺了 pf1/pf2 两臂，单跑 niah-base33 基线无法构成任何判决。已通过 dropdir `81-niah-pf-arms-restore.json` 重新注入两臂（命令/环境与原 80 号文件逐字一致）。纪律补款：**修剪僵尸腿时，"方向已关闭"必须精确到实验的判决域——同一变量的不同 bench 域（gsm8k vs NIAH）是不同判决，不能借一个域的结案去砍另一个域的腿。**
