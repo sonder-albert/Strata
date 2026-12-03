@@ -7388,3 +7388,13 @@ fp-solve 应该让位给 ctrlgate-v2/engram 重启。engram 训练 12-01 在 ste
 - **魔搭**:三实例全部 Stopped——用户点"启动"后被平台自动回收;启动 API 404 + 网页 captcha 门控,不可自动化。ms-vigil4 值守健康,**用户再点一次启动后自动接管**(ctrlgate+engram 续训,NAS checkpoint 不丢)。意外收获:Colab VM 直连 modelscope.cn 60MB/s,权重分发不依赖魔搭实例存活。
 - **Colab**:今晚打通(MCP API 建 T4/cloudflared SSH/torch2.14+cu130/bnb NF4 数值正确/aria2 19.5GB 五分钟)。**核心约束:VM 寿命 12-25 分钟**(今晚死 5 次),跨代自愈已落地——watcher 自动重建+重传+partial resume(每 25 步存断点)。03:34 第 5 代重建成功,流水线 KICKED。这是免费层物理约束,能跑但断续。
 - **Tinker**:在用——run10-format 完成,验收腿排队。
+
+## 2026-12-04 mzk 4× 差距归因(Plato agent,research/mzk-gap-attribution.md)——kernel 魔法神话破除
+
+**核心结论**:megakernel-zoo 的 8ms/token 是**投机摊薄数字**(Track C DSpark+copy merged-verify,M5 Max,B=1)——同引擎非投机实际 13.2ms,natural 文本 5.1ms。同口径对比:**非投机 2.3×、投机 3.0×**,而 M5 Max vs M1 Max 有效带宽差 ~3.5×——差距几乎全部来自硬件带宽,不是 kernel 魔法。
+**方向纠正**:MLX 格式并非更小——mzk 用原生 NVFP4+无损 12-bit trunk 读 5.6GB/token;SQ-10 只读 2.45GB,**我们的字节布局已优 2.3×**。
+**真正可移植的差距**:verify 窗口利用率——他们 16 行 verify expert ~88% 地板利用率,我们边际含 5-9ms/row 串行化空洞。行动优先级:
+1. **P1 verify 空洞治理**(无依赖并发编码+glue 融合+single-sync,目标 verify 边际 8.25→5.7ms/row 物理字节线)——三方独立证据(mzk/nano/moe-tile-gap-analysis)指向同一堵墙,是 infra 线当前最高价值件;
+2. **P3 在线校准 draft 深度**(成本最低先行,上限 ~5%——注意 dcut/EMAK 已实现,剩余增量待评估);
+3. copy merged-verify 获独立消融确认(synthetic 8-12%/natural 25%)——已落地件价值坐实。
+**不要重启**:12-bit 重编码/NVFP4 byte-table LUT/pair-quad tiles——对我们是倒退或死胡同。
