@@ -7483,3 +7483,9 @@ eff05 strict 19.0%/n100(inst 41.1%——与 base 持平,inst 轴也无差异)。
 1. **INK_MOE_SPARSE 已落地**(22b8d0b12,Planck):column-GEMV 逃逸+gu K 拆 2,env 默认 OFF,mock 79/79。**A/B 前置义务**:在役二进制(inkling-mac)必须重建后才能跑 sparse 腿,否则 vacuous——为此部署 screen `binswap`(eval_binary_swapwatch):等 gsm8k-mma-on+speed-mma-ab 两腿 verdict 落地后自动 ninja 重建+strings 验证 kernel 嵌入+释放 hold 里的 36-sparse-gu-ab.json。macOS inode 语义保证在跑进程不受覆盖影响,但**两腿 baseline 必须是同一旧二进制,所以重建必须等 mma 腿完成后**。
 2. **vacuous 防线新例**:leg 写好不等于能跑——INK_MOE_SPARSE=1 在无二进制支持时静默无效果(env 未读路径),这正是"A/B 必须能失败"铁律要防的形态。判定工具:`strings binary | grep kernel_name`(MSL 源码内嵌,可直接验证)。
 3. **Colab bootstrap 悖论修复**(lane_watch.py fp16 跨代续传):VM 寿命 12-25min < fp16 转换 35-40min,此前每代从零开始。转换器输出字节布局确定,rsync --inplace --partial 每周期拉增量到 Mac 端镜像(f16-state/),重建后推回 VM,转换跨代续传。**风控教训复用:不要在 watcher 运行中热改它——重启才生效**(python 启动时加载,编辑于磁盘不影响在跑进程;这次我自己差点犯,已重启两次确认新版生效)。
+
+## 2026-12-04 INK_MOE_MMA 速度 A/B 首判：聚合 wallclock 阴性，默认 OFF 维持；正确性门 gsm8k-mma-on 仍在队列
+
+`speed-mma-ab`(moefuse_ab.py,ENVKEY=INK_MOE_MMA,spec-on solo GEN,6 prompts × gen256):fuseoff wallclock **31.45 tok/s**(cond_acc 0.640)vs fuseon **26.50 tok/s**(cond_acc 0.814),speedup **0.8426×,adopt=false**(eval-results/mma_speed_ab.json)。两腿的 acceptance 明显不同(0.64 vs 0.81)——这正是设计文档 §2.5 预言的**跨 numerics 平面 near-tie 分叉**的实测证据,证明 env 确实到达了代码路径(非 vacuous);但也意味着 wallclock 对比混入了输出流差异,不能当成纯 kernel 速度差。
+**判读纪律**:mma-verify-port-design.md §8 的性能门是"M8 expert 相 TIMELINE 分段 <35ms",本轮 leg 没有 TIMELINE 分段、且 solo verify 行宽分布未审计——**0.84× 是"在当前负载形态下不采用"的判决,不是 MMA 机制的死刑**。机制死刑需要 M8 桶分段证据。当前行动:默认 OFF 不变;gsm8k-mma-on 正确性门(±1.3pp 容忍带)照常排队——若正确性也失败(超出容忍带),MMA 线直接关闭并归档;若正确性通过,是否补 TIMELINE 分段重测取决于 sparse(D2)腿的 readout:D2 若命中,verify 主工况行数被压到 1-2,MMA 的目标工况(M4-8)权重下降,重测优先级降档。
+**教训入库**:速度 A/B 的腿设计必须包含机制级分段(INK_TIMELINE 已植入),否则聚合数字只能判"用/不用",不能判"为什么"——而"为什么"才决定下一步修什么。
