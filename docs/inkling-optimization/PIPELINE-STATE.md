@@ -1206,3 +1206,13 @@ floodgates LoRA)必须用 muon——发射前逐项核对**;Sparrow(constrained-
 - **魔搭保活加固**:gpu_keepalive.py 上线(ms-relay 20eaefc)——平台空闲检测看 GPU 活动,
   CPU-only 下载/建表阶段曾致 2.5h 被杀。配额还剩 19.7h 充足,真正边界=单次 10h 硬限
   +启动滑块必须人工。三实例全 Stopped 等用户点启动。
+
+## 2026-12-03 11:10 判决第一腿落地:dimuon-lo-step28 质量无损且 strict +17pp
+
+- **gsm8k cov1.0 n150**: acc 0.9667 / strict 0.8267 / 37.8 tok/s(16.8min,比之前 2h 腿快得多——
+  unbound 系思考量减半的速度红利真实存在)。对照:base33-sq10 acc 0.94/strict 0.653/40 tok/s。
+  strict +17pp 是 GRPO 格式对齐的直接证据;repack 转码无质量损失判决成立(否则 acc 会掉)。
+- repack rotation 继续:step12/20 诊断包转码中,原始包全部按纪律删除。
+- run9 watcher 梯级修正后在线;dimuon-lo loopstress 腿跑完 + mid/adam 两腿齐即自动点火。
+- dspark-distill zip 下载中(65MB/500MB,后台)。
+- D-cut A/B 腿已入队(30-dcut-speedab),dcut-port-report.md 在仓库根。
