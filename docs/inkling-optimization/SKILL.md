@@ -6081,3 +6081,24 @@ layer-0 tensor,单 kernel 调用对比 maxdiff,二分 nibble/scale/amax 三路�
    8x argmax+commit 每步开销——TPROF 先量一次再决定 d2_gate 类改造
 5. **8 槽默认值重估**:真实流量下可能只有 2.0x 而非 2.63x——4 槽+低 ITL 可能
    是更好默认(vllm-mlx 3B 5并发 1.51x 佐证"槽数不是免费的")
+
+## 2026-12-03 11:00 — tap provenance 第一嫌疑关闭(交叉证据),真嫌疑浮出:fineweb vs self-generated 数据域
+
+wave53-draftalign 的 P1 零成本嫌疑(taps4_ctx 取错 pass)经交叉验证**关闭**:
+- wave19 审计(line ~4448)已确认 INK_TAPDUMP 的 tap 语义与 incoai 训练目标
+  **逐项同一**(层输入/residual stream + final norm)
+- 我们的 tap visits {5,23,41,48} 与 incoai 官方 target_layer_ids=[5,23,41,48]
+  **完全相同**——同一个 fixed-3-pass 模型上的相同 visit 索引意味着 pass 构成
+  按构造一致(pass0=visit6-17, pass1=18-29, pass2=30-41; visit23=layer11 pass1
+  中段, visit41=layer17 pass2 末)。**pass-index 错配不可能存在**
+
+**真嫌疑浮出(数据域错配)**:DFlash 家族配方是 target **自生成**回答上的监督;
+我们的 distill_windows 是**fineweb 人类文本**上 greedy 续写的 tap——drafter 学的是
+"模型如何续写人类文本",部署时要求的是"模型如何续写模型自己的生成"。这是
+数据形式的 exposure mismatch,与 q57 的 i0 退化证据兼容:i0 位置上 draft 读到的
+上下文是 prompt+target 已生成前缀,域偏移直接命中第一位。
+**含义:P1 审计焦点重排**——(1) unembed 低秩等价性 bit 检查;(2) SQ-10 vs bf16
+trunk 的 pos1 差(量化偏移);(3) 重训数据必须是 target self-generated——
+wave53 P2 的数据要求从"建议"升级为"核心嫌疑修复"。
+**P0 官方权重摄入测试的地位不变**——它一票分辨引擎路径 vs 训练数据,
+A800 lane 打通后第一件事(半天,已记录于 wave19 决策)。
