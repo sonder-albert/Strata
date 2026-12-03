@@ -6355,3 +6355,24 @@ admission 占用率 >0.25 重置)。**有意偏差**:Trevor 的"多 slot 停发�
 
 **deviation 纪律**:移植报告中每条"有意不移植"都必须写明理由存在 PIPELINE-STATE,
 防止后续会话把偏差当遗漏"修回去"。
+
+## 2026-12-03 15:00 — SWA ring 终审(Herschel):主模型形式化证明安全,DSpark 一行修复落地
+
+完整报告 research/swa-ring-audit-2026-12-03.md。五问判决:
+1. **写路径安全**:四条写入路径全部 pos%kv_stride 纯函数,不存在 write-head/counter——
+   llama.cpp 19b277a 的故障类别(free-list+隐式写头)结构上不存在。
+2. **读路径安全机制**:按绝对位置 k 遍历 [max(0,qpos-win+1),qpos],行号=k%stride。
+   stale 行排除靠三不变量:循环上界 k≤qpos(未来不可见)、stride≥win(窗口内无别名)、
+   覆盖即退出窗口。**注意事实修正:默认 stride=1088 不是 1024**(win+64 对齐)。
+3. **回滚安全可证**:pos 1021/1022 stale 行不是被 mask,是循环根本不会走到;
+   跨 epoch 别名被 stride-win≥64 ≫ 草稿长度≤8 封死。
+4. **swa_span_cap 是已知边界的正确缓解**(单批并行写自别名),非未爆弹。
+5. **DSpark 唯一真实缺陷已修**:stride==win 零余量,pos≥1025 后被拒回滚重解码第一步
+   context attention 最左列读拒稿 KV,下一步自愈;greedy 验证下正确性不受影响,
+   仅接受率轻微受损。+63 行余量(64 对齐)已提交。
+
+**纪律新增**:
+- STRATA_INK_SWA_RING 手工压到 stride=win 会把主模型退化成 DSpark 同款隐患——禁止。
+- reset_slot 不清 KV 环的安全性依赖"slot 复用必须从 pos 0 完整重 prefill"的上层契约。
+- seeded-sampling identity harness 降级 P1(故障类别结构性不存在);P2 替代:
+  wrap 区 deterministic-logit 对比 harness(pos>1025 强制拒绝注入 vs 不注入比 target logits)。
