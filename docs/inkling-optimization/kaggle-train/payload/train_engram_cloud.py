@@ -948,7 +948,7 @@ def main():
     mat_params = [p for p in adapter.parameters() if p.ndim >= 2]
     vec_params = [p for p in adapter.parameters() if p.ndim < 2]
     muon = Sparrow([{'params': mat_params, 'kind': 'spectral'}], lr=args.lr)
-    adamw = torch.optim.AdamW(vec_params, lr=args.lr * 0.1)
+    adamw = torch.optim.AdamW(vec_params, lr=args.lr * 0.1, weight_decay=0.0)  # WD=0 on 1D/vectors — anti-overfit recipe
 
     tables = load_engram_tables(args.tables)
     tables.bind_multipliers(args.seed_layer)

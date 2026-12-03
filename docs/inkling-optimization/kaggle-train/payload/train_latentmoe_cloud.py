@@ -386,7 +386,7 @@ def main():
     mat = [p for p in params if p.ndim >= 2]
     vec = [p for p in params if p.ndim < 2]
     opt = Sparrow([{'params': mat, 'kind': 'spectral'}], lr=args.lr)
-    opt_vec = torch.optim.AdamW(vec, lr=args.lr * 0.1) if vec else None
+    opt_vec = torch.optim.AdamW(vec, lr=args.lr * 0.1, weight_decay=0.0) if vec else None  # WD=0 on 1D/vectors
     model.train()
 
     rng = np.random.default_rng(0)

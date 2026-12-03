@@ -462,7 +462,7 @@ def main():
     # wave29: Sparrow drop-in replaces plain Muon for matrix params (zero cost,
     # convergence proof via Halpern-iteration framing, arXiv 2611.31513)
     muon = Sparrow([{'params': mat, 'kind': 'spectral'}], lr=args.lr)
-    adamw = torch.optim.AdamW(vec, lr=args.lr * 0.1)
+    adamw = torch.optim.AdamW(vec, lr=args.lr * 0.1, weight_decay=0.0)  # WD=0 on 1D/vectors — anti-overfit recipe
 
     texts = []
     with open(args.data) as f:
