@@ -6444,3 +6444,34 @@ step24-dimuon/step28-adam 诊断腿核销(收敛端点已齐,同 step12 逻辑)�
 **队列丢失事故+修复**: 旧编排器 scan 吃掉 82-ngram-ab 后随重启蒸发(内存队列不在快照里)。
 直接插入持久快照正确优先级位置。**纪律:dropdir 是-at-most-once 语义,重启前必须确认
 快照已持久化新腿——本次起插入操作一律直接写快照**。
+
+## 2026-12-03 16:30 — loopstress"死锁"终审翻案:不是引擎不是pool,是harness的rid前缀硬编码
+
+**终审根因(三层取证闭环,~/dageno-modelbench/freeze-forensics/VERDICT.md)**:
+loopstress_eval 的 rid 是 `p0..p23`,而 gsm8k_eval.serve_batch 写死只认
+`'T r'`/`'DONE r'` 前缀行。引擎全程健康——`sample` 取证主线程干净阻塞在
+`ServeInput::wait_next`(根本没活干),pool 计数器 6437 行 stdout 正常转发。
+harness 把每个 T/DONE 静默丢弃 → refill 永远等不到第一个 DONE → 只提交 13/24
+个 prompt 就在 readline 空转,撞编排器 90min cap(rc=-15)。
+
+**同一 bug 解释全部历史假象**:历次"冻结腿"、vacuous cov=1.00 假阳性、对
+EBADF/争抢/Metal 的过度怀疑。引擎和 Metal 从来无辜。gen4096/ctx2048 也没问题
+——length-cap DONE 本来就会正确发出(raw 对照两次干净完成,当时就是对的)。
+
+**修复(d103296 已推送)**: serve_batch 匹配协议形状 `T <rid> <tok>`/`DONE <rid>`,
+不绑 rid 前缀。修复后首轮:32 条 stdin 转发(>24 = refill 循环激活)、stdout 实时流。
+
+**血泪纪律新增**:
+1. **协议解析必须匹配形状不是前缀字面量**——rid 是调用方命名空间,任何硬编码
+   前缀都是定时炸弹。cb_*/humaneval/expert_trace 里同款 `'T r'` 匹配暂留(它们
+   自己造 rid 用 r%d),但共享 driver 从此通用。
+2. **"冻结"诊断先看双方计数器差**:引擎 wait_next + pool n_stdout 在涨 =
+   消费者问题,不是生产者。sample 主线程 5 秒钟就能定位方向,别先怀疑 GPU。
+3. **一个能沉默丢弃输出的 harness 比崩溃更危险**——崩溃有 rc,静默只有时间成本。
+   今后新 harness 第一行就该 assert 协议回声(发 PING 收 PONG 或 READY 后首条
+   T/DONE 必须可解析)。
+4. HANDS-OFF 纪律重申:16:23 前的历次 rc=-15 里混着人工 kill,但在 rid bug 实锤后
+   全部重新归因——**别再为 harness bug 修引擎**。
+
+**EBADF ownership-guard 修复依然有效且必要**(探针 EOF 杀引擎是独立真 bug,6219 行
+事故链已证实),两病并存,ridi bug 是主犯。
