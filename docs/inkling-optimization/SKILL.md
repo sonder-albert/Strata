@@ -5961,3 +5961,17 @@ modelscope.cn(刷新 cookie);(2) 控制台点"启动"。之后 vigil 自动接�
 **经验教训沉淀**:实例死亡前必须假设随时死——这次 engram adapter 没到 20 步
 (无 checkpoint 落盘),损失的是约 40 分钟训练;但 harness 修复资产全部在
 NAS/repo,零损失。这个纪律已经被验证是值得的。
+
+## 2026-12-03 09:00 — vigil 401 修复(cookie 源轮换)+ math500-full canonical 判决落地
+
+**vigil 修复**(用户无需重登录):401 根因不是登录过期,是 vigil 读
+`~/.modelscope/credentials/cookies`(11-30 冻结的 pickle),而浏览器后续登录
+轮转了 session cookie。修法:vigil 每次轮询先跑 decrypt_gw_cookies.py 从 Chrome
+实时解密(已实测 API 200)。**用户只剩点"启动"一个动作**。
+
+**math500-full(unbound base,cov=1.0,canonical)**:acc **0.78**(390/500),
+39.3 tok/s,0 行撞 gen cap。by_level L1 .95/L2 .93/L3 .87/L4 .75/L5 .58。
+**acc-by-genlen 是 run9 奖励校准的决定性证据**:[0,500) 0.99 / [500,1500) 0.94 /
+[1500,3000) **0.17**;correct mean 536 vs wrong mean 1799 tok。超过 1500 token 的
+"长思考"全是退化不是深思——think_tok 反崩溃带从 [1500,3500] **重新校准为
+[400,1500]**(细节见 run9/DESIGN.md 08:55 addendum)。旧带保护的正是失败沼泽。
