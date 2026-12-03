@@ -365,12 +365,15 @@ def main():
         loss = F.cross_entropy(
             logits.view(-1, logits.shape[-1]), gold.reshape(-1),
             ignore_index=int(inkt.eos_token_id or 0))
+        final_ce = float(loss.detach().item())
+        p1_ce = None
         if args.p1_weight > 0 and 'hidden' in p1_capture:
             h1 = final_norm(p1_capture['hidden'].float())
             lg1 = lm_head(h1).float()
             ce1 = F.cross_entropy(
                 lg1.view(-1, lg1.shape[-1]), gold.reshape(-1),
                 ignore_index=int(inkt.eos_token_id or 0))
+            p1_ce = float(ce1.detach().item())
             loss = (1.0 - args.p1_weight) * loss + args.p1_weight * ce1
             p1_capture.clear()
 
@@ -380,7 +383,10 @@ def main():
         if step % args.eval_every == 0:
             recent = tlosses[-args.eval_every:]
             bmax = bank.bias.abs().max().item()
-            log(f'step {step}: loss {np.mean(recent):.4f} '
+            ce_bits = f' final_ce {final_ce:.4f}'
+            if p1_ce is not None:
+                ce_bits += f' p1_ce {p1_ce:.4f}'
+            log(f'step {step}: loss {np.mean(recent):.4f}{ce_bits} '
                 f'|bias|max {bmax:.4f} kv={"on" if use_kv else "off"}')
 
     patch.close()
