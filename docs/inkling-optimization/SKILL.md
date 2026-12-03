@@ -6631,3 +6631,35 @@ limit reached"。盘点:103.8GB 云端 checkpoint,其中 ~96.5GB 是已死 arm
 3. **今后铁律**:训练启动前必须查 `rc.list_user_checkpoints()` 总量,>50GB 先 groom;
    run5 的 groom_ckpts.sh 循环 poller 已死(其策略只针对 run5w31 路径,不通用)——
    通用 groomer 列入待办,当前用一次性脚本手动执行即可。
+
+## 2026-12-03 18:30 — latentmoe/floodgates 调研综合 + 旧证据交叉核对
+
+报告:research/latentmoe-analysis.md、research/floodgates-analysis.md(均已入库)。
+
+**latentmoe 判决(修正 Poincare 一处过期前提后)**:
+1. 训练侧 latent graft = NO-GO(expert 占 ~77% 参数,latent 化=重训,超预算)——确认。
+2. 免训练转换主分支死,LorExperts 聚类+delta 留窄缝(需 delta 频谱探针)——确认但非优先。
+3. **"跨 3-pass 路由复用未测量"是过期前提**:2026-11-27/28 已两轮实测
+   (INK_TRACE_EXPERTS,修正过 stride bug):跨 pass expert overlap p01=0.66 p02=0.55
+   p12=0.61 /8 ≈ 随机基线 0.5,**pass 间路由基本不相关,跨 pass expert 复用方向已判死,
+   不要再做 INK_ROUTEDUMP**——除非怀疑旧测量本身(两次独立测量、stride bug 已修,
+   可信度高)。
+4. 注意一个深层张力(值得记在案):**跨 pass KV cosine 0.94-0.96 但 expert 路由随机**——
+   表示近乎不变,路由却完全重洗。含义:pass 间的功能分化不在表示层而在 expert 计算层,
+   这同时解释了 (a) KV delta 压缩可行(表示冗余)、(b) expert 复用不可行(计算不冗余)、
+   (c) looped-MoE 的容量本质——同一表示被反复路由到不同 expert 组合做精修。
+
+**floodgates 判决(GO 有条件,排期在 draft 对齐阶段)**:
+1. 零训练多 token draft 机制性不可测(hidden state 跨 pass被整体重写),
+   但 untrained deep-cache agreement 0.9537 + KV 高相关 = deep-KV conditioning 免费成立;
+2. 唯一可行形态 = merged-verify 架构内的 drafter(mask slot 行并入 verify 权重流),
+   参考区间 R=4 Ouro 的 3-6×,不是头条 7.5×;M1 Max 宽行 expert scatter ~15ms/row
+   决定独立 draft pass 不值得;
+3. 训练成本 15-30h 单卡 A800(2-4K steps 冒烟先行),插在 A800 空档,
+   训练配方资产(on-policy 数据、position-decay)与 dspark 复用;
+   成功则 dspark 退役(论文对照 shallow-loop τ 7.0-7.6 碾压 DFlash 4.4-5.1)。
+4. **排期不变:draft 对齐仍是路线最后一步**——架构适配+infra 未完成前不启动。
+
+**nvfp4 PR 证据更新**:sf4trunk-gsm8k-canonical 完成 acc 95.3%/strict 70.7% vs base33
+94.0%/65.3-69.3%(n=150 cov 1.0)——不劣化且 strict 口径略占优,mmlu 已在噪声带内。
+剩 sf4trunk-loopstress 在跑,完成后即具备开 PR 条件。
