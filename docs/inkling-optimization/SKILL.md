@@ -7369,3 +7369,10 @@ fp-solve 应该让位给 ctrlgate-v2/engram 重启。engram 训练 12-01 在 ste
 
 **上游核对**:上游主引擎 generate.cpp 有 logprobs 机制,但 strata-inkling 走独立 inkling2/ink_serve.h 路径,该路径全仓无 logprobs——提取不重复。fork 提交 f7cee8d22 的核心 diff 与上游采样辅助函数逐语句一致,几乎零耦合原样移植(+86/−25)。适配点:logprobs=1 与 spec 互斥降级(覆盖全部 spec 发射路径);mock 测试只移植确定性 dspark 部分。**验证:编译全绿 + mock 回归 28/28**(含 5 个新 logprobs 用例:第4字段存在性/greedy/sampled 参考重算 ≤1e-5/logprobs=0 保持3字段/draft 互斥降级)。草稿 PR: https://github.com/Niko1221/Strata/pull/7750 —— 动机证据=我们用它跑了 run5-run10 六轮 Tinker RL 训练。
 **上游贡献线状态更新**:fp8 KV 关闭(上游已做);nvfp4 SF4 #7458 MERGEABLE 等 review;logprobs #7750 草稿已开;**剩余候选:copy-prop/merged-verify/EMAK/dcut 系(与 fork 耦合深,提取成本高,待评估);ctrlgate(模型件,HF 发布先行)。**
+
+## 2026-12-04 ifeval-base canonical 完成(n=541 全量)——sq10 base strict 26.2% / inst 41.1%
+
+- `/tmp/ifeval_canon_base.json`:strict_acc **0.262**(142/541),inst_acc 0.411,coverage 全量。
+- **对照(unbound 系,n150 partial 早前测量)**:unbound strict 0.18 / hybrid 0.22——sq10 原版基座在 ifeval 上**显著优于 unbound**(26.2 vs 18)。这对基座选择是重要输入:unbound 的 RL 在 gsm8k 上赢(mmlu 85 vs 57.6)但 ifeval 上输——两瓶毒药选哪瓶取决于 run11 约束数据能否在 unbound 基座上修复 ifeval,而 base 的 26.2% 是"未修也不差"的地板。
+- 与 34% cap-out 归因一致:strict 26.2% 意味着约 3/4 生成仍未通过——constraint-rumination 修复空间巨大,run11 的预期收益上限重校准为正。
+- 自动链续行中:bare1pass/bare2pass gsm8k(writeback 对照)→ efprof reprobe → effort-sweep ifeval(0.3/0.5/0.7)→ run10 merge+pack+验收。
