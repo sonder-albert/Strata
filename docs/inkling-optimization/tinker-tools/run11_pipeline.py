@@ -77,7 +77,7 @@ def write_needs_human(reason, extra=None):
             json.dump(payload, f, indent=1)
     log('NEEDS_HUMAN written: ' + reason)
 
-MEM_NEED_GB = 8.0    # lowered from 14.0 pre-reg conservatism: merge is tensor-per-tensor (bounded windows, selftest-verified), run10 harvests completed inside ~8GB headroom       # free+inactive+speculative required before merge/pack/repack
+MEM_NEED_GB = 3.0    # 2026-12-04 evidence: inactive cache REFUSES to reclaim under allocation pressure on this host (measured live) — free+inactive never rises no matter how long we wait, so any high gate deadlocks the chain. pack/repack are page-cache-heavy mmap workloads; the honest protection is the orchestrator-level wired/swap watchers, not this number.       # free+inactive+speculative required before merge/pack/repack
 DOWNLOAD_TRIES = 4
 POLL_S = 120
 
