@@ -8020,6 +8020,7 @@ margin 探针两轮空转(solo+p4 均 0 行)根因:**verrow 只在 merged verify
 - 真正可推理 retrofit 候选是 inference-time 三家:**FlashLoop 2609.29812、LoopKV 2611.04137、LoopVQ 2611.05304**;全部 lossy,必须过质量门。收益场景是长上下文 prefill/parallel serving,不是 M1 Max 单 token decode(权重流主导)。
 - TALA 训练探针的关键旁证:存储压力下模型自发重用 pass-1 KV,但中间 pass 仍有功能贡献——**跨-pass KV 的真实形状是“宽共享分量+窄 per-pass delta”**,训练线目标应从 1× KV 改成 shared+small-delta。
 - 下一步零训练闸门:(1) 用已就位的 `INK_KV_DUMP` 抓 pass1/2/3 K/V,测 pass1 冻结低秩基重建 pass3 误差(<10-20% 则 LoopKV/LoopVQ 立项,否则关闭);(2) pass2/3 强读 pass1 KV 的 ablation 行为验证。
+- **既有探针已经部分回答该闸门(防止重复测量)**:`/tmp/kvdump_xpass` 修正配对结果 L11 full K p0→p2 cos=0.918、resid_var_ratio=0.156,但 V p0→p2 cos=0.736、resid=0.443;SWA L6 K p0→p1 cos 仅 0.553,resid=0.668。pass 轴奇异谱先前测得 sv_top1_share≈0.51-0.55,不可坍缩。结论修正为:**跨-pass KV 冗余只集中在 global/full-attention 层的 K 分量,V 与 SWA 层不具备宽共享条件**;LoopKV/LoopVQ 若做只能是 global-K selective retrofit,不是全 KV 压缩方案。训练-free pass-KV 复用 ablation 仍未做,保留为行为验证。
 
 ### 社区 post-train/weight-edit(详版 `research/wave60-community-posttrain.md`)
 - **raspy135 noloop v2 是首选验收对象**:attention-only 编辑(126 tensors,experts/ctrl 冻结,|ΔW|/|W|≈0.44%),直接回答 run11 “奖励收尾伤深度”的缺陷;可逐 tensor 审计,但训练过程不可复现,定位为可验证黑盒权重编辑。对照必须是 unbound-v3,math500 L5 是判别门。
