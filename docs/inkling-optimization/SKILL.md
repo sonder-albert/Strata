@@ -8208,3 +8208,7 @@ Mill 交付:新文件 `ink_timeline.h`(frame 模型,tl_run_graph 包装器自动
 ## 2026-12-05 07:15 — run12-gsm8k 首腿出分: strict 94.0% cov 1.00(leader 日志)
 
 `run12-constraints-step16` gsm8k(n150, cov=1.00):**strict 94.0% / number 95.3%**,36.8 tok/s。对照:run11-step16 strict 94.7%、run10-step12 93.3%(同 protocol)。run12 在 gsm8k 上守住 run11 水平(差 0.7pp 在 n150 噪声内),**发布裁决等 ifeval/loopstress 两腿**——ifeval 才是 run11→run12 的判别场(termination pathology 修复目标)。prime-prod-step30 验收腿在队列位置 13 后。
+
+## 2026-12-05 07:45 — Sparrow 优化器核查:对 D 臂无意义,Muon 维持(Kuhn,leader 日志)
+
+详版 `research/sparrow-optimizer-audit.md`。判决:**depth-KV D 臂 qkvo 解冻继续用 Muon,不需要对照实验**——Sparrow(arXiv 2611.31513)对注意力 W_Q/K/V/O 的更新规则与 Muon **逐位相同**(只有谱约束),差异只在 SwiGLU W_g/W_v(行+谱双约束)和门控 W_a。换 Sparrow = 给同一算法换 import 名。实证规模仅 nanoGPT 字符级(4 层 d=128),仓库 10 天 0 star 无 license。落地要点更新:D 臂 Muon 实现必须带 Moonlight(2502.16982,5.7T tokens 级验证)的两件事——weight decay + update scale 校准;极分解求解器用 Polar Express。**重新开案时机**:engram/latentmoe 动 MLP(SwiGLU)解冻时、或社区独立复现出现时——届时单文件 drop-in 成本极低。engram/latentmoe 训练设计届时必须先读这份审计。
