@@ -16,7 +16,7 @@ plus i-depth curve — direct input to the D-cut long-context go/no-go.
 
 Usage: dcut_longctx_collect.py --out /tmp/dcut_longctx.json [--lengths 1024,1536,2048] [--gen 256]
 """
-import argparse, json, os, subprocess, sys, time
+import argparse, json, os, select, subprocess, sys, time
 
 import gpu_lock
 
@@ -52,34 +52,65 @@ def serve_collect(cases, out_verrow, gen=256, parallel=4, timecap=2400):
     _gpu_lock_obj = gpu_lock.acquire()
     try:
         p = subprocess.Popen(cli, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=err, text=True, env=env)
+                             stderr=err, env=env, bufsize=0)
         t0 = time.time()
+        # Harness standard mode (see fg_probe_run.py for the full postmortem):
+        # raw-fd select reads with REAL deadlines — blocking readline made every
+        # timeout dead code; GENERATE <rid> pipelined dispatch — solo GEN pins
+        # slot 0 and serial dispatch keeps n_active == 1, so merged verify (the
+        # verrow rows' ride) NEVER composes and the leg silently produces nothing.
+        _rbuf = b''
+        def read_line(deadline_s, what):
+            nonlocal _rbuf
+            t_end = time.time() + deadline_s
+            while time.time() < t_end:
+                if b'\n' in _rbuf:
+                    line, _rbuf = _rbuf.split(b'\n', 1)
+                    return line.decode(errors='replace') + '\n'
+                if p.poll() is not None:
+                    raise RuntimeError('%s: engine/shim exited rc=%s (see %s)'
+                                       % (what, p.returncode, out_verrow + '.stderr.log'))
+                r, _, _ = select.select([p.stdout.fileno()], [], [], min(5.0, max(0.5, t_end - time.time())))
+                if r:
+                    chunk = os.read(p.stdout.fileno(), 65536)
+                    if not chunk:
+                        raise RuntimeError('%s: stdout EOF (shim/pool dropped the session)' % what)
+                    _rbuf += chunk
+            return None
         while True:
-            line = p.stdout.readline()
-            if not line:
-                raise RuntimeError('engine died before READY')
+            line = read_line(600 - (time.time() - t0), 'READY wait')
+            if line is None:
+                raise RuntimeError('READY timeout after %.0fs — shim/pool handshake wedged' % (time.time() - t0))
             if line.startswith('READY '):
                 break
-            if time.time() - t0 > 600:
-                raise RuntimeError('READY timeout')
         done = 0
         t_start = time.time()
-        for idx, (ids, _) in enumerate(cases):
-            p.stdin.write('GEN %d %s\n' % (gen, ','.join(map(str, ids))))
-            p.stdin.flush()
-            tq = time.time()
-            while True:
-                line = p.stdout.readline()
-                if not line:
-                    break
-                if line.startswith('DONE '):
-                    done += 1
-                    break
-                if time.time() - tq > 300 or time.time() - t_start > timecap:
-                    break
-            if time.time() - t_start > timecap:
+        next_dispatch = 0
+        inflight = 0
+        noise_budget = 6
+        while done < len(cases):
+            while next_dispatch < len(cases) and inflight < parallel:
+                ids = cases[next_dispatch][0]
+                p.stdin.write(('GENERATE r%d %d temperature=0 %s\n' % (next_dispatch, gen, ','.join(map(str, ids)))).encode())
+                p.stdin.flush()
+                next_dispatch += 1
+                inflight += 1
+            line = read_line(300, 'pipelined DONE wait (done=%d inflight=%d)' % (done, inflight))
+            if line is None:
+                print('[dcut-longctx] STALL: no output in 300s with %d in flight — aborting' % inflight, flush=True)
                 break
-        p.stdin.write('QUIT\n')
+            if line.startswith('DONE '):
+                done += 1
+                inflight -= 1
+            elif line.startswith(('ERR', 'err')):
+                raise RuntimeError('engine rejected the request: %s' % line.strip())
+            elif noise_budget > 0 and not line.startswith('T '):
+                noise_budget -= 1
+                print('[dcut-longctx] noise: %s' % line.strip()[:120], flush=True)
+            if time.time() - t_start > timecap:
+                print('[dcut-longctx] timecap hit at %d/%d DONE' % (done, len(cases)), flush=True)
+                break
+        p.stdin.write(b'QUIT\n')
         p.stdin.flush()
         try:
             p.wait(timeout=20)
