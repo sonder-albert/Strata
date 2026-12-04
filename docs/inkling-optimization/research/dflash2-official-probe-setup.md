@@ -54,11 +54,12 @@ wave53 P0 的判据写作 "mean_step ≥ 4.2、pos1 ≥ 0.85",参照 nanoattenti
 
 ```bash
 cd ~/dageno-modelbench/strata-fork
-python3 tools/gpurun.py --name dflash2-p0 --cap-minutes 90 -- \
+python3 tools/gpurun.py --name dflash2-p0 --cap-minutes 90 --no-lock -- \
   python3 tools/dflash2_official_probe.py \
     --out /tmp/dflash2_p0.json --n-rounds 2 --gen 300 --legs distilled,official,embedded
 ```
 
+- `--no-lock` 是必须的：probe 内部每腿自行 `gpu_lock.acquire()`(与 eval 队列在腿间公平轮换),gpurun 再持锁会自等死锁——verrow_chain.sh 已建立的同款模式。
 - 预估时长：每腿 10 请求 × 300 token,parallel 4，单腿 ~10-20 分钟，三腿 30-60 分钟含加载。
 - 验收附加检查：`jq '.legs[].stderr_tail' /tmp/dflash2_p0.json | grep dspark=54`——确认 drafting 真实激活(vacuity 门，q13/q47 教训)。
 - 结果处置：**ENGINE-CLEAN → 进 P1 tap 审计(蒸馏链);ENGINE-FAULTY → 停 draft 训练线，引擎 tap/verify 排查升为 P0;GRAY → 先做 wave53 P1.5 的 SQ10-vs-bf16 对照再分流**。
