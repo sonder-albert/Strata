@@ -8011,3 +8011,29 @@ margin 探针两轮空转(solo+p4 均 0 行)根因:**verrow 只在 merged verify
 
 ### eval 队列裁决
 - `neartie-collect` verrow 探针腿已属废弃路线(verrow 只在 merged verify 多槽并发 emit,solo/串行结构性 0 行);不应再占用发布候选前的 GPU。处理方式:不重启当前 `mmlu-ctrlgate` 腿;在腿边界修剪队列或注入取消标记,优先让 traj-harvest 与 run12 验收前进。
+
+
+## 2026-12-05 01:55 — wave60 三线侦察入库 + parallel speculative 修复预注册(leader 日志)
+
+### TALA/MoLT/跨-pass KV 记忆(详版 `research/wave60-tala-molt-kvmemory.md`)
+- **TALA Base+Stage 与 MoLT/U-MoLT 都不是现有 checkpoint 的 retrofit**:核心表示由训练塑造;MoLT-KV 的 embedding restart+strict-prefix 与 Inkling residual feedback/message gates 直接冲突。Qwen3.5-0.8B 续训证明“适配可行”但代价 100B token,近期不做。
+- 真正可推理 retrofit 候选是 inference-time 三家:**FlashLoop 2609.29812、LoopKV 2611.04137、LoopVQ 2611.05304**;全部 lossy,必须过质量门。收益场景是长上下文 prefill/parallel serving,不是 M1 Max 单 token decode(权重流主导)。
+- TALA 训练探针的关键旁证:存储压力下模型自发重用 pass-1 KV,但中间 pass 仍有功能贡献——**跨-pass KV 的真实形状是“宽共享分量+窄 per-pass delta”**,训练线目标应从 1× KV 改成 shared+small-delta。
+- 下一步零训练闸门:(1) 用已就位的 `INK_KV_DUMP` 抓 pass1/2/3 K/V,测 pass1 冻结低秩基重建 pass3 误差(<10-20% 则 LoopKV/LoopVQ 立项,否则关闭);(2) pass2/3 强读 pass1 KV 的 ablation 行为验证。
+
+### 社区 post-train/weight-edit(详版 `research/wave60-community-posttrain.md`)
+- **raspy135 noloop v2 是首选验收对象**:attention-only 编辑(126 tensors,experts/ctrl 冻结,|ΔW|/|W|≈0.44%),直接回答 run11 “奖励收尾伤深度”的缺陷;可逐 tensor 审计,但训练过程不可复现,定位为可验证黑盒权重编辑。对照必须是 unbound-v3,math500 L5 是判别门。
+- **nokeep Prime v1.1 只作天花板标定**:追平=复刻完成,差距=剂量差(我们 30 步 vs 官方 80 步)。方法入库:stochastic-rounding 合并、行为门全过中变化最小者、Tinker-hosted 未合并复核。
+- 明确排除:Verre 人格路线(零量化评测)、EXL3/TensorFold 工件(引擎不兼容;方法论 float64 Top-KLD/student-aligned drafter 入库)、rse_looper(可变 pass 正交,但 L17 符号翻转→memory-gate 塌缩假说并入 wave52 READOUT 欠账)。
+
+### parallel=4 speculative 倒挂根因(详版 `research/parallel-spec-inversion-audit.md`)
+- **判决:配置性事故,不是架构死刑。** tier 表 `t{4,4,2,1}` 在 n_spec≥4 选 depth-1;depth-1 使 verify 宽度 4→8 行但每槽每 cycle 最多 +1 token,且 yield 与 acceptance 无关(修复 forward 的延续 token 精确替代全接 bonus),在 M1 Max 成本结构下数学上无盈利构造。
+- 放大器:partial-accept repair 是逐槽串行完整 M=1 前向(~25-32ms/次);draft 逐槽独立 run_graph 的固定成本与链深几乎无关(meff unembed 一次摊付 7 行),压浅只是摧毁固定 draft 税摊薄。
+- 重要解剖:parallel=4 与 solo 不是同一路径——`spec_batch` 默认 ON 压制 `spec_multi`,多槽永远 merged chain verify,fused tree 只在 n_active=1 可达。
+- **修复预注册**:`INK_SPEC_NDT=4,4,3,2` 第一补丁(env 零代码 A/B;合入形式 ink_serve.h:2615 `{4,4,2,1}`→`{4,4,3,2}`);随后同 harness 验证 `INK_SPEC_DEFER_REPAIR=1`(唯一不依赖成本表形状也恒正的单项)。明确不做 verify+prefill 行合并、不优先按槽禁用 speculation、不做 allocation/recompute。
+- 已排队 eval dropdir `46-parallel-spec-inversion.json`:两臂 parallel=4 byteident harness;先 tier A/B,再叠 defer-repair。`43-mainstream-run10-step16-restore.json` 已恢复到 run12 验收后,用于发布候选 mainstream 对照。
+
+### eval 队列恢复事故(诚实记录)
+- 01:39 leg-boundary 修剪 watcher 因 substring 误触发,导致第一轮 `mmlu-ctrlgate` 被中断(约 82min GPU 作废);随后恢复脚本 heredoc 自匹配又自杀一次。最终 01:40 队列已恢复到 11 条有效腿,探针垃圾尾巴清掉,`mmlu-ctrlgate` 重新开始。
+- 已人工核验标 ok,防止重启无限重跑:fg-probe CLOSED、dcut-longctx NO-DECAY、dflash2 fixedengine GRAY、ENGINE-FAULTY byteident 两腿、dsparkdistill v1 回归、dcut-costscan 两腿 artifact。
+- 操作教训入库:编排器 leg-boundary 操作必须基于“完成 marker 首次出现时间”而不是 substring 任意出现;pid 扫描不得匹配正在执行的 shell/heredoc 自身。
