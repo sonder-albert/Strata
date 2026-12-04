@@ -7952,3 +7952,23 @@ margin 探针两轮空转(solo+p4 均 0 行)根因:**verrow 只在 merged verify
 | mmlu n500 | **57.2%** | 86.6% | 81.8% |
 
 - run 系相对 base 提升 +24-29pp,量级健康;run11 较 run10 的 -4.8pp 与 math500 L5 塌方同向——run11/12 家族"思考缩短"在难题上确实失分。发布候选裁决继续等 run12 三腿+mmlu-unbound-v3。
+
+
+## 2026-12-04 23:35 — 管线健康快照(leader 日志,夜航交接)
+
+### 死亡/停滞管道
+1. **tables build 停滞 6/16**:Colab lane 自 12-02 死亡(supervisor 不存活,VM 一直"service unavailable"),fp16 转换中止于 table06;shard4 aria2 下载未完成(rc=7,31.6GB 文件不完整)。engram kernel 有 15min in-kernel fallback,**不阻塞 12-05 点火**;恢复选项:(a) 本地 CPU 转换(慢但稳);(b) 放弃 tables dataset 挂载直接吃 fallback 税。裁决:暂不投入,先吃 fallback。
+2. **Tinker Prime 训练 step 15 停滞 30min+**:监控进程活着但 rewards 停在 step15。可能原因:免费层 throttle 长排队(预期内)或 sampler 卡死。不干预——监控有 fatal 检测,等它自己恢复或报错。
+
+### 活管道
+- eval 队列:mmlu-unbound-v3 在跑;run12 验收三腿(gsm8k/ifeval/loopstress,prio 42)→ ifeval-base 尾巴排队。
+- ckptbig 19.5GB 上传继续(ETA ~23:40+);upload_queue 进程活着。
+- Kaggle sequencer 15-20min 重试中,quota reset(推测 ~12-05 08:00 台北)自动点火:v2 → engram。
+- byteident/ENGINE-FAULTY 已关闭;byteident-solo/fixedengine margin 探针路线已废弃(结构性 0 行),判别证据链完整入库。
+
+### 明早检查单(08:00-09:00)
+1. eval 队列 run12 三腿出分 → 发布候选裁决(ifeval ≥40.35% 换 run12)+ 填 report_table_fill。
+2. Kaggle push 是否成功(看 push.log 是否出现 "V2 PUSHED OK");成功后 10min 内 fetch 日志过死亡点(v2 看 [weights] load OK+step20;engram 看 hit-rate gate)。
+3. ckptbig 上传完成 → engram raw-nvfp4 挂载生效(sync 双向会自动重加)。
+4. Tinker Prime 30 步是否完成 → best-k 合并(stochastic rounding)→ 是否值得本地 canonical eval。
+5. mmlu-unbound-v3 出分 → "以后都用 unbound"决策量化。
