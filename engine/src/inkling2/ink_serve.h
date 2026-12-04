@@ -726,6 +726,7 @@ struct ActiveReq {
     std::vector<int32_t> cached_prefix;       // tokens currently resident in slot KV
     std::vector<int32_t> prompt_ckpt_prefix;  // prompt-end checkpoint prefix saved before generation (#6627)
     int reused_tokens = 0;                    // prefix tokens reused for this request
+    int pfx_hit_tokens = 0;                   // tokens this admission reused from the cross-slot cache (0: none/off-lineage)
     std::vector<int32_t> shared_prefix;
     int pin = 0;
     bool shared_pending = false;
@@ -994,12 +995,14 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                      "{\"ts\":%.3f,\"req_id\":\"%s\",\"slot\":%d,\"reason\":\"%s\","
                      "\"prompt_len\":%d,\"generated\":%d,\"prompt_ms\":%.1f,\"decode_ms\":%.1f,"
                      "\"reused\":%d,\"drafts_offered\":%d,\"drafts_accepted\":%d,"
+                     "\"pfx_hit\":%d,"
                      "\"drafts_offered_copy\":%d,\"drafts_accepted_copy\":%d,"
                      "\"drafts_offered_ng\":%d,\"drafts_accepted_ng\":%d,"
                      "\"temp\":%.4f,\"top_p\":%.4f,\"top_k\":%d,\"min_p\":%.4f,\"rep\":%.4f,\"seed\":%llu,",
                      now_s(), rq.req_id.c_str(), rq.slot, reason,
                      rq.prompt_len, rq.generated, rq.prompt_ms, dec_ms,
                      rq.reused_tokens, rq.drafts_offered, rq.drafts_accepted,
+                     rq.pfx_hit_tokens,
                      rq.drafts_offered_copy, rq.drafts_accepted_copy,
                      rq.drafts_offered_ng, rq.drafts_accepted_ng,
                      (double)rq.s.temperature, (double)rq.s.top_p, rq.s.top_k, (double)rq.s.min_p,
@@ -1028,18 +1031,33 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
     std::vector<PfxEntry> pfx_entries;
     uint64_t pfx_clock = 0;
     size_t pfx_bytes = 0;
-    size_t pfx_hits = 0, pfx_saves = 0, pfx_bytes_saved = 0;
+    // hit-rate evidence counters (the cut-4 gate): hits/misses count ADMISSIONS that
+    // consulted the cache (never same-slot lineage reuse), partial-hit tracks the
+    // token reuse depth so TTFT attribution is arithmetic, not inference.
+    size_t pfx_hits = 0, pfx_misses = 0, pfx_saves = 0, pfx_evicts = 0;
+    size_t pfx_tokens_saved = 0, pfx_bytes_saved = 0;
     static const bool pfx_on = [] {
+        // Default OFF: INK_PREFIX_CACHE=1 enables the cross-slot content-addressed
+        // cache. With the gate off every admission byte-stream is identical to the
+        // pre-cut-4 engine — this is the A/B control arm, so no implicit opt-in.
         const char* e = std::getenv("INK_PREFIX_CACHE");
-        return !(e && e[0] == '0');
+        return e && e[0] != '0';
     }();
     static const int pfx_block = [] {
-        const char* e = std::getenv("INK_PFX_BLOCK");
+        // INK_PREFIX_CACHE_BLOCK is the documented knob; INK_PFX_BLOCK stays as the
+        // alias the existing test harness and bench scripts already set.
+        const char* e = std::getenv("INK_PREFIX_CACHE_BLOCK");
+        if (!e || !*e) e = std::getenv("INK_PFX_BLOCK");
         return (e && *e) ? std::max(64, std::atoi(e)) : 512;
     }();
     static const size_t pfx_budget = [] {
+        // INK_TEST_PFX_BUDGET_BYTES: test-only byte-granular override (the production knob is
+        // MB-granular and can never express the 2-entry budgets the eviction tests need).
+        if (const char* t = std::getenv("INK_TEST_PFX_BUDGET_BYTES")) {
+            if (*t) return (size_t)std::atoll(t);
+        }
         const char* e = std::getenv("INK_PFX_BUDGET_MB");
-        return ((e && *e) ? (size_t)std::atoi(e) : (size_t)512) * 1048576ull;
+        return (size_t)(((e && *e) ? (size_t)std::atoi(e) : (size_t)512) * 1048576ull);
     }();
     auto pfx_hash = [](const std::vector<int32_t>& ids, int n) {
         uint64_t h = 1469598103934665603ull;
@@ -1066,6 +1084,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 if (pfx_entries[i].last_use < pfx_entries[victim].last_use) victim = i;
             pfx_bytes -= pfx_entries[victim].blob.size();
             pfx_entries.erase(pfx_entries.begin() + victim);
+            ++pfx_evicts;
         }
     };
     auto pfx_lookup = [&](const std::vector<int32_t>& ids) -> int {
@@ -1081,6 +1100,11 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         }
         return best;
     };
+
+    if (pfx_on) {
+        fprintf(stderr, "[ink-serve] prefix cache witness: enabled block=%d budget=%zuB\n",
+                pfx_block, pfx_budget);
+    }
 
     auto prepare_req = [&](const ParsedGen& pg, ActiveReq& rq, std::string& err) -> bool {
         rq.active = true;
@@ -1116,6 +1140,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         rq.ng_used = false;
         rq.drafts_offered_ng = 0;
         rq.drafts_accepted_ng = 0;
+        rq.pfx_hit_tokens = 0;
         rq.t_start = now_s();
         rq.prompt_ms = 0.0;
         rq.decode_t0 = 0.0;
@@ -1228,6 +1253,10 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         // cache covers fresh conversations sharing a system prompt / long instructions.
         if (reuse == 0 && pg.images.empty()) {
             const int hit = pfx_lookup(rq.prompt_ids);
+            // Hit/miss accounting: only admissions whose prompt can reach the first block
+            // boundary are eligible — shorter prompts have nothing to hit by construction
+            // and would swamp the hit-rate the cut-4 gate reads.
+            const bool eligible = pfx_on && rq.prompt_len >= pfx_block;
             if (hit >= 0) {
                 auto& ent = pfx_entries[hit];
                 backend.reset_slot(rq.slot);
@@ -1238,9 +1267,15 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                     reuse = ent.boundary;
                     ent.last_use = ++pfx_clock;
                     ++pfx_hits;
+                    pfx_tokens_saved += ent.boundary;
                     pfx_bytes_saved += ent.blob.size();
                     rq.cached_prefix.assign(ent.ids.begin(), ent.ids.end());
+                    rq.pfx_hit_tokens = ent.boundary;
+                } else if (eligible) {
+                    ++pfx_misses;
                 }
+            } else if (eligible) {
+                ++pfx_misses;
             }
         }
         if (reuse == 0) {
@@ -1438,10 +1473,12 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         }
         if (line == "STATS") {
             auto st = backend.stats();
-            proto("STATS active_slots=%d max_slots=%d vram_experts=%zu ram_experts=%zu total_experts=%zu kv=%s expert_selections=%llu expert_misses=%llu",
+            proto("STATS active_slots=%d max_slots=%d vram_experts=%zu ram_experts=%zu total_experts=%zu kv=%s expert_selections=%llu expert_misses=%llu pfx_hits=%zu pfx_misses=%zu pfx_saves=%zu pfx_evicts=%zu pfx_tokens_saved=%zu pfx_entries=%zu pfx_bytes=%zu",
                   st.active_slots, st.max_slots, st.vram_experts_loaded, st.ram_experts_loaded, st.total_experts,
                   st.kv_dtype == KvDtype::FP8_E4M3 ? "fp8" : "fp16",
-                  (unsigned long long)st.expert_selections, (unsigned long long)st.expert_misses);
+                  (unsigned long long)st.expert_selections, (unsigned long long)st.expert_misses,
+                  pfx_hits, pfx_misses, pfx_saves, pfx_evicts, pfx_tokens_saved,
+                  pfx_entries.size(), pfx_bytes);
             return true;
         }
         if (line == "STOP") {

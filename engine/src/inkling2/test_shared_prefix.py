@@ -1182,7 +1182,7 @@ class PrefixCache(unittest.TestCase):
     non-aligned overlap must NOT resume (cross-attention correctness)."""
 
     def setUp(self):
-        self.engine = Engine(env_extra={"INK_PFX_BLOCK": "64"})
+        self.engine = Engine(env_extra={"INK_PFX_BLOCK": "64", "INK_PREFIX_CACHE": "1"})
         self.addCleanup(self.engine.close)
 
     @staticmethod
@@ -1233,7 +1233,7 @@ class PrefixCache(unittest.TestCase):
     def test_cache_hit_without_prompt_checkpoints(self):
         # With save/restore_prompt_checkpoint neutered, same-slot reuse is impossible:
         # reuse==64 proves the hit comes from the cross-slot cache alone.
-        eng = Engine(no_checkpoint=True, env_extra={"INK_PFX_BLOCK": "64"})
+        eng = Engine(no_checkpoint=True, env_extra={"INK_PFX_BLOCK": "64", "INK_PREFIX_CACHE": "1"})
         try:
             a = self.shared() + [21, 22, 23, 24]
             b = self.shared() + [31, 32, 33, 34]
@@ -1247,7 +1247,7 @@ class PrefixCache(unittest.TestCase):
     def test_cross_slot_hit_while_donor_still_active(self):
         # Donor slot still decoding when the second request arrives: the cache entry is
         # content-addressed state captured mid-prefill, independent of donor lifecycle.
-        eng = Engine(env_extra={"INK_PFX_BLOCK": "64"})
+        eng = Engine(env_extra={"INK_PFX_BLOCK": "64", "INK_PREFIX_CACHE": "1"})
         try:
             a = self.shared() + [21, 22, 23, 24]
             b = self.shared() + [31, 32, 33, 34]
@@ -1283,7 +1283,7 @@ class PrefixCache(unittest.TestCase):
         # victim is genuinely mid-prefill when the queue jumper arrives; without it the
         # mock's instant forward finishes both prefills before the third line lands and
         # the test never exercises preemption at all.
-        eng = Engine(env_extra={"INK_PFX_BLOCK": "64", "INK_TEST_SLOW_MIDPREFILL_MS": "250"})
+        eng = Engine(env_extra={"INK_PFX_BLOCK": "64", "INK_PREFIX_CACHE": "1", "INK_TEST_SLOW_MIDPREFILL_MS": "250"})
         try:
             longp = list(range(201, 201 + 180))   # 180-token prompts: 2 cache boundaries
             a = longp + [21, 22]
@@ -1342,6 +1342,209 @@ class PrefixCache(unittest.TestCase):
             eng.request(a, pin=None)
             _, reuse = eng.request(b, pin=None)
             self.assertEqual(reuse, 0)
+        finally:
+            eng.close()
+
+
+class Cut4RawEngine:
+    """Raw-spawn harness for the cut-4 acceptance probes: needs stderr witnesses (the
+    enable-witness line) and protocol lines Engine.request swallows (STATS replies).
+    Generations use GEN on slot 0, sequential, like the rest of this file."""
+
+    def __init__(self, env_extra):
+        import os as _os
+        env = dict(_os.environ)
+        env.update(env_extra)
+        self.p = subprocess.Popen([ENGINE], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True, env=env)
+        while True:
+            line = self.p.stdout.readline()
+            if line.startswith("READY "):
+                break
+            if not line:
+                raise AssertionError("engine exited before READY")
+
+    def gen(self, ids, n=3):
+        self.p.stdin.write("GEN %d " % n + ",".join(map(str, ids)) + "\n")
+        self.p.stdin.flush()
+        toks, reuse = [], 0
+        while True:
+            line = self.p.stdout.readline()
+            if not line:
+                raise AssertionError("engine exited during request")
+            if line.startswith("T "):
+                toks.append(int(line.split()[1]))
+            if line.startswith("DONE "):
+                reuse = int(line.split()[-1])
+                return toks, reuse
+
+    def stats(self):
+        self.p.stdin.write("STATS\n")
+        self.p.stdin.flush()
+        while True:
+            line = self.p.stdout.readline()
+            if line.startswith("STATS "):
+                return dict(part.split("=", 1) for part in line.split()[1:] if "=" in part)
+            if not line:
+                raise AssertionError("engine exited during STATS")
+
+    def close(self):
+        self.p.stdin.write("QUIT\n")
+        self.p.stdin.flush()
+        self.p.stdin.close()
+        self.p.wait(timeout=10)
+        err = self.p.stderr.read()
+        self.p.stdout.close()
+        self.p.stderr.close()
+        if self.p.returncode:
+            raise AssertionError(f"engine exit {self.p.returncode}")
+        return err
+
+
+class PrefixCacheCut4(unittest.TestCase):
+    """CB-server-v2 cut-4 acceptance probes (content-addressed prefix cache).
+
+    Differences from the PrefixCache class above: default-OFF gate observability,
+    hit/miss counting evidence in STATS, partial-block hits, byte-granular LRU eviction,
+    and the explicit default-vs-explicit-off byte-identity arm the env gate owes the A/B."""
+
+    SHARED64 = list(range(101, 101 + 64))
+    ON = {"INK_PREFIX_CACHE": "1", "INK_PFX_BLOCK": "64"}
+
+    @staticmethod
+    def cold(ids):
+        engine = Engine()
+        try:
+            return engine.request(ids, pin=None)[0]
+        finally:
+            engine.close()
+
+    def test_shared_prefix_hit_is_cold_exact_and_counted(self):
+        """(a) two requests share a 64-token prefix, divergent suffix: the second must hit
+        the cache (reuse==64, impossible through same-slot lineage), its output must equal
+        the uncached cold baseline byte-for-byte, and the counters must evidence it."""
+        eng = Cut4RawEngine(self.ON)
+        try:
+            a = self.SHARED64 + [21, 22, 23, 24]
+            b = self.SHARED64 + [31, 32, 33, 34]
+            eng.gen(a)
+            toks, reuse = eng.gen(b)
+            self.assertEqual(reuse, 64)
+            self.assertEqual(toks, self.cold(b))
+            st = eng.stats()
+            self.assertEqual(st.get("pfx_hits"), "1")
+            self.assertEqual(st.get("pfx_tokens_saved"), "64")
+        finally:
+            err = eng.close()
+        self.assertIn("prefix cache witness: enabled block=64", err)
+
+    def test_disjoint_prompts_miss(self):
+        """(b) prompts sharing nothing must never reuse and must count as a miss."""
+        eng = Cut4RawEngine(self.ON)
+        try:
+            a = self.SHARED64 + [21, 22, 23, 24]
+            d = list(range(901, 901 + 68))          # disjoint from position 0
+            eng.gen(a)
+            misses_before = int(eng.stats().get("pfx_misses", "0"))
+            toks, reuse = eng.gen(d)
+            self.assertEqual(reuse, 0)
+            self.assertEqual(toks, self.cold(d))
+            st = eng.stats()
+            self.assertEqual(st.get("pfx_hits"), "0")
+            self.assertEqual(int(st.get("pfx_misses", "0")), misses_before + 1)
+        finally:
+            eng.close()
+
+    def test_partial_block_hit(self):
+        """(c) a second-level boundary exists when the prompt crosses 2 x block. Two blocks
+        of shared prefix must resume at 128; a prompt sharing only 1.5 blocks resumes at the
+        aligned 64 — partial hits reuse the aligned depth, never the unaligned remainder."""
+        eng = Cut4RawEngine(self.ON)
+        try:
+            shared128 = list(range(201, 201 + 128))
+            a = shared128 + [21, 22, 23, 24]
+            b = shared128 + [31, 32, 33, 34]
+            eng.gen(a)
+            toks, reuse = eng.gen(b)
+            self.assertEqual(reuse, 128)
+            self.assertEqual(toks, self.cold(b))
+            # 1.5 blocks shared: diverges at index 100, the only aligned boundary below is 64
+            c = shared128[:100] + [99, 51, 52, 53]
+            toks2, reuse2 = eng.gen(c)
+            self.assertEqual(reuse2, 64)
+            self.assertEqual(toks2, self.cold(c))
+        finally:
+            eng.close()
+
+    def test_cache_off_is_byte_identical(self):
+        """(d) the gate is the A/B control: default env (no INK_PREFIX_CACHE) and the explicit
+        =0 spelling must produce token streams byte-identical to the cache-on run — hits change
+        TTFT (reuse depth), never a single output token."""
+        a = self.SHARED64 + [21, 22, 23, 24]
+        b = self.SHARED64 + [31, 32, 33, 34]
+        streams = {}
+        reuses = {}
+        for tag, env in (("on", self.ON),
+                         ("off_default", {"INK_PFX_BLOCK": "64"}),
+                         ("off_explicit", {"INK_PFX_BLOCK": "64", "INK_PREFIX_CACHE": "0"})):
+            eng = Cut4RawEngine(env)
+            try:
+                ta = eng.gen(a)[0]
+                tb, rb = eng.gen(b)
+                streams[tag] = (ta, tb)
+                reuses[tag] = rb
+            finally:
+                err = eng.close()
+            if tag == "on":
+                self.assertIn("prefix cache witness", err)
+            else:
+                self.assertNotIn("prefix cache witness", err)
+        self.assertEqual(streams["on"], streams["off_default"])
+        self.assertEqual(streams["on"], streams["off_explicit"])
+        # anti-vacuity: the runs genuinely differ in their cache behavior, not just in tokens
+        self.assertEqual(reuses["on"], 64)
+        self.assertEqual(reuses["off_default"], 0)
+        self.assertEqual(reuses["off_explicit"], 0)
+        self.assertEqual(streams["on"][1], self.cold(b))
+
+    def test_lru_eviction_by_bytes(self):
+        """(e) a byte-budgeted pool evicts the least-recently-used entry: after a hit refreshes
+        entry A, a third distinct entry must evict B, not A — verified by probing both.
+
+        Mock blob size at boundary 64 is 12 + 64*4 = 268 bytes; the budget holds exactly
+        three entries (INK_TEST_PFX_BUDGET_BYTES, test-only override). True LRU order:
+        A inserted, B inserted, THEN A refreshed by a hit — inserting D must evict B
+        (inserted before the refresh), never A. Probing order matters: every miss re-saves
+        its own boundary entry and cascades an eviction, so the live entry is probed FIRST
+        (a hit re-saves nothing), then the dead one. Discrimination: insertion-order (FIFO)
+        eviction would kill A instead — the A probe fails; LIFO kills C — the B probe hits."""
+        blob64 = 12 + 64 * 4
+        env = dict(self.ON)
+        env["INK_TEST_PFX_BUDGET_BYTES"] = str(3 * blob64 + 3)
+        eng = Cut4RawEngine(env)
+        try:
+            A = self.SHARED64 + [21, 22]        # populates entry A at boundary 64
+            B = list(range(301, 301 + 64)) + [31, 32]   # disjoint: entry B
+            a1 = self.SHARED64 + [41, 42]       # probes A (diverges after boundary)
+            C = list(range(501, 501 + 64)) + [51, 52]   # disjoint: entry C
+            D = list(range(601, 601 + 64)) + [61, 62]   # disjoint: entry D, forces eviction
+            e2 = list(range(301, 301 + 64)) + [71, 72]  # probes B's lineage — B evicted?
+            f2 = self.SHARED64 + [81, 82]       # probes A — must still be resident
+            eng.gen(A)                          # entries: [A(1)]
+            eng.gen(B)                          # entries: [A(1), B(2)]
+            toks_a1, reuse_a1 = eng.gen(a1)     # hit A AFTER B landed: refresh moves A to t3
+            self.assertEqual(reuse_a1, 64)
+            self.assertEqual(toks_a1, self.cold(a1))
+            eng.gen(C)                          # entries: [A(3), B(2), C(4)] — still fits
+            eng.gen(D)                          # over budget: evicts B(2), entries [A, C, D]
+            _, reuse_a = eng.gen(f2)            # A alive: must hit (probe first: no re-save)
+            self.assertEqual(reuse_a, 64)
+            _, reuse_b = eng.gen(e2)            # B gone: must miss despite 64-token prefix
+            self.assertEqual(reuse_b, 0)
+            st = eng.stats()
+            self.assertGreaterEqual(int(st.get("pfx_evicts", "0")), 1)
+            hits = int(st.get("pfx_hits", "0"))
+            self.assertGreaterEqual(hits, 2)    # a1 hit + f2 hit at minimum
         finally:
             eng.close()
 

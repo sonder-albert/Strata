@@ -72,6 +72,12 @@ public:
         ink_metal::InkMetalRunner::SlotSconvSnap sconv;
         std::vector<float> frnn;
         std::vector<std::vector<uint16_t>> swa_k, swa_v;   // per visit; empty for a global visit
+        // Global-attention KV rows [0, seq_len) per visit; empty on same-slot checkpoints —
+        // same-slot restore relies on the live rows never being overwritten by positions >=
+        // seq_len, while a CROSS-SLOT import (prefix cache) has no such invariant: the
+        // recipient's rows are uninitialized, and global attention reads every position
+        // [0, qpos], so without these rows the resumed stream is silently wrong.
+        std::vector<std::vector<uint16_t>> glob_k, glob_v;
         std::vector<uint16_t> dsp_k[3], dsp_v[3];          // DSpark context layers with a ring (0 and 2)
     };
     const char* backend_name() const noexcept override { return "metal"; }
@@ -341,12 +347,24 @@ public:
         // drafter from the retained target rows before asking for candidates.
         auto history = runner_.feature_history.find(slot);
         if (history != runner_.feature_history.end()) history->second.sent = -1;
+        const size_t kv_eb0 = runner_.kv_fp8 ? 1 : 2;
         for (int v = 0; v < c.n_visits; ++v) {
             if (ck.swa_k[v].empty()) continue;
             const size_t stride = (size_t)runner_.visit_kv_stride[v];
-            const size_t kv_eb = runner_.kv_fp8 ? 1 : 2;
+            const size_t kv_eb = kv_eb0;
             std::memcpy(runner_.kv_k[v].as<uint8_t>() + (size_t)slot * stride * row * kv_eb, ck.swa_k[v].data(), ck.swa_k[v].size() * kv_eb);
             std::memcpy(runner_.kv_v[v].as<uint8_t>() + (size_t)slot * stride * row * kv_eb, ck.swa_v[v].data(), ck.swa_v[v].size() * kv_eb);
+        }
+        // Cross-slot imports (glob rows non-empty): global attention reads rows [0, seq_len)
+        // at every later position; the recipient slot has nothing valid there. Same-slot
+        // restores leave these vectors empty — the live rows are already correct.
+        if (!ck.glob_k.empty()) {
+            for (int v = 0; v < c.n_visits; ++v) {
+                if (v >= (int)ck.glob_k.size() || ck.glob_k[v].empty()) continue;
+                const size_t stride = (size_t)runner_.visit_kv_stride[v];
+                std::memcpy(runner_.kv_k[v].as<uint8_t>() + (size_t)slot * stride * row * kv_eb0, ck.glob_k[v].data(), ck.glob_k[v].size() * kv_eb0);
+                std::memcpy(runner_.kv_v[v].as<uint8_t>() + (size_t)slot * stride * row * kv_eb0, ck.glob_v[v].data(), ck.glob_v[v].size() * kv_eb0);
+            }
         }
         if (runner_.use_dspark && !ck.frnn.empty()) {
             const size_t D = (size_t)c.hidden;
@@ -367,8 +385,11 @@ public:
     }
 
     // ---- cross-slot prefix cache state blobs (CB-server cut 4) ----
-    // Blob layout: u32 magic 'PST1', u32 seq_len, u32 use_dspark,
+    // Blob layout: u32 magic 'PST2', u32 seq_len, u32 use_dspark|kv_fp8,
     // then per-field u64 byte counts. All data little-endian host order.
+    // PST2 carries the global-attention KV rows [0, seq_len) that PST1 omitted: without
+    // them a cross-slot import resumed the decoder with uninitialized global KV (every
+    // position [0, qpos] is read by global layers), i.e. a silently diverged stream.
     bool write_ckpt_blob(const PromptCkpt& ck, std::vector<uint8_t>& out) const {
         out.clear();
         auto put = [&](const void* p, size_t n) {
@@ -376,7 +397,7 @@ public:
             out.insert(out.end(), b, b + n);
         };
         auto put64 = [&](uint64_t v) { put(&v, 8); };
-        const uint32_t magic = 0x31545350u;  // 'PST1'
+        const uint32_t magic = 0x32545350u;  // 'PST2'
         const uint32_t sl = static_cast<uint32_t>(ck.seq_len);
         // bit 0: use_dspark, bit 1: main KV is fp8 — a cross-dtype blob never restores (fail-fast)
         const uint32_t dsp = (runner_.use_dspark ? 1u : 0u) | (runner_.kv_fp8 ? 2u : 0u);
@@ -395,6 +416,10 @@ public:
         for (const auto& x : ck.swa_k) putv16(x);
         put64(ck.swa_v.size());
         for (const auto& x : ck.swa_v) putv16(x);
+        put64(ck.glob_k.size());
+        for (const auto& x : ck.glob_k) putv16(x);
+        put64(ck.glob_v.size());
+        for (const auto& x : ck.glob_v) putv16(x);
         for (int l = 0; l < 3; ++l) { putv16(ck.dsp_k[l]); putv16(ck.dsp_v[l]); }
         return true;
     }
@@ -409,7 +434,7 @@ public:
         auto get64 = [&](uint64_t& v) -> bool { return get(&v, 8); };
         uint32_t magic = 0, sl = 0, dsp = 0;
         if (!get(&magic, 4) || !get(&sl, 4) || !get(&dsp, 4)) return false;
-        if (magic != 0x31545350u || (int)sl != seq_len) return false;
+        if (magic != 0x32545350u || (int)sl != seq_len) return false;
         if (((dsp & 1u) != 0u) != runner_.use_dspark) return false;
         if (((dsp >> 1) & 1u) != (uint32_t)runner_.kv_fp8) return false;  // dtype mismatch: recompute, never mix
         auto getv32 = [&](std::vector<float>& v) -> bool {
@@ -434,6 +459,12 @@ public:
         if (!get64(nv)) return false;
         ck.swa_v.assign(nv, {});
         for (auto& x : ck.swa_v) if (!getv16(x)) return false;
+        if (!get64(nv)) return false;
+        ck.glob_k.assign(nv, {});
+        for (auto& x : ck.glob_k) if (!getv16(x)) return false;
+        if (!get64(nv)) return false;
+        ck.glob_v.assign(nv, {});
+        for (auto& x : ck.glob_v) if (!getv16(x)) return false;
         for (int l = 0; l < 3; ++l) {
             if (!getv16(ck.dsp_k[l]) || !getv16(ck.dsp_v[l])) return false;
         }
@@ -455,10 +486,25 @@ public:
         const size_t row = (size_t)c.n_kv * (size_t)c.head_dim;
         tmp.swa_k.resize((size_t)c.n_visits);
         tmp.swa_v.resize((size_t)c.n_visits);
+        tmp.glob_k.resize((size_t)c.n_visits);
+        tmp.glob_v.resize((size_t)c.n_visits);
         for (int v = 0; v < c.n_visits; ++v) {
-            if (!c.is_swa[c.phys_for_visit(v)]) { tmp.swa_k[v].clear(); tmp.swa_v[v].clear(); continue; }
             const size_t stride = (size_t)runner_.visit_kv_stride[v];
-            const size_t n = std::min<size_t>((size_t)seq_len, stride) * row;
+            const bool is_swa = c.is_swa[c.phys_for_visit(v)] != 0;
+            // SWA visits: the ring's first min(seq_len, stride) rows hold the freshest window.
+            // Global visits: rows [0, seq_len) verbatim — the recipient slot has no other
+            // source for them, and global attention reads every position [0, qpos].
+            const size_t rows_copied = is_swa ? std::min<size_t>((size_t)seq_len, stride) : (size_t)seq_len;
+            const size_t n = rows_copied * row;
+            if (!is_swa) {
+                tmp.glob_k[v].resize(n);
+                tmp.glob_v[v].resize(n);
+                const size_t kv_eb = runner_.kv_fp8 ? 1 : 2;
+                std::memcpy(tmp.glob_k[v].data(), runner_.kv_k[v].as<uint8_t>() + (size_t)slot * stride * row * kv_eb, n * kv_eb);
+                std::memcpy(tmp.glob_v[v].data(), runner_.kv_v[v].as<uint8_t>() + (size_t)slot * stride * row * kv_eb, n * kv_eb);
+                tmp.swa_k[v].clear(); tmp.swa_v[v].clear();
+                continue;
+            }
             tmp.swa_k[v].resize(n);
             tmp.swa_v[v].resize(n);
             const size_t kv_eb = runner_.kv_fp8 ? 1 : 2;
@@ -470,9 +516,13 @@ public:
             tmp.frnn.assign(runner_.dsp_frnn_slot.as<float>() + (size_t)slot * D,
                             runner_.dsp_frnn_slot.as<float>() + (size_t)(slot + 1) * D);
             for (int l = 0; l < 3; ++l) {
-                if (!c.dspark_is_swa[l]) continue;
                 const size_t stride = (size_t)runner_.dsp_kv_stride[l];
-                const size_t n = std::min<size_t>((size_t)seq_len, stride) * row;
+                const bool is_swa = c.dspark_is_swa[l] != 0;
+                // The drafter's KV never affects output correctness (drafts are proposals,
+                // the target verifies), but a corrupted draft context halves acceptance —
+                // keep both ring rows and global rows faithful anyway; the bytes are small.
+                const size_t rows = is_swa ? std::min<size_t>((size_t)seq_len, stride) : (size_t)seq_len;
+                const size_t n = rows * row;
                 tmp.dsp_k[l].resize(n);
                 tmp.dsp_v[l].resize(n);
                 std::memcpy(tmp.dsp_k[l].data(), runner_.dsp_ctx_k[l].as<uint16_t>() + (size_t)slot * stride * row, n * 2);
@@ -492,6 +542,7 @@ public:
     size_t prompt_state_bytes(int seq_len) const override {
         const auto& c = mod_.man.c;
         const size_t row = (size_t)c.n_kv * (size_t)c.head_dim;
+        const size_t kv_eb = runner_.kv_fp8 ? 1 : 2;
         size_t total = 64;
         const size_t nkv = 3ul * (c.n_kv * c.head_dim);
         const size_t nd  = 3ul * c.hidden;
@@ -499,16 +550,18 @@ public:
         int nswa = 0;
         for (int v = 0; v < c.n_visits; ++v) if (c.is_swa[c.phys_for_visit(v)]) ++nswa;
         for (int v = 0; v < c.n_visits; ++v) {
-            if (!c.is_swa[c.phys_for_visit(v)]) continue;
             const size_t stride = (size_t)runner_.visit_kv_stride[v];
-            total += 2 * std::min<size_t>((size_t)seq_len, stride) * row * 2;
+            const bool is_swa = c.is_swa[c.phys_for_visit(v)] != 0;
+            const size_t rows = is_swa ? std::min<size_t>((size_t)seq_len, stride) : (size_t)seq_len;
+            total += 2 * rows * row * kv_eb;
         }
         if (runner_.use_dspark) {
             total += (size_t)c.hidden * 4;
             for (int l = 0; l < 3; ++l) {
-                if (!c.dspark_is_swa[l]) continue;
                 const size_t stride = (size_t)runner_.dsp_kv_stride[l];
-                total += 2 * std::min<size_t>((size_t)seq_len, stride) * row * 2;
+                const bool is_swa = c.dspark_is_swa[l] != 0;
+                const size_t rows = is_swa ? std::min<size_t>((size_t)seq_len, stride) : (size_t)seq_len;
+                total += 2 * rows * row * 2;   // dsp rows are fp16 byte containers
             }
         }
         (void)nswa;

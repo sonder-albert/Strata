@@ -523,3 +523,56 @@ claims) overturns two planks of this design and re-prioritizes the rest:
 ### 明确不移植
 hidden-LoopCD(原作者自测负收益,与我们 GSM8K 判决互证)、FP32 KV(我们 fp8 更好)、
 "152 tok/s"外推(那是 DFlash2 投机+M3 Ultra 自报数,非投机基线只有 55-58)。
+
+## 2026-12-05 update 10: cut 4 correctness repair + spec alignment (this session)
+
+Re-audit of the 2026-11-29 cut-4 implementation against the real Metal kernels
+found a **silent correctness hole**, repaired in this commit:
+
+1. **Global-attention KV was never exported.** `ink_attnproj*` kernels read rows
+   `[0, qpos]` on every global layer (`k_start = is_swa ? max(0, qpos - win + 1) : 0`,
+   ink_metal_ops.metal). The PST1 blob carried SWA rings, ShortConv, and DSpark
+   state only — correct for SAME-slot lineage restore (positions < boundary are
+   never overwritten by generation, so the live rows stay valid) but wrong for the
+   cross-slot import the cache actually performs: the recipient slot's global KV
+   rows `[0, boundary)` are uninitialized garbage, so every resumed decode step
+   attended over corrupt keys/values. The mock passed 33/33 because the mock's
+   global state IS the copied token prefix — the mock faithfully models the fixed
+   semantics, which is precisely why this class of bug needs kernel-level audits
+   in addition to mock green. Fix: PST2 blob format carries verbatim global-layer
+   KV rows `[0, seq_len)` per visit (and DSpark global rows for acceptance
+   fidelity); `restore_prompt_checkpoint` writes them back only when present
+   (empty on same-slot checkpoints, zero change to the #6627 hot path).
+2. **Block-boundary conv state is recoverable — validated, not assumed.**
+   The brief's largest stated risk resolves positively: `export_prompt_state`
+   captures the LIVE slot state (ShortConv histories, SWA rings, f_rnn) at the
+   exact moment chunked prefill crosses a block boundary — `take` is capped so
+   the boundary lands exactly. This is the prompt-end checkpoint mechanism
+   (#6627) generalized to arbitrary mid-prefill positions; nothing in the conv
+   recurrence distinguishes a "block boundary" from a "prompt end". SWA rings
+   are positional modulo-stride, so verbatim copy restores bit-identical windows
+   even beyond the first wrap. Resume reads only positions <= qpos, which are
+   written before use in both cold and resumed paths — the uninitialized tail
+   rows are dead weight, never read.
+3. **Why copy-blob instead of refcounted page sharing.** mkserve sched.h shares
+   KV pages by refcount because its cache is block-paged device memory. Our KV
+   is contiguous per-visit `[slots x stride x row]` device buffers with no page
+   indirection — the "lazy paged KV" description in the original cut-4 text does
+   not match this engine. A shared-page design is impossible without a KV-layout
+   rewrite; the blob-copy design is the minimal correct form. Consequently the
+   memory lifecycle is bytes-LRU (budget default 512MB, INK_PFX_BUDGET_MB) rather
+   than refcount-zero eviction; entries are self-owned and eviction can never
+   disturb an in-flight request. Per-entry cost at max_ctx 8K ≈ 268MB fp16 /
+   134MB fp8, dominated by global KV — short-prefix hits (512-1024 tokens) are
+   the economic case, exactly the shared-system-prompt traffic the cut targets.
+4. **Spec alignment with the task brief**: gate `INK_PREFIX_CACHE=1` default OFF
+   (was default-on; the A/B control arm must be the default build), block size
+   `INK_PREFIX_CACHE_BLOCK` (INK_PFX_BLOCK kept as alias), hit/miss/partial-hit
+   counters exported per-request in traj_log (`pfx_hit` field, token depth) and
+   aggregate in STATS (`pfx_hits/pfx_misses/pfx_saves/pfx_evicts/pfx_tokens_saved`).
+   Hit-rate denominator note: only admissions with prompt_len >= block are
+   eligible — shorter prompts are unhittable by construction.
+5. **dspark export note (pre-existing, unfixed)**: dsp KV copies use the target
+   row width (n_kv*head_dim); the drafter's own head geometry is assumed equal.
+   Output correctness unaffected (drafts are proposals), worth a revisit if
+   acceptance telemetry diverges between cache-hit and cold admissions.
