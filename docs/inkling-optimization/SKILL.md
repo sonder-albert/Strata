@@ -7863,3 +7863,18 @@ kaggle-seq screen 压轨 distill-v2 第一推(selftest 全绿、数据集挂载�
 ### 管道状态
 - Kaggle 下载修复:`kaggle kernels output` CLI 在代理下反复 IncompleteRead;REST 直签 URL+Range 断点续传(/tmp/kf_fetch.py→/tmp/kf_fetch2.sh curl -C -)成功,635.8MB 完整拉取。此模式应成为后续 artifact 拉取默认。
 - tables build:16 分片完成 6;uploader 链式等待(build→ckptbig→serial upload)。dsparkcore/ckpt-config/train-texts/hy4-engram-kit dataset 均已创建;ckptbig 19.5GB 与 tables 31.7GB 上传管道在推进。
+
+
+## 2026-12-04 20:35 — wave59 侦察入库(Bacon):EXL3/TensorFold 祛魅 + vllm 69028 战场关闭确认
+
+### EXL3/TensorFold(详版 ~/dageno-modelbench/research/exl3-tensorfold-eval-2026-12-04.md)
+- **EXL3 量化配方:仅记录**。V2 全包 10.08GB ≈ SQ-10 9.75GB(<4% 差),格式迁移零 ROI。可借鉴方法四件:loop-aware Hessian(48 visit 累计加权)、down_proj 敏感度 2.30× gate/up、mcg 码本低 15.7-33% 误差、zero-BW 预算再分配。
+- **float64 Top-KLD 权重级质量门:值得跟进(1-2 天 CPU)**——我方量化质量目前只有任务 bench,缺离线权重级标尺。
+- **TensorFold 本体:仅记录**。独立 Zig/Metal 引擎(非 strata fork),PR #5610 已 merged(v1.3.8),M5 Ultra 251.7 tok/s decode 全靠 Metal 4 NAX tensor unit——M1 Max 走 Metal 3 后备无实测,切换成本数量级错误。
+- **被否决杠杆表:预警价值**——微基准 1.6-3.2× 但端到端 -4.5%、寄存器驻留反噬 -8.8~-14.8%,与我方 MMA 死刑同构;D1/D2 kernel 几何线必读。
+- **distill-v2 直接输入**:drafter conv kernel projection 量化 NVFP4 掉 -0.0539 tok/rnd(**conv 必须保 BF16**);QAT `0.7KL+0.3CE` 位置衰减+`L_cal` 配方 NVFP4 drafter 可保 3.79 tok/rnd。
+
+### vllm loop_share_cache + 12-04 文献(wave59-loopshare-newlit-2026-12-04.md)
+- **vllm 69028 已 merged(11-21):仅记录,战场关闭确认**。loop_share_cache 仅限 TML-d24-varloop 研究 ckpt,固定 3-pass 直接拒绝加载;官方固定 pass 架构 = 每 pass 独立 KV/conv cache。"社区已解决"判决获官方背书;vllm mean acceptance 3.58(GB200) vs 我方修复后 3.08(M1 Max)缺口 = distill-v2 线目标。
+- **12-04 唯一 actionable:LoopRes(2611.31094v3)**——cross-loop attention+可训练 loop-aware identity key,ctrlgate/GLM damp-gate 之外的第三跨 pass 通道形态,首个 pass-skip 训练侧正例机制。排 wave60 mechanism-read,不进训练队列。
+- CurveK(2612.05252)零训练动态 k:仅记录;costscan harness 加 per-position acceptance 直方图(成本近零)先行。
