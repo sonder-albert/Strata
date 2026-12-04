@@ -7583,3 +7583,11 @@ wave33b 排队至今的最大单项 DRAM 杠杆（unembed 358MB/token，理论�
 
 Turing 终审（实证链）：(1) "fp16 转换完成"是误读——18GiB/18GiB 是下载进度，fp16-state 的 model.safetensors.done 是空文件，7 个 VM 世代 0 tensor 完整落地；跨代 rsync 接力在涨的是稀疏字节区，完成数恒 0。(2) `--quant4`（bitsandbytes）只替换 nn.Linear——Inkling 专家是裸 nn.Parameter 3D 融合张量，bnb 实际只压缩 3.9GB trunk；专家 fp16 = 49GB vs T4 15GB VRAM，无论 NF4 直通还是分代解耦都装不进；CPU-offload +16s/step 训不动；transformers 原生 nvfp4 需 sm90+ 且打包态 19.5GB 也超。(3) payload 原始目标硬件本来就是 Kaggle T4x2（2×16GB + 大内存 offload），Colab 免费层从来不是它的战场。
 **裁决**：colabwatch 已停（不再为必死链烧配额）；基础设施（bootstrap/隧道/68MB/s 下载）保留作小任务与高速下载中转。PyTorch ctrlgate/engram 云训的正解 = Kaggle（quota 12-05 08:00 台北 reset，engram repush 已武装）+ 百度 A800（等用户过滑块 8407）+ Tinker（run 链主战场）。魔搭 24GB 同样装不进 fp16 专家，不做全尺寸训练候选。
+
+## 2026-12-04 09:00 — engram step1180 探针结果复核：近中性信号，重推预期降级
+
+probe_results3.summary.json（12-02 落地，n_texts=6 留出集，engram_step1180.safetensors——早期 Kaggle 部分训练的转换产物）：
+- base ppl 8.965；exact -0.027（-0.3%）；proportional -0.041（-0.46%）；noise -0.001（≈base，注入本身无害✓）；shuffled +0.014/+0.024（乱序有害✓——对照方向正确，注入不是纯噪声）
+- **判读**：方向性信号正确（exact/proportional 优于 noise/shuffled）但幅度太小，n=6 文本的噪声地板都没甩开。两种解释：(a) 1180/2000 步欠训——这是主流假设，重推跑满 2000 步再复探是唯一证伪路径；(b) engram graft 本身对 Inkling 收益微弱。
+- **对 12-05 重推的影响**：维持重推（边际成本只是配额时间，且 kernel 已修掉 bf16 浪费），但预期管理降级——若 2000 步满训复探仍 <1% ppl 改善，engram 方向按预注册证伪关闭，不再追加 seed-layer 变体。
+- 探针基建完备性备注（probe-readiness.md）：hook 零漂 smoke PASS、表查找 xor-hash 逐位正确、id2cid 全表零错配、softcap 双重施加陷阱已标注——复探直接复用 engram_probe.py 全矩阵。
