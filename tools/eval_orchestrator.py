@@ -110,6 +110,17 @@ def coverage_of(path, planned_n):
         d = json.load(open(path))
         if isinstance(d, dict) and 'coverage' in d:
             return float(d['coverage'])
+        # 2026-12-04: probe/verdict-format jsons (fg_probe, dflash2 three-arm) are
+        # verdict-grade artifacts without row arrays — coverage comes from their
+        # own completion counters, not row-counting. Without this the orchestrator
+        # computed cov 0.0 on a fully-completed CLOSED verdict and would have
+        # re-burned the leg on every restart.
+        if isinstance(d, dict) and isinstance(d.get('requests_done'), int) and d.get('requests_total'):
+            return float(d['requests_done']) / max(float(d['requests_total']), 1.0)
+        if isinstance(d, dict) and 'verdict' in d and 'legs' in d:
+            legs = d.get('legs') or {}
+            done = sum(1 for v in legs.values() if isinstance(v, dict) and 'metrics' in v)
+            return float(done) / max(float(len(legs)), 1.0) if legs else 0.0
         if isinstance(d, dict):
             # row-less summary formats (mc_eval: mmlu/ifeval write only counters).
             # completed rows = correct + incorrect outcomes; noparse/cap_hit are
