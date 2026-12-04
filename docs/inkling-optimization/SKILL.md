@@ -8081,3 +8081,17 @@ arch 适配(engram 冷启动 → ctrlgate/loopgate A/B → latentmoe)> infra(D-c
 - harness-hub pi adapter:Terminal-Bench +12.7pp 的公开 Inkling coding-agent GRPO adapter,agent 线现成 baseline(UltraTerminal 数据集 + TRL async-grpo 配方),当前训练线聚焦数学推理,agent 线排队在后。
 - Draftfit(jayyun98):自定义 workload DFlash2 draft 训练工具链,与 dflash2-distill-v2 的 Budget-Drafter 校准需求互补,repo 已登记。
 - GLM-5.4:权重未开源,PreTrainBench 的 glm-5.4-seed 是从零训练的 1.85B bench 模型非复现——线索关闭,等正式开源。
+
+## 2026-12-05 02:45 — HeadStart/LOON mechanism-read 入库:DFlash2-v2 design input 清单成型(leader 日志)
+
+详版 `research/headstart-loon-mechread.md`(Peirce)。关键判决:
+
+- **DFlash2-v2 design input #1 = repair packing,无条件正收益,直接做**:逐槽串行 repair(25-32ms/次)正是 LOON 所谓"分离 round 组"的退化形态;packed multi-row repair forward(修复槽位合并进一次 forward、权重流一遍、行隔离用 mask)的 LOON 量化证据是 47→17 次权重传输(≈2.8×)。纯 host 层重构,无先决验证——与 INK_SPEC_DEFER_REPAIR 同方向但更进一步(defer 只是把 repair 挪后,packing 是把它们合并)。**排期约束:等 parallel-spec A/B(队列中)出分后动手,避免与实验中的引擎行为叠加变量。**
+- **#2 = outcome probe 判决实验(最便宜的 gate)**:HeadStart 的 probe 是 tap 层(~4/5 深度)rank-256 bilinear + 联合(位置×token)排序,仅 4.7M 参数、500-1000 AdamW 步离线小训练。判决实验:回放 trace、pass3 各层 sweep、joint coverage@K=8 ≥70% 继续 / <50% 放弃(论文值 79.9%)。**前置检查:trace 记录里有无 drafter top-8 候选概率,没有先补记录。**
+- **probe 命中三条件(r+v+context)与 DEFER_REPAIR 的交互**:hit 则 repair 根本不发生,miss 则 packed pass 纯浪费——净收益完全取决于 probe 实测质量,所以 #2 必须先做,不得跳票直接投 packed drafting(#4)。
+- **batch=1 是 HeadStart 原生场景**(论文 K_c=8 时 cycle 缩 7.2-10.7%,reuse 82-85%);我们 M1 Max 没有 SM 分区,但 dispatch 气泡(8-13ms/28ms)提供了比"并发流"更便宜的"气泡填充"路径(#8)。
+- **两项排除入库**:中间 pass readout 作校验/draft 源(Ouro 83.1% R2-R4 一致率是 early-exit 训练产物,Inkling fixed-3-pass 的 fg-probe h1=0.115 CLOSED 判决维持,不矛盾);CUDA-graph 式整 cycle 捕获/SM 分区(Metal 无对应物,megakernel-zoo 融合是替代方向)。
+- LOON TileCheck 的"空闲行搭车"技巧模型无关可移植,但与 HeadStart probe 在 vocab-head 空闲行资源上竞争——DFlash2-v2 设计时统一预算(#3 审计先行)。
+
+### kaggle-rest 上传修复(代码在仓库外,登记)
+- 修掉了 ckptbig 19.5GB 永远传不完的缺陷:每次重试新建 GCS session 导致进度归零(已烧 3×4.7GB 无产出)。`kaggle_rest.py` 现在按 (path,size) 缓存 session URI,跨进程复用,且 put_file 每次先 probe Range 再续传。重试循环下一轮自动生效,无需重启。
