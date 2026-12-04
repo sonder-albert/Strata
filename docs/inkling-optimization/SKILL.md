@@ -7991,3 +7991,23 @@ margin 探针两轮空转(solo+p4 均 0 行)根因:**verrow 只在 merged verify
 - **ckptbig 上传死亡发现**:upload_queue(19.5GB)进程在昨晚某时消失(屏幕 dsupload 不在,upload_state 无记录)——19.5GB 上传从头重启(REST blob 不支持跨会话 resume)。ETA ~05:00。engram raw-nvfp4 挂载继续等。
 - tables build 停滞裁决维持(吃 15min fallback)。
 - Tinker prod run step15 死于免费层 checkpoint 存储上限;Noether 负责清理+resume+降存储策略续训。
+
+
+## 2026-12-05 01:40 — Tinker Prime prod 完训 + Kaggle mount-prune 事故修复(leader 日志)
+
+### Tinker Prime prod run:done(step30/30)
+- 训练履历:30 步 × 16 prompt × 8 rollouts,wall 3251s,total sampled 3.655M tokens / train 1.152M tokens;loss 全程 finite,step30 state+sampler checkpoint 均确认存在(`tinker://81653313-.../weights/prime-prod-r15-2026-12-04-step30`)。
+- 行为趋势(10 步块均值):reward 0.506→0.599→0.638;cap_hit 25.1%→19.4%→**11.2%**;runaway 3.2%→1.6%→**0.3%**;think median 2313→1669→**1344**。方向符合 Prime 目标(少废话/少撞顶/少失控),但 step28 quality=0.93 是零方差过滤后小样本伪影,不可直接当质量证据。
+- 注意:groups_kept 均值从 4.9→3.7/16,zero-variance 丢弃率高;训练信号弱,验收不能只看轨迹 reward。**必须经过本地 canonical bench(gsm8k/math500/ifeval/loopstress)对照 run10 才能晋级。** Noether 负责 best-k 合并(stochastic rounding)+完整报告。
+
+### Kaggle mount-prune 事故:网络未知被当成数据集不存在
+- 事故:01:27 `sync_dataset_sources.py` 在本地 DNS 直连失败时把 v2 三个已验证挂载(taps/dspark-core/train-texts)全部剪掉,kernel-metadata 变成空挂载;若 quota reset 后立即点火,会走 in-kernel fallback 并浪费最关键的 GPU quota。
+- 根因:REST probe exception 被映射为“数据集不存在”;`kaggle_rest.api_get` 又强制 `trust_env=False`,在直连 DNS 抖动时没有代理 fallback。
+- 修复:
+  1. `sync_dataset_sources.py`:probe exception 现在视为 **UNKNOWN**,保留现有挂载原样退出,永不因网络故障剪挂载。
+  2. `kaggle_rest.api_get`:直连 ConnectionError 后自动 fallback 到 Clash `127.0.0.1:7897` 做小 metadata GET;大 GCS 上传仍走原 proxy 路径。
+  3. v2 metadata 已恢复三挂载并 REST 复核:`inkling-sq10-distill-taps` 4 files、`inkling-dspark-core` 2 files、`inkling-train-texts` 1 file。
+- 影响:engram 的 raw-nvfp4/tables 继续按“未就绪即 fallback、就绪后 .want 重加”逻辑;v2 点火 payload 保持正确。
+
+### eval 队列裁决
+- `neartie-collect` verrow 探针腿已属废弃路线(verrow 只在 merged verify 多槽并发 emit,solo/串行结构性 0 行);不应再占用发布候选前的 GPU。处理方式:不重启当前 `mmlu-ctrlgate` 腿;在腿边界修剪队列或注入取消标记,优先让 traj-harvest 与 run12 验收前进。
