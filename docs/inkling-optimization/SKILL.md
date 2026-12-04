@@ -8112,3 +8112,11 @@ arch 适配(engram 冷启动 → ctrlgate/loopgate A/B → latentmoe)> infra(D-c
 - **packed repair 全部 blocker 在 host 状态机**(即时发射假设、逐槽交错顺序、defer 互斥、失败语义),backend/kernel/API 零改动——StepBatch/forward_batch 本就支持任意跨 slot packing。**已由 Erdos 实施中**(`INK_SPEC_PACK_REPAIR=1` env-gated,默认 OFF 逐位中性;greedy 前置校验逐槽回退;packed 失败逐槽回退 dense;ring 不 arm 不捕获;mock 27/27 + 新增 packed-repair 测试类为交付门槛)。实现期不 push,leader 统一。
 - **vocab head 空闲行窄判决**:unembed 站内搭车在 n_lg 5-16 且不满 8 倍数时免费(d4/d5/d6 典型 3/2/1 行),跨 8 行边界瞬间最贵(358MB 权重再流一遍),trunk 新增行永远付全价 ~13.6ms——**零成本搭车的唯一形态是"复用已有行 hidden 的额外投影"(HeadStart probe 式 tiny GEMM),不是新增 trunk 行**。d7<d6 倒挂无法用 tile 解释,costscan DEGRADED,tile 量化不得进任何成本模型。
 - 证据缺口登记:生产多 slot merged 行数分布无现成数据(pspec verrow 文件不存在);parallel-spec A/B 出分后会有。
+
+## 2026-12-05 03:05 — packed repair 实施完成并 push(bcfe81e08)+ 真机 A/B 入队(leader 日志)
+
+- **`INK_SPEC_PACK_REPAIR=1` 已落地**(Erdos,+211/−56 ink_serve.h,backend/kernel 零改动):merged 消费重构为四阶段(verify 簿记 → 全部 rollback → repair 收集 → 一轮 forward → 逐槽回放发射),**ON/OFF 两模式都走新顺序**——它本身就是 dsp_frnn_tmp/m_star 雷的修复;OFF 的"逐位"指发射流,内部交错顺序不再保留(协议行带 slot 标签、per-slot 流不变;DeferRepair 测试已证明该顺序本非契约)。packable 行(greedy 无 penalty)合成一次 `forward_batch_argmax`;非 greedy/penalty/非有限行不阻塞、走 dense 回退;packed 失败逐行 dense 回退 + 无条件 stderr witness(堵上现状无可观测性窟窿)。
+- **验证**:ninja 零错误;mock **87/87 PASS**(原 84 + 新增 PackRepair×3:ON/OFF 流逐位一致、dense-forward 计数压缩 + rows=2 witness、rollback 先于 repair 无交错)。手动冒烟非 vacuous:pack 腿 `rb0 rb1 → rows=2 → amax m=2` vs baseline `fwd m=1 ×2`。
+- **生产二进制已原位链接**(env 默认 OFF 行为中性;运行中的 engine 进程不受影响——进程镜像在 exec 时固定;后续 pool reload 的腿用新二进制,内容等价、跨腿速度对比注意生成差异)。
+- **真机 A/B 已入队 dropdir `49-packrepair-ab.json`**:parallel=4 byteident harness,A=off/B=on。采纳前置:parallel-spec A/B 先出分(不叠加混淆变量)。
+- **遗留风险登记**:GPU fused argmax 与 host 扫描的精确并列 tie-break 规则 mock 不可建模(浮点并列概率极低,A/B 的 byte-identity 腿即真机验证);rows=1 单行无压缩收益只是 flavor 统一。
