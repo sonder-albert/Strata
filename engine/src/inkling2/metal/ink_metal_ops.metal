@@ -626,8 +626,8 @@ kernel void ink_sconv4_multi(
         h0 = h1;
         h1 = h2;
         h2 = cur;
-        if (save_ring && si == 0 && k < 8) {
-            device float* rdst = ring_out + (size_t)k * 3 * C;
+        if (save_ring && m < 32) {
+            device float* rdst = ring_out + (size_t)m * 3 * C;
             rdst[0 * C + c] = h0;
             rdst[1 * C + c] = h1;
             rdst[2 * C + c] = h2;
@@ -674,8 +674,8 @@ kernel void ink_sconv4_attn_res(
             cur_buf[idx] += y;
         }
         h0 = h1; h1 = h2; h2 = cur;
-        if (save_ring && si == 0 && k < 8) {
-            device float* rdst = ring_out + (size_t)k * 3 * INK_D;
+        if (save_ring && m < 32) {
+            device float* rdst = ring_out + (size_t)m * 3 * INK_D;
             rdst[0 * INK_D + c] = h0; rdst[1 * INK_D + c] = h1; rdst[2 * INK_D + c] = h2;
         }
     }
@@ -711,8 +711,8 @@ kernel void ink_moe_red8_sconv_add(
         const float y = (cur + h0 * sw.x + h1 * sw.y + h2 * sw.z + cur * sw.w) * scale;
         cur_buf[(size_t)m * INK_D + c] += y;
         h0 = h1; h1 = h2; h2 = cur;
-        if (save_ring && si == 0 && k < 8) {
-            device float* rdst = ring_out + (size_t)k * 3 * INK_D;
+        if (save_ring && m < 32) {
+            device float* rdst = ring_out + (size_t)m * 3 * INK_D;
             rdst[0 * INK_D + c] = h0; rdst[1 * INK_D + c] = h1; rdst[2 * INK_D + c] = h2;
         }
     }
@@ -952,8 +952,8 @@ kernel void ink_qkvr_fused(
             h0 = h1;
             h1 = h2;
             h2 = cur;
-            if (save_ring && si == 0 && k < 8) {
-                device float* rdst = ring_out + (size_t)k * 3 * C;
+            if (save_ring && m < 32) {
+                device float* rdst = ring_out + (size_t)m * 3 * C;
                 rdst[0 * C + c] = h0;
                 rdst[1 * C + c] = h1;
                 rdst[2 * C + c] = h2;

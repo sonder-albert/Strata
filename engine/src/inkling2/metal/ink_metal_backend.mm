@@ -141,6 +141,7 @@ public:
         }
         if (!slot_used_[slot]) { slot_used_[slot] = 1; ++active_slots_; }
         runner_.reset_slot(slot);
+        ring_armed_ &= ~(1ull << slot);
         drop_ckpt(slot);
         slot_beam_depth_[slot] = runner_.is_apple10 ? 5 : 4;
         slot_ema_gain_[slot] = 1.15;
@@ -156,6 +157,7 @@ public:
             slot_used_[slot] = 0;
             --active_slots_;
             runner_.reset_slot(slot);
+            ring_armed_ &= ~(1ull << slot);
             drop_ckpt(slot);
             if (last_ver_slot_ == slot) last_ver_slot_ = -1;
             if (last_tree_slot_ == slot) last_tree_slot_ = -1;
@@ -164,6 +166,7 @@ public:
 
     void reset_slot(int slot) override {
         runner_.reset_slot(slot);
+        if (slot >= 0 && slot < 64) ring_armed_ &= ~(1ull << slot);
         drop_ckpt(slot);
         if (slot >= 0 && slot < (int)slot_beam_depth_.size()) {
             slot_beam_depth_[slot] = runner_.is_apple10 ? 5 : 4;
@@ -177,6 +180,7 @@ public:
 
     void snapshot_slot(int slot) override {
         if (slot >= 0 && slot < (int)snaps_.size()) {
+            ring_armed_ |= (1ull << slot);
             runner_.snapshot_slot(slot, snaps_[slot]);
             if (runner_.use_dspark) {
                 const size_t D = (size_t)mod_.man.c.hidden;
@@ -189,6 +193,62 @@ public:
     void rollback_slot(int slot, int keep_len) override {
         if (slot < 0 || slot >= (int)snaps_.size()) return;
         // O(1) ZERO-REPLAY partial-accept rollback via ShortConv verify ring (linear verify!)
+        // Composition capture (S1 fix): rows are indexed by global batch row m, so this
+        // covers merged multi-slot verify too. m_star is the LAST committed row of this
+        // slot (position keep_len-1 is the newest committed input); the ring entry at m_star
+        // is the exact post-step conv state of the committed prefix - a pure function of it.
+        if (ver_rows_.valid) {
+            int m_star = -1, n_committed = 0;
+            bool contiguous = true;
+            int32_t replay_toks[64];
+            for (int m = 0; m < ver_rows_.n; ++m) {
+                if (ver_rows_.slots[m] != slot) continue;
+                if (ver_rows_.pos[m] < keep_len) {
+                    replay_toks[n_committed++] = ver_rows_.toks[m];
+                    if (ver_rows_.pos[m] == keep_len - 1) m_star = m;
+                }
+            }
+            if (n_committed > 0) {
+                // positions of committed rows must form the contiguous tail base..keep_len-1;
+                // count check suffices because rows of one slot are position-ascending and
+                // unique in a verify batch.
+                const int base = keep_len - n_committed;
+                for (int m = 0, seen = 0; m < ver_rows_.n && contiguous; ++m) {
+                    if (ver_rows_.slots[m] != slot || ver_rows_.pos[m] >= keep_len) continue;
+                    if (ver_rows_.pos[m] != base + seen) contiguous = false;
+                    ++seen;
+                }
+            }
+            if (m_star >= 0 && ver_rows_.covered && contiguous) {
+                runner_.restore_verify_step(slot, m_star);
+                return;
+            }
+            if (contiguous) {
+                // Ring miss (batch exceeded the 32-row ring) or stale composition: exact
+                // replay fallback. Restore the pre-verify snapshot, then re-feed the
+                // committed rows - conv state is a pure function of the committed inputs,
+                // so the replayed state is bit-identical to the ring entry. This is the
+                // correctness floor; it replaces the old restore-to-pre-verify fallback
+                // which silently dropped the accepted tokens' conv contributions.
+                runner_.restore_slot(slot, snaps_[slot]);
+                if (runner_.use_dspark && !frnn_snaps_[slot].empty()) {
+                    const size_t D = (size_t)mod_.man.c.hidden;
+                    std::memcpy(runner_.dsp_frnn_slot.as<float>() + (size_t)slot * D, frnn_snaps_[slot].data(), D * 4);
+                }
+                if (n_committed > 0) {
+                    StepBatch rb;
+                    rb.capture_taps = false;
+                    const int base = keep_len - n_committed;
+                    for (int i = 0; i < n_committed; ++i) rb.push(slot, base + i, replay_toks[i], false);
+                    std::string rerr;
+                    in_replay_ = true;
+                    const bool ok = forward_batch(rb, nullptr, nullptr, rerr);
+                    in_replay_ = false;
+                    if (!ok) fprintf(stderr, "[ink_metal] rollback replay failed for slot %d: %s\n", slot, rerr.c_str());
+                }
+                return;
+            }
+        }
         if (slot == last_ver_slot_ && keep_len > last_ver_pos0_ && keep_len <= last_ver_pos0_ + last_ver_m_) {
             runner_.restore_verify_step(slot, keep_len - last_ver_pos0_ - 1);
             return;
@@ -498,15 +558,40 @@ public:
         st.pos = batch.pos;
         st.tok_ids = batch.token_ids;
         st.capture_taps = batch.capture_taps;
-        // Enable O(1) verify ring when running a single-slot multi-token batch (e.g. DSpark verify M <= 8)
-        if (st.M > 1 && st.M <= 8) {
-            bool same_slot = true;
-            for (int m = 1; m < st.M; ++m) if (st.slot_ids[m] != st.slot_ids[0]) { same_slot = false; break; }
-            if (same_slot) {
+        // Verify-ring arming (S1 fix): snapshot_slot() arms a slot for its next speculative
+        // pass; the first multi-row batch containing an armed slot IS the verify batch.
+        // The ring rows are indexed by global batch row m, so merged multi-slot verify
+        // compositions record every row of every slot. The legacy same-slot heuristic stays
+        // as the fallback for callers that verify without snapshot arming.
+        if (!in_replay_ && st.M > 1) {
+            uint64_t batch_armed = 0;
+            for (int m = 0; m < st.M; ++m) {
+                const int s = st.slot_ids[m];
+                if (s >= 0 && s < 64) batch_armed |= ring_armed_ & (1ull << s);
+            }
+            bool armed_hit = (batch_armed != 0);
+            bool same_slot_small = false;
+            if (!armed_hit && st.M <= 8) {
+                bool same_slot = true;
+                for (int m = 1; m < st.M; ++m) if (st.slot_ids[m] != st.slot_ids[0]) { same_slot = false; break; }
+                same_slot_small = same_slot;
+            }
+            if (armed_hit || same_slot_small) {
                 st.record_verify_ring = true;
-                last_ver_slot_ = st.slot_ids[0];
-                last_ver_pos0_ = st.pos[0];
-                last_ver_m_ = st.M;
+                ver_rows_.valid = true;
+                ver_rows_.covered = (st.M <= 32);
+                ver_rows_.n = std::min(st.M, 64);
+                for (int m = 0; m < ver_rows_.n; ++m) {
+                    ver_rows_.slots[m] = st.slot_ids[m];
+                    ver_rows_.pos[m] = st.pos[m];
+                    ver_rows_.toks[m] = st.tok_ids[m];
+                }
+                ring_armed_ &= ~batch_armed;
+                if (same_slot_small && !armed_hit) {
+                    last_ver_slot_ = st.slot_ids[0];
+                    last_ver_pos0_ = st.pos[0];
+                    last_ver_m_ = st.M;
+                }
             }
         }
         const int D = mod_.man.c.hidden;
@@ -1009,6 +1094,7 @@ public:
             st.capture_taps = true;
             st.compute_logits = true;
             st.record_verify_ring = true;
+            ver_rows_.valid = false;   // internal fused verify rewrites the ring outside composition capture
             int32_t ver_ids[32]{};
             if (!runner_.forward_batch(st, nullptr, ver_ids, err)) return -1;
             // vocab-shortlist: verify argmax rows are cropped-space indices; convert once, then every
@@ -1119,6 +1205,7 @@ public:
         st.capture_taps = true;
         st.compute_logits = true;
         st.record_verify_ring = true;
+        ver_rows_.valid = false;   // internal fused verify rewrites the ring outside composition capture
         int32_t ver_ids[32]{};
         if (!runner_.forward_batch(st, nullptr, ver_ids, err)) return -1;
         // vocab-shortlist: the copy proposals are original ids (host-matched history tokens,
@@ -1235,6 +1322,22 @@ private:
     std::vector<int> slot_cd_len_;
     int last_ver_slot_ = -1, last_ver_pos0_ = -1, last_ver_m_ = 0;
     bool kv_dump_done_ = false;
+    // Verify-ring composition capture (S1 fix): the ring rows are indexed by the
+    // GLOBAL batch row m (not per-slot ordinal), so a merged multi-slot verify
+    // batch leaves a restorable snapshot for every row of every slot. The
+    // composition is captured only when the batch was armed by snapshot_slot()
+    // (the InkBackend rollback contract: snapshot precedes the speculative pass),
+    // which is what distinguishes a verify batch from chunked prefill.
+    struct VerRows {
+        bool valid = false;
+        bool covered = false;          // all rows fit the 32-row ring
+        int n = 0;
+        int slots[64];
+        int pos[64];
+        int32_t toks[64];
+    } ver_rows_;
+    uint64_t ring_armed_ = 0;          // bitmask: snapshot_slot() armed this slot for its next speculative pass
+    bool in_replay_ = false;           // replay fallback re-enters forward_batch: never capture there
     int last_tree_slot_ = -1, last_tree_anchor_ = -1;
     std::vector<int32_t> last_tree_path_;
     int active_slots_ = 0;

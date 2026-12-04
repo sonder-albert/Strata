@@ -72,3 +72,36 @@ PR 标题链:依赖升级 → **Fix DFlash2 convolution for short verification b
   3. `engine/src/inkling2/ink_serve.h` — **自动合并干净**(PR 主战场反而零冲突,上游 293 行演进不触及 logprobs 改动区)。
 - 总预估:**rebase 成本 1-1.5h**,轻度。风险点不在冲突大小而在 mock 语义:rebase 后必须重跑 host-mock 回归(PR 自述 28/28 基线)验证 park+logprobs 共存。
 - 一个诚实的提示:上游演进速度(~740 commits/2 天,活跃发布期)意味着这个 PR 每拖一天成本都在涨;若 Tinker run11 要继续吃 logprobs 字段,早日 rebase 比晚点便宜。
+
+---
+
+# S1-fix 实现说明(2026-12-04,leader 裁决实修后落地)
+
+## 改动文件(3 个,+121/-18 行;ink_serve.h 与 test_shared_prefix.py 零触碰)
+
+1. **`ink_metal_ops.metal`**(4 处,kernel 层核心):四个 batched conv kernel(`ink_sconv4_multi`、`ink_sconv4_attn_res`、`ink_moe_red8_sconv_add`、fused qkvr 非 tree 路径)的 ring 写入条件从 `si == 0 && k < 8`(仅 slot ordinal 0、按 per-slot 序号 k 索引)改为 `m < 32`(任意 slot、按**全局 batch 行索引** m)。行在 batch 内唯一,跨 slot 无碰撞;单 slot batch 的行恰好连续 0..M-1(m == k),所以单 slot ring 内容逐 bit 不变。
+2. **`ink_metal_runner.h`**(2 处):`save_ring` 门控从 `record_verify_ring && n_active_slots == 1 && M <= 8` 放宽为 `record_verify_ring && M <= 32`(ring 物理容量 32 行,serve 侧 INK_VERIFY_ROW_CAP 默认 16,深度上行有硬顶);`restore_verify_step` 索引守卫 < 8 → < 32(旧守卫在 merged 场景会静默 no-op 留污染态)。
+3. **`ink_metal_backend.mm`**(+105 行净增):三层机制——
+   - **armed 契约**:`snapshot_slot()`(InkBackend 回滚契约:快照先于投机 pass)给 slot 置 arm 位;`forward_batch` 中首个含 armed slot 的多行 batch 即 verify batch,置 `record_verify_ring` 并捕获组成(slots/pos/toks 逐行),消费 arm 位。这取代了无法区分 verify 与 chunked prefill 的纯形状启发式;legacy same_slot≤8 启发式保留为无 arming 调用方的兜底。reset/free/alloc 清 arm 位;三处内部 fused verify 直通 runner 的写入点显式失效组成快照。
+   - **ring 快路**:`rollback_slot` 在组成快照中定位该 slot 最后一个 committed 行 m_star(pos == keep_len-1),`restore_verify_step(slot, m_star)`——对已接受 token 的 conv 贡献精确保留,多 slot 各行独立(ring 条目只含该 slot 自身 sequential 输入,kernel 按 slot 分组串行推进,跨 slot 无状态耦合)。
+   - **重放保底**:ring 未覆盖(batch > 32 行)或快路不满足时,恢复 verify 前快照后**重放 committed 行**——conv state 是 committed 输入的纯函数,重放结果与 ring 条目逐 bit 相同。这取代了旧的"恢复到 verify 前快照"fallback,后者在多 slot 部分接受时静默丢弃已接受 token 的 conv 贡献,正是 S1 缝隙本体。`in_replay_` 守卫防止重放递归污染组成快照。
+
+## bitwise 不变性论证(单 slot 路径)
+
+- ring 写入:单 slot batch 行连续 0..M-1,m == k,写入内容/位置逐 bit 相同;守卫从 k < 8 放宽到 m < 32 只增加覆盖,不改变已有条目。
+- 求解路径:armed serve 流(所有 verify 前置 snapshot)走组成快路,m_star == keep_len-pos0-1,与旧 `restore_verify_step(slot, keep_len - last_ver_pos0_ - 1)` 索引完全一致;非 armed 调用方走原封不动的 legacy 分支。
+- 唯一行为差异域:此前**本就是错/缺**的场景——merged 多 slot 部分接受(缝)、无 ring 覆盖的深度链(静默 no-op)。这些不是回归面。
+
+## 验证
+
+- `ninja`(inkling-mac 全量):`libstrata_inkling_metal.a` + `strata-inkling` 链接通过。
+- `xcrun metal -c` MSL 离线编译:通过(仅 1 个 pre-existing unused-variable 警告)。
+- mock 回归 `test_shared_prefix.py`:**82/82 OK**(不含 Metal 后端,约束内预期——mock 无法覆盖 Metal kernel 内部行为)。
+- 真机 GPU 验证按任务要求未做(eval 编排器占用),遗留为 BLOCKED-untested 项。首个可验证窗口建议的验收:两 slot 并发 + 强制 partial accept,merged-on 输出 vs solo 逐 slot 输出字节一致性。
+
+## 已知边界(诚实标注)
+
+1. 组成捕获数组 64 行上限:armed batch > 64 行时超出部分无记录,contiguity 检查失败落旧 fallback(不正确的 pre-verify 恢复)——需要 INK_VERIFY_ROW_CAP=0 + 大规模并发才会触发,现实配置不可达,未投入防护。
+2. 重放保底依赖 committed 行位置连续(verify batch 的自然性质);非连续时同样落旧 fallback。
+3. replay 路径调 forward_batch 重放时 KV 按位置覆写,依赖"全局 KV 逐位置索引、SWA ring 大窗"的既有语义(与 CPU/HIP 重放路径相同假设)。
+4. mock 框架不支持 Metal kernel 内部状态断言,新增"多 slot partial-accept conv 正确性"测试在 mock 层面无法成立——覆盖边界在此,真机验证是唯一闭环。

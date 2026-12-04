@@ -1493,7 +1493,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
 
     // O(1) ZERO-REPLAY speculative rollback: restores exact post-token-`step_idx` ShortConv & f_rnn state!
     void restore_verify_step(int s, int step_idx) {
-        if (step_idx < 0 || step_idx >= 8) return;
+        if (step_idx < 0 || step_idx >= 32) return;
         const auto& c = mod->man.c;
         const size_t nkv = 3ul * (c.n_kv * c.head_dim);
         const size_t nd  = 3ul * c.hidden;
@@ -2115,7 +2115,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
 
             const std::string p = "model.llm.layers." + std::to_string(ip);
             const bool is_swa = (c.is_swa[ip] != 0);
-            const int save_ring = (step.record_verify_ring && n_active_slots == 1 && M <= 8) ? 1 : 0;
+            const int save_ring = (step.record_verify_ring && M <= 32) ? 1 : 0;
 
             // Fused attention-projection eligibility, hoisted above the controller/norm
             // emission so the has_msgs q/k/v rms_norm dispatches can be skipped when the
