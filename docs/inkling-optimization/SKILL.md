@@ -7601,3 +7601,19 @@ probe_results3.summary.json（12-02 落地，n_texts=6 留出集，engram_step11
 - 五分支全部合成数据测试通过
 **watcher 部署**（screen run11watch）：轮询 step16 三门输出齐全（partial=false）→ comparator → 按分支执行。终止条件 `touch /tmp/run11_watcher_stop`。
 **执行链当前状态**：step16-ifeval 在跑（~4.9 rows/min，ETA ~50min）→ 落地后编排器自动接 gsm8k+loopstress（~20min）→ watcher 点火/加训/升级。整条链无人工环节。
+
+## 2026-12-04 10:00 — 四路收割：D2 sparse 内核落地 / wave11 调研 / D-cut 上游包 / run11 pipeline
+
+### 1. D2 sparse column-GEMV（Archimedes，commit 6706be6aa，已核验收录）
+**numerics 定性修正（重要）**：column chain 与生产 sk23 GEMV 求和几何结构性不同，bitwise 复刻数学上不可能——sparse 是再基线化实验平面（与 INK_MOE_MMA 同级），正确契约是 **row-invariance**（同 token 的 gu bits 不依赖 batch 宽度与伴随行）。审计发现并修复继承实现三个真实缺陷：G1 按宽度混面（M≤2 门使 verify M=3-8 静默回退生产平面，直接违反 byte-identity 铁律）；meta[26] stride 未发布（M=1 每步垃圾索引）；hpart 16-pair 硬编码越界写。验证：P1 exact-value + P2 row-invariance 合成 harness PASS，qkvr 11/11 复跑，mock 79/79。**A/B 门修正：sparse-on 配置内 --spec-check byte-identity，不是与 sparse-off 对比**。宽 tile 重读权重字节，M=8 深 verify 可能性能为负——A/B 按 M 分桶看 TPROF。
+
+### 2. wave11 调研终审（Cicero，docs/inkling-optimization/research/wave11-survey.md）
+- **GLM-5.4（12-02）确认为 Loop Transformer**：28 层 GLM-5 base 2 次迭代 + per-token gates + hybrid KV + 第二 pass 复用 sparse-attention indices——R=2 looped-MoE 路线第二次被前沿生产模型验证，外部佐证 ctrlgate/crosspass/prefill-skip 方向。
+- **Floodgates 判决形态更新**：门 B 已 positive（0.9537），归宿是 **merged-verify 免训练 mask 行**（小时级 GPU 实验测 pos1/pos2 命中，死刑线<DFlash2 训后 60%）——**不排进百度 A800 训练队列**。
+- LoopD（2612.03418 浅 loop diffusion drafter 5.76× bitwise-identical）WATCH 门控；RIVET DEFER 弱；"Far, Not Just Long"（2612.03576）ADOPT 机理证据——**接受率审计改用引用距离分桶（零成本）**：崩塌由距离超 effective range 驱动而非上下文长度。MoLT/TALA/Verre/vLLM/nanoattention 维持关闭。
+
+### 3. D-cut 上游贡献包（Planck，release/dcut-costcurve/，README 14.4K + 可运行 reference 6/6 自测）
+证据逐条核对落位。**起草中发现的实质结论**（比成本曲线本身更有价值）：costfit 全部样本在 rows 8-10，深度 1-3 成本是线性外推（负截距 -10.2ms 非物理）；**waste-beyond-first-reject 仅 0.6%、772/899 链只有 2 行——row-cap 调度器已把链剪短，D-cut 在本数据集可回收上限很小，绑定约束是 drafter 深位置质量（p(3)=0）**。缺口：n60 harness 需记录 [dcut] witness 行+深度直方图；浅深度成本实测未做；t_draft=8ms 是默认值非实测。
+
+### 4. run11 收割链自动化（Laplace，tinker-run8/run11_pipeline.py，selftest PASS）
+hidden-gate 判决是唯一质量门（trailing reward 退出选择）；候选集数据驱动不写死；内存门串行化；dropfile 原子化。**leader 决策已下**：(1) hidden-gate 全灭 → 写 `/tmp/run11_needs_human` 报警（采纳）；(2) 多 checkpoint 过门 → 只验收最后一个过门者（GPU 纪律）；(3) `--state-from` 12 不改（run11 保持预注册原样，run12 再改 4）。
