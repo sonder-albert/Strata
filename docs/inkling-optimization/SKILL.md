@@ -8162,3 +8162,13 @@ arch 适配(engram 冷启动 → ctrlgate/loopgate A/B → latentmoe)> infra(D-c
 - **Speculative Loop (arXiv 2612.00989,阿里云)判 C — 上限被算死,不需要跑实验**:无 2-pass 实验(T=32/8/4),Inkling T=3(更正后)被迫深度比 33-50%,远超最优 12.5-25%;**"免费 draft"账目不成立**(k 个提案=k 次串行 pass1 在关键路径,只有第一位置免单);乐观加速 ~1.19× vs dspark 已有 1.35×;pass1 读出训练分布外(Inkling 固定 pass 数,无 Huginn 随机深度训练性质),先验上是 Floodgates 同类死法。**硬资产两件**:§3.2 成本公式 ΔC/Δτ < C/τ 可直接用于 dspark 调参;Table 3 EAGLE-1 以一半接受长度跑赢原生 drafting(2.485× vs 2.052×)——**独立佐证外挂 drafter 路线**。详版 `research/looped-draft-depth-audit.md`。
 - **KV Replay (arXiv 2611.19446,Hochreiter 组)判 C 当前/B- 未来**:零训练跨迭代 KV 共享被公开处刑(PPL 31.2→83.9 stride2)——**证实而非绕过**我们的 varloop 因果链;唯一出路 cache-compression training 是 from-scratch 证据,续训可行性零证据;且 KV 减半是内存项不是 decode 速度项,不立项加速。详版 `research/kv-replay-audit.md`。
 - **两篇共同结论:不动摇 dspark 外挂 drafter + Metal kernel 利用率主线,各提供加固证据。**
+
+## 2026-12-05 05:40 — GLM-5.4 跨 pass 路由复用:先天死亡,不立项(Turing 分析,leader 日志)
+
+详版 `research/expert-index-reuse-design.md`(探针数据存档 `research/router-probe/`)。三重死亡:
+
+1. **前提错位**:GLM-5.4 复用的是注意力 index 而非 expert routing indices——wave63 报道解读有误,借鉴对象本身不存在。
+2. **重合率实测死刑**(wave49 探针,非新测量):相邻 pass 同层 expert top-8 重合率仅 0.486,pass1→3 跌到 0.34,末层 0.16——复用等于强制改写一半 expert 选择,是语义变异不是近似。
+3. **收益侧不存在**:pass 串行执行无法共享 expert streaming;单 slot 只省 router GEMM(+1.8%);CB r=4 满载上限也仅 +8-15%。
+
+**教训登记:GLM-5.4 权重未开源,二手报道的架构细节不可直接当设计输入——此条今后适用于所有 GLM-5.4 情报。**一致性正则(训练侧让跨 pass 路由趋同)保留为低优先级 option,不排期。
