@@ -7835,3 +7835,31 @@ kaggle-seq screen 压轨 distill-v2 第一推(selftest 全绿、数据集挂载�
 ### 魔搭实例:API 确认三实例全 Stopped(用户手动启动未生效或又掉线)
 - 用新鲜解密 cookie 直查 `/api/v1/notebooks/all?Channel=dsw&Paged=true`:V100 实例 dsw-hqr153qa28muwrr447 Status=Stopped,IsActive=false,RemainingTime=0。
 - 结论:用户点击"启动"没有成功拉起,或拉起后又被平台回收。启动按钮有验证码,vigil 无法自动。**人工阻塞保持**:需要在 web console 确认实例真状态;若平台频繁回收,考虑改用 CLI/SDK 建 Pipeline 任务绕开 notebook 保活问题。
+
+
+## 2026-12-04 20:05 — byteident 二分判决 + dspark-distill v1 after-eval + repack(leader 日志)
+
+### byteident-solo(parallel=1)二分判决:病灶不在 merged 组合,在 batch-width 数值
+- solo(parallel=1,无 merged multi-slot)spec-on/off:**仍有发散**——r0_essay/r1_essay 两轮精确同位 first_diff=116;其余 6/8 字节一致。
+- parallel=4 对比:r0_math/r1_math 同位 414(跨轮确定性),但 r0_code 171 vs r1_code 318(跨轮**不同**!)。两轮间同 input 不同发散点 ⇒ 存在非确定性分量(atomic/调度序),同位发散点 ⇒ 存在确定性 width-dependent 分量。两类都是浮点归约序噪声的表现,非随机状态破坏签名。
+- **判决框架更新**:merged 组合索引排除(单槽也发散)。最可能机制 = verify(M>1 行宽)与 draft-off(M=1)路径的浮点归约序不同,near-tie argmax 在宽批计算下翻转——这是 batch-width-dependent numerics 的已知表现类,mock 测不到(只有数学契约没有位级 kernel 语义)。
+- **判别实验已投放**(34-margin-probe.json):同一 essay prompt 双臂,INK_VERROW_DUMP 采发散周期附近的 top1-top2 margin。微小 margin(≲1.0 candval)= 噪声翻转(spec 决策对 verify 自身数值仍是 exact-greedy,质量无损);大 margin/缺行 = 残存破坏。
+- **政策含义(待 margin 证据定案后裁决)**:若证实噪声翻转,byte-identity 在 width-dependent kernel 下不可达(除非全链路 batch-invariant 内核),质量验收应走主流 bench 对照而非字节恒等——这正是用户"不降质量"要求的正确 operationalization。megakernel/单同步线若声称 bitwise(6/6 prompts match),其口径需复核是否同此噪声类。
+- 附带观察:solo 时 spec-on 43.8 tok/s vs off 29.2(1.5x 加速,无槽竞争);parallel=4 时 spec-on 反而 10.2 vs off 11.3——并行下 verify 宽批的边际成本盖过 acceptance 收益,这就是 CB server/merged verify 线要解决的核心经济问题。
+
+### dspark-distill v1 after-eval(CPU 口径,n=600 同协议)
+| 口径 | before(native MTP) | after(mtp_ft) |
+|---|---|---|
+| acc/pos1 | 0.42 | **0.498** |
+| acc/pos2 | 0.33 | 0.362 |
+| acc/pos3 | 0.24 | **0.313** |
+| acc/pos4-7 | 0.19/0.18/0.16/0.16 | 0.303/0.29/0.265/0.255 |
+| 独立链长期望 | 1.60 | 1.76 (+10%) |
+
+- 训练真实完成(3000 步,loss 收敛)且 distillation 方向正确,深位(pos3+)提升最大——正是修复后引擎深链崩塌区间,训练与引擎修复同向叠加。
+- **警惕**:CPU harness 独立位口径 pos1=0.42-0.50 与引擎实测 pos1=0.76-0.78 系统性不符(harness 失准,验证集/协议差异),只能用于 before/after 相对比较,不能预测引擎绝对数。
+- repack 已完成:sq10-dsparkdistill.strata(9.75GB,mtp_ft BF16→S5_K/Q8_ROW 重编码)。**33-dsparkdistill-ab.json 已激活**——引擎实测 acc/speed 才是激活判决依据。
+
+### 管道状态
+- Kaggle 下载修复:`kaggle kernels output` CLI 在代理下反复 IncompleteRead;REST 直签 URL+Range 断点续传(/tmp/kf_fetch.py→/tmp/kf_fetch2.sh curl -C -)成功,635.8MB 完整拉取。此模式应成为后续 artifact 拉取默认。
+- tables build:16 分片完成 6;uploader 链式等待(build→ckptbig→serial upload)。dsparkcore/ckpt-config/train-texts/hy4-engram-kit dataset 均已创建;ckptbig 19.5GB 与 tables 31.7GB 上传管道在推进。
