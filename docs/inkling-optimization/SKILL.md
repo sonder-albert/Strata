@@ -7781,3 +7781,30 @@ kaggle-seq screen 压轨 distill-v2 第一推(selftest 全绿、数据集挂载�
 - v2/engram/loopgate/ctrlgate 四个 payload 全部修补:npz 分片 cat 拼接、dataset 挂载优先、bf16 转换链删除(loopgate/ctrlgate;transformers 5.25.1 内置解量化直读)。selftest S1-S4 全 PASS 含真权重字节级验证。
 - 上传管道:dsparkcore ETA ~18:40(2.49GB,v2 关键路径)→ ckptbig 19.5GB ~23:40 → tables 31.7GB ~07:30。上行钉死 1.1MB/s。
 - 明早 08:00 人工步骤:ignite-0800.sh step0/1 → push 后 10min fetch 日志过死亡点(v2 看 [weights] load OK+step 20;engram 看 hit-rate gate+loss<7.3)。
+
+## 2026-12-04 18:50 — ENGINE-FAULTY 修复后验收:mean_step 2.52→3.08,深链崩塌修复确认(leader 日志)
+
+### dflash2-p0-fixedengine-3arm 出分(修复后引擎,mock 84/84 同源二进制)
+| 口径 | 修复前(17:30) | 修复后(18:45) | 判决锚 |
+|---|---|---|---|
+| O1 mean_step | 2.521 | **3.077** | ENGINE-CLEAN 线 3.2,vllm 参照 3.58 |
+| O1 pos1 | ~0.73 | **0.7802** | — |
+| D0 mean_step | 2.605 | **3.149** | — |
+| D0 pos1 | ~0.73 | **0.7603** | — |
+| D0 深链 pos2-6 | 崩塌(零点几) | **0.77/0.67/0.68/0.53/0.50** | 深链崩塌修复确认 |
+
+**判决:GRAY,但偏向"修复成立"。** ring 修复确实消灭了深链崩塌(修复前 pos2+ 零点几→现在 0.5-0.77 梯度),mean_step 提升 +23%。未达到 3.2 的缺口按机制拆解主要在 draft 权重本身的深位质量(pos5/6 仍 ~0.5),这是训练问题(distill-v2 目标),不是引擎问题。**ENGINE-FAULTY 主线可以降级为 CLOSE-ABLE,等 byte-identity 腿最后确认**。
+
+### 数据质量警告(必须随判决携带)
+1. **字节一致性比较无效化**:probe 的 byte_identity 是 D0(蒸馏权重)vs O1(官方权重)跨权重比较——按设计应同权重跨引擎比较。8/10 请求发散不能作为契约破坏证据,这组数字废弃。真正需要的验收腿:**同一权重 spec-on vs spec-off 的贪婪流一致性**(orchestrator 排队或手动)。
+2. **提前停止污染**:10 请求中 6 个生成 <10 token(r0_prose len1/len3 等)——256 gen cap 远未用满,mean_step 从极短样本计算,统计功效弱。需要查停止原因(EOS 过早?崩溃?)并在下一轮 probe 增加 min-tokens 过滤。
+3. acc_rate_offered(0.35-0.40)与 pos1(0.76-0.78)的巨大反差是因为 offered 含全部深度位而深位天然递减——mean_step 才是正确聚合口径,pos1 是质量上限口径。
+
+### dcut-longctx 验收(harness 修复生效)
+- r3 腿 verrow 177 批/601 行实采——流水线并发改造生效,同流量 r2 是 0 行。
+- **判决:NO-DECAY**(窗内 acc 0.988 vs 深位 2048-4096 acc 0.9804,decay 0.0076)——draft acceptance 在 4K 上下文内不随参考距离衰减,"Far, Not Just Long"的邻近律在我们的 4K 窗口内不构成约束。r*=2 校准全域有效。
+- 但注意 pos0 口径 acc 0.975 vs probe pos1 0.76-0.78——长上下文 NIAH 流量比 probe 混合流量更 predictable,跨流量口径不可比。
+
+### math500 run10-step12: 92.8%(464/500, 61min, 38 tok/s)
+- L1 43/43、L2 90/90、L3 103/105、L4 115/128、L5 113/134——难度梯度健康,无格式崩塌。
+- 参照系注记:math500-full base(12-03 出分)是 gen4096/temp0 口径,本次 temp0.6+chat0.9 口径,跨口径不可直接对比;report_table_fill 的表内同口径才可比。
