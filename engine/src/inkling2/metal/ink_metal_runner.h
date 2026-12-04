@@ -1503,7 +1503,14 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         }
     }
 
-    // O(1) ZERO-REPLAY speculative rollback: restores exact post-token-`step_idx` ShortConv & f_rnn state!
+    // O(1) ZERO-REPLAY speculative rollback: restores exact post-row-`step_idx` ShortConv & f_rnn state!
+    // step_idx is the BATCH ROW of the last committed input token, in whichever index space
+    // the caller's verify batch used — both call families agree on the value because the
+    // ring rows are global-batch-row indexed and single-slot fused batches start at row 0:
+    //   - serve ring-hit path: step_idx = m_star, the global batch row whose pos == keep_len-1;
+    //   - fused/legacy single-slot paths: step_idx = acc (accepted drafts), since row 0 is the
+    //     anchor input and row i carries draft_ids[i-1], so row acc is exactly the input row
+    //     of the last committed token (apos-1 semantics, same as vendor hidden_states[ends-1]).
     void restore_verify_step(int s, int step_idx) {
         if (step_idx < 0 || step_idx >= 32) return;
         const auto& c = mod->man.c;
@@ -4237,6 +4244,19 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             }
         }
         // Update latest f_rnn per slot if taps were captured (tree mode commits via commit_tree_path!)
+        // Semantic contract (vendor prepare_context_anchor): dsp_frnn_slot[s] must end each
+        // decode iteration holding the target feature row of the LAST COMMITTED INPUT token
+        // (pos = apos - 1). This per-row overwrite is the commit channel for every capture
+        // batch that is NOT a partially-rejected verify batch:
+        //   - plain decode/prefill rows: the slot's last batch row IS its last fed input;
+        //   - full-accept verify: chain-tail row nd is the input row of the last accepted
+        //     draft token (input of row i is draft_ids[i-1]) — exactly correct, no repair;
+        //   - the repair forward (partial accept): its single row feeds the correction
+        //     token, which IS apos-1 by the time the next chain is drafted.
+        // The stale intermediate values this loop writes for partially-rejected verify rows
+        // are corrected after acceptance is known: rollback_slot() restores the exact row
+        // from dsp_frnn_tmp[m_star]/the ring replay before any later draft reads the slot
+        // (dsp_frnn_tmp rows are batch-row-indexed and survive until the next capture batch).
         if (step.capture_taps && use_dspark && !is_tree) {
             const float* src = dsp_frnn_tmp.as<float>();
             float* dst = dsp_frnn_slot.as<float>();

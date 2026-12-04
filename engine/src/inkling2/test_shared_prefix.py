@@ -1759,6 +1759,99 @@ class DeferRepair(unittest.TestCase):
                                 f"{leg} slot {s}: no draft rejected — erratic injection vacuous: {line}")
 
 
+class VerifyForwardFlavorParity(unittest.TestCase):
+    """Cross-forward-flavor parity on the merged multi-slot verify path with erratic
+    partial accepts: the same workload must produce byte-identical per-slot streams
+    whether the verify batch is consumed through dense logits rows, candidate rows, or
+    the fused greedy-argmax path.
+
+    Why this gate exists: the fused argmax path is the production default for greedy
+    spec verify, and it is exactly the path where the Metal backend previously skipped
+    verify-ring composition recording — every partial-accept rollback then fell back to
+    stale or pre-verify state, corrupting the committed-prefix conv recurrence. The mock
+    backend's rollback is a pure function of the committed prefix, so this test cannot
+    reproduce the Metal ring defect itself; what it pins down is the serve-layer
+    consumption contract the ring recording now depends on — identical acceptance
+    resolution, rollback keep_len sequencing, and emission order across all three
+    forward flavors. A flavor skew here means verify consumption depends on the row
+    representation, which is precisely the failure class the Metal fix addresses.
+
+    Anti-vacuity: erratic ordinals force real rejects in every leg (drafts accepted <
+    offered per slot), so the comparison is never a full-accept no-op."""
+
+    SHORT = list(range(30, 50))
+
+    def _drive(self, env_extra):
+        import os as _os
+        env = dict(_os.environ)
+        env["INK_TEST_DSPARK"] = "1"
+        env["INK_TEST_DSPARK_ERRATICS"] = "1,3,5"
+        env.update(env_extra)
+        p = subprocess.Popen([ENGINE], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, env=env)
+        while True:
+            line = p.stdout.readline()
+            if line.startswith("READY "):
+                break
+            if not line:
+                raise AssertionError("engine exited before READY")
+        p.stdin.write("BGEN 0 40 " + ",".join(map(str, self.SHORT)) + "\n")
+        p.stdin.write("BGEN 1 40 " + ",".join(map(str, self.SHORT)) + "\n")
+        p.stdin.flush()
+        toks, done = {0: [], 1: []}, {}
+        end = time.monotonic() + 30
+        while len(done) < 2 and time.monotonic() < end:
+            line = p.stdout.readline()
+            if not line:
+                break
+            if line.startswith("BT 0 ") or line.startswith("BT 1 "):
+                parts = line.split()
+                toks[int(parts[1])].append(int(parts[2]))
+            if line.startswith("BDONE "):
+                done[int(line.split()[1])] = line.strip()
+        p.stdin.write("QUIT\n")
+        p.stdin.flush()
+        p.stdin.close()
+        p.wait(timeout=10)
+        err = p.stderr.read()
+        p.stdout.close()
+        p.stderr.close()
+        self.assertEqual(p.returncode, 0, f"engine exit {p.returncode}")
+        return toks, done, err
+
+    def test_dense_cand_amax_streams_identical_under_partial_accepts(self):
+        import re as _re
+        legs = {}
+        for label, extra in [("dense", {}),
+                             ("cand", {"INK_TEST_CAND": "1"}),
+                             ("amax", {"INK_TEST_AMAX": "1"})]:
+            toks, done, _ = self._drive(extra)
+            self.assertEqual(len(done), 2, f"{label}: not both slots finished: {done}")
+            for s, line in done.items():
+                m = _re.search(r"drafts=(\d+):(\d+)", line)
+                self.assertIsNotNone(m, f"{label} slot {s}: BDONE missing drafts counters: {line}")
+                self.assertLess(int(m.group(2)), int(m.group(1)),
+                                f"{label} slot {s}: no draft rejected — erratic injection vacuous: {line}")
+            legs[label] = toks
+        for flavor in ("cand", "amax"):
+            for s in (0, 1):
+                self.assertEqual(legs["dense"][s], legs[flavor][s],
+                                 f"slot {s} stream diverged between dense and {flavor} verify consumption")
+        self.assertGreater(len(legs["dense"][0]), 10, "anti-vacuity: too few BT tokens captured")
+
+    def test_amax_defer_repair_stream_byte_identical(self):
+        """The defer-repair losslessness gate on the fused-argmax flavor specifically:
+        defer on vs off must not change any slot's emission sequence when verify rows
+        arrive as bare argmax ids (no logits materialize at all)."""
+        t_off, _, e_off = self._drive({"INK_TEST_AMAX": "1"})
+        t_on, _, e_on = self._drive({"INK_TEST_AMAX": "1", "INK_SPEC_DEFER_REPAIR": "1"})
+        for s in (0, 1):
+            self.assertEqual(t_off[s], t_on[s],
+                             f"slot {s} stream diverged under deferred repair on the amax path")
+        self.assertIn("[defer-repair] first deferred partial-accept", e_on)
+        self.assertNotIn("[defer-repair]", e_off)
+
+
 class PassComposerSeam(unittest.TestCase):
     """INK_PASS_COMPOSER=1 compositor dispatch (CB-server v2 first increment).
 

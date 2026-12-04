@@ -237,7 +237,15 @@ public:
                 }
                 if (n_committed > 0) {
                     StepBatch rb;
-                    rb.capture_taps = false;
+                    // capture_taps on: the replayed rows ARE the committed inputs, so their
+                    // tap capture is semantically exact — it rewrites the dsp_ctx entries at
+                    // the committed positions AND lets the per-row f_rnn overwrite leave
+                    // dsp_frnn_slot with the feature of the last committed input row
+                    // (keep_len-1), which is precisely the vendor apos-1 contract. With
+                    // capture_taps=false the slot kept the pre-verify frnn_snaps_ restore,
+                    // which is stale by exactly the accepted length (defer-repair mode had
+                    // no later repair forward to correct it).
+                    rb.capture_taps = true;
                     const int base = keep_len - n_committed;
                     for (int i = 0; i < n_committed; ++i) rb.push(slot, base + i, replay_toks[i], false);
                     std::string rerr;
@@ -558,42 +566,7 @@ public:
         st.pos = batch.pos;
         st.tok_ids = batch.token_ids;
         st.capture_taps = batch.capture_taps;
-        // Verify-ring arming (S1 fix): snapshot_slot() arms a slot for its next speculative
-        // pass; the first multi-row batch containing an armed slot IS the verify batch.
-        // The ring rows are indexed by global batch row m, so merged multi-slot verify
-        // compositions record every row of every slot. The legacy same-slot heuristic stays
-        // as the fallback for callers that verify without snapshot arming.
-        if (!in_replay_ && st.M > 1) {
-            uint64_t batch_armed = 0;
-            for (int m = 0; m < st.M; ++m) {
-                const int s = st.slot_ids[m];
-                if (s >= 0 && s < 64) batch_armed |= ring_armed_ & (1ull << s);
-            }
-            bool armed_hit = (batch_armed != 0);
-            bool same_slot_small = false;
-            if (!armed_hit && st.M <= 8) {
-                bool same_slot = true;
-                for (int m = 1; m < st.M; ++m) if (st.slot_ids[m] != st.slot_ids[0]) { same_slot = false; break; }
-                same_slot_small = same_slot;
-            }
-            if (armed_hit || same_slot_small) {
-                st.record_verify_ring = true;
-                ver_rows_.valid = true;
-                ver_rows_.covered = (st.M <= 32);
-                ver_rows_.n = std::min(st.M, 64);
-                for (int m = 0; m < ver_rows_.n; ++m) {
-                    ver_rows_.slots[m] = st.slot_ids[m];
-                    ver_rows_.pos[m] = st.pos[m];
-                    ver_rows_.toks[m] = st.tok_ids[m];
-                }
-                ring_armed_ &= ~batch_armed;
-                if (same_slot_small && !armed_hit) {
-                    last_ver_slot_ = st.slot_ids[0];
-                    last_ver_pos0_ = st.pos[0];
-                    last_ver_m_ = st.M;
-                }
-            }
-        }
+        capture_verify_ring(st);
         const int D = mod_.man.c.hidden;
         bool any_img = false;
         for (int idx : batch.img_embed_idx) if (idx >= 0) { any_img = true; break; }
@@ -739,6 +712,7 @@ public:
         st.pos = batch.pos;
         st.tok_ids = batch.token_ids;
         st.capture_taps = batch.capture_taps;
+        capture_verify_ring(st);
         const int D = mod_.man.c.hidden;
         bool any_img = false;
         for (int idx : batch.img_embed_idx) if (idx >= 0) { any_img = true; break; }
@@ -838,6 +812,7 @@ public:
         st.pos = batch.pos;
         st.tok_ids = batch.token_ids;
         st.capture_taps = batch.capture_taps;
+        capture_verify_ring(st);
         const int D = mod_.man.c.hidden;
         bool any_img = false;
         for (int idx : batch.img_embed_idx) if (idx >= 0) { any_img = true; break; }
@@ -1308,6 +1283,47 @@ public:
 private:
     void drop_ckpt(int slot) {
         if (slot >= 0 && slot < (int)ckpts_.size()) ckpts_[slot].valid = false;
+    }
+    // Verify-ring arming (S1 fix, hoisted into a shared helper): snapshot_slot() arms a
+    // slot for its next speculative pass; the first multi-row batch containing an armed
+    // slot IS the verify batch. The ring rows are indexed by global batch row m, so
+    // merged multi-slot verify compositions record every row of every slot. The legacy
+    // same-slot heuristic stays as the fallback for callers that verify without snapshot
+    // arming. Called identically from ALL three serve entry paths (dense logits,
+    // candidate rows, fused greedy argmax) — before the fix only the dense path
+    // recorded, so greedy/penalty-free verify (the production default) rolled back
+    // against stale or missing ring data on every partial accept.
+    void capture_verify_ring(ink_metal::InkBatchStep& st) {
+        if (in_replay_ || st.M <= 1) return;
+        uint64_t batch_armed = 0;
+        for (int m = 0; m < st.M; ++m) {
+            const int s = st.slot_ids[m];
+            if (s >= 0 && s < 64) batch_armed |= ring_armed_ & (1ull << s);
+        }
+        bool armed_hit = (batch_armed != 0);
+        bool same_slot_small = false;
+        if (!armed_hit && st.M <= 8) {
+            bool same_slot = true;
+            for (int m = 1; m < st.M; ++m) if (st.slot_ids[m] != st.slot_ids[0]) { same_slot = false; break; }
+            same_slot_small = same_slot;
+        }
+        if (armed_hit || same_slot_small) {
+            st.record_verify_ring = true;
+            ver_rows_.valid = true;
+            ver_rows_.covered = (st.M <= 32);
+            ver_rows_.n = std::min(st.M, 64);
+            for (int m = 0; m < ver_rows_.n; ++m) {
+                ver_rows_.slots[m] = st.slot_ids[m];
+                ver_rows_.pos[m] = st.pos[m];
+                ver_rows_.toks[m] = st.tok_ids[m];
+            }
+            ring_armed_ &= ~batch_armed;
+            if (same_slot_small && !armed_hit) {
+                last_ver_slot_ = st.slot_ids[0];
+                last_ver_pos0_ = st.pos[0];
+                last_ver_m_ = st.M;
+            }
+        }
     }
     std::vector<PromptCkpt> ckpts_;
     mtl::Context cx_;

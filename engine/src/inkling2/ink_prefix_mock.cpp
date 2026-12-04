@@ -360,6 +360,35 @@ public:
         }
         return true;
     }
+    // INK_TEST_AMAX=1: fused greedy-argmax rows, exercising the forward_batch_argmax consumer
+    // path — the production default for greedy spec verify, and the path whose Metal backend
+    // implementation previously bypassed verify-ring recording entirely. Same recurrent model:
+    // out_ids[r] is the argmax (= the unique +10 peak) of logits row r in ORIGINAL token ids,
+    // exactly the metal contract. Gated like the cand path for the same reason.
+    bool supports_greedy_argmax() const noexcept override { return std::getenv("INK_TEST_AMAX") != nullptr; }
+    bool forward_batch_argmax(const ink2::StepBatch& b, std::vector<int32_t>& out_ids, std::string&) override {
+        out_ids.assign((size_t)b.count_logits(), 0);
+        int row = 0;
+        for (int i = 0; i < b.n_tokens; ++i) {
+            int s = b.slot_ids[i], p = b.pos[i];
+            require(p <= position[s]);
+            if (p < position[s]) {
+                position[s] = p;
+                uint64_t r = 0;
+                for (int gi = 0; gi < p; ++gi) r = r * 131 + global[s][gi];
+                recurrent[s] = r;
+            }
+            global[s].resize(p + 1);
+            global[s][p] = b.token_ids[i];
+            recurrent[s] = recurrent[s] * 131 + b.token_ids[i];
+            ++position[s];
+            if (b.want_logits[i]) {
+                out_ids[(size_t)row] = predict(recurrent[s]);
+                ++row;
+            }
+        }
+        return true;
+    }
 };
 }
 int main() {
