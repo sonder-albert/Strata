@@ -7905,3 +7905,28 @@ kaggle-seq screen 压轨 distill-v2 第一推(selftest 全绿、数据集挂载�
 
 ### v1 dsparkdistill 归档判决(防重犯)
 - v1 产物(mtp_ft.safetensors + sq10-dsparkdistill.strata)不删除、不激活——作为 v2 live A/B 的对照锚点保留(预注册门要求 v2 live pos0 >= v1 live 0.357)。
+
+
+## 2026-12-04 21:15 — 主流 bench 矩阵出分 + Tinker Prime 放量授权(leader 日志)
+
+### 主流 bench 汇总(修复后引擎 18:22+,spec-on 参与,口径 temp0.6+chat0.9)
+| bench | run10-step12 | run11-step16 | base 参照 |
+|---|---|---|---|
+| mmlu n500 | **86.6%** | 81.8% | 57.6% (base33 canon,口径待核) |
+| math500 | **92.8%** | 79.6% (L5 68/134 塌方) | — |
+| gsm8k strict | 93.3% | **94.7%** | — |
+| humaneval | 84.8% | 84.1% | — |
+
+- 判读修正(撤回 19:45 的"修复前引擎"注记):math500 run10 腿 17:39 起跑确实用修复前二进制,但 **mmlu/run11-math500 腿全部在 18:22 重建后**,是修复后引擎数字。spec 无损语义下质量分数有效;byteident 噪声翻转对 bench 分数的影响是 ±噪声级,不改变大缺口判决。
+- run11/run12 家族画像:数学难题(L5)显著弱于 run10、思考更短(137 vs 730 ntok 失败样本均值)——"思考变短是否掉质量"在最难档得到肯定答案;与 GLM-5.4"loop 换隐式深度"的旗舰趋势相反方向。run12 验收三腿(gsm8k/ifeval/loopstress,prio 42)排队中,发布候选裁决等它们。
+- mmlu-unbound-v3 腿在跑——"以后都用 unbound"决策的量化对照。
+
+### Tinker Prime 放量(用户指示"tinker 利用起来")
+- MVE 结论(Noether):流水线 PASS(client 创建/GRPO loop/checkpoint 全通),3-step 行为验收 FAIL 但判读为小批量无统计功效(zero-variance 丢组),非配方问题。
+- 已授权放量:AdamW lr 1e-4、r=32 attn+experts、30×16×8、caps 4096/8192、off_frac 0.25,screen 后台+独立监控,成本上限 $10 免费层。checkpoint 过滤 path=null,合并必须 stochastic rounding。
+- 完成后本地 canonical strata eval 定案,不与 run 系晋级裁决混淆。
+
+### Kaggle 点火链最终状态(12-05 自动点火就绪)
+- v2:taps/dspark-core/train-texts 三挂载齐(REST 验证);sequencer 15min 重试。
+- engram:ckpt-config/hy4-kit/train-texts 挂载齐;raw-nvfp4(ckptbig 19.5GB)上传中 ETA ~23:40,tables build 6/16+排队上传——未齐则 fallback(19min/15min 税),非阻塞。
+- sync_dataset_sources 已改双向(.want sidecar),防止永久 fallback。
