@@ -7893,3 +7893,15 @@ kaggle-seq screen 压轨 distill-v2 第一推(selftest 全绿、数据集挂载�
 - byteident-margin-probe verrow_rows=0:parallel=1 单槽走 **fused single-slot verify 路径**,不经过 merged-verify 的 serve 循环——INK_VERROW_DUMP 只在 merged 循环里 emit。**verrow 对 solo 场景结构性失明**,这正是错误信息最少的路径。
 - 推论:byteident 三类观测需要重新归位:(a)solo 发散(fused 路径,width 数值);(b)parallel 同位发散(merged 路径,可 verrow);(c)parallel 跨轮异位发散(非确定分量)。margin 判别实验必须在 parallel=4 重跑才有 verrow 数据。修正版探针已排队。
 - 状态汇总:主流 bench(mmlu 系)在跑;run12 验收三腿排队;Kaggle 上传管道继续;12-05 08:00 点火链 v2→engram→loopgate→ctrlgate。
+
+
+## 2026-12-04 21:00 — Kaggle 点火链修复:train-texts 数据集真空 + sync 守卫单向缺陷(leader 日志)
+
+### 发现并修复的连锁 bug
+1. **inkling-train-texts 数据集从未真正存在**(upload_state.json 记了 token 但 create 失败静默)——REST list 返回 0 文件。已用 `upload_queue.ensure_dataset` 重建,验证 1 文件在线。
+2. **sync_dataset_sources.py 单向缺陷**:数据集未就绪时剪除是对的,但就绪后不会加回来——一旦 push 撞上未就绪窗口,内核永久走 in-kernel fallback(19min HF 税/15min tables 构建税)。已改双向同步:`<meta>.want` sidecar 记录目标全集,每轮重查并重加。v2/engram 两个 .want 已写。
+3. v2 kernel-metadata 恢复 3 挂载(taps 4 分片+dspark-core+train-texts 均 REST 验证);engram 恢复 3/5(raw-nvfp4=ckptbig 19.5GB 上传中 ETA ~23:40,tables 16 分片 build 完成 6+排队上传)。
+4. 配额余量:weekly 30h 已满,sequencer 每 15-20min 重试,reset 后自动点火无需人工——但 push 时若 dataset 未齐会走 fallback(可接受,非阻塞)。
+
+### v1 dsparkdistill 归档判决(防重犯)
+- v1 产物(mtp_ft.safetensors + sq10-dsparkdistill.strata)不删除、不激活——作为 v2 live A/B 的对照锚点保留(预注册门要求 v2 live pos0 >= v1 live 0.357)。
