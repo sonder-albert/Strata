@@ -7972,3 +7972,22 @@ margin 探针两轮空转(solo+p4 均 0 行)根因:**verrow 只在 merged verify
 3. ckptbig 上传完成 → engram raw-nvfp4 挂载生效(sync 双向会自动重加)。
 4. Tinker Prime 30 步是否完成 → best-k 合并(stochastic rounding)→ 是否值得本地 canonical eval。
 5. mmlu-unbound-v3 出分 → "以后都用 unbound"决策量化。
+
+
+## 2026-12-05 00:10 — mmlu-unbound-v3 出分 + ckptbig 上传死亡修复(leader 日志)
+
+### mmlu 全矩阵(修复后引擎,n500,同口径)
+| 权重 | acc |
+|---|---|
+| sq10 base | 57.2% |
+| **unbound-v3** | **76.2%** |
+| run11-step16 | 81.8% |
+| run10-step12 | 86.6% |
+
+- **"以后都用 unbound"决策的量化注记**:unbound-v3(76.2%)较原生 base(57.2%)提升 +19pp(思考纪律的收益真实),但显著低于 run10(86.6%)/run11(81.8%)。**unbound 适合作为后训练起点/基座,不应作为终点**——用户"基座用 q10 量化版本,如果他们没发布 unbound q10 量化那我们就自己做一个类似的东西"的策略与数据一致:用 unbound 做基座,再叠 run 系训练。
+- humaneval/math500 的 unbound 对照未测(队列尾);若要做"自研 unbound-like"配方,MVE 数据已够:Tinker Prime prod run 的 think_tok 趋势(1575→1223 median,step15 存储事故中断,Noether 修复续训中)是同目标的在轨实验。
+
+### 管道修复
+- **ckptbig 上传死亡发现**:upload_queue(19.5GB)进程在昨晚某时消失(屏幕 dsupload 不在,upload_state 无记录)——19.5GB 上传从头重启(REST blob 不支持跨会话 resume)。ETA ~05:00。engram raw-nvfp4 挂载继续等。
+- tables build 停滞裁决维持(吃 15min fallback)。
+- Tinker prod run step15 死于免费层 checkpoint 存储上限;Noether 负责清理+resume+降存储策略续训。
