@@ -1,5 +1,6 @@
 // Exercise the real serve scheduler with recurrent state and append-only global KV, without a GPU.
 #include "ink_serve.h"
+#include "ink_timeline.h"
 #include <chrono>
 #include <cstdlib>
 #include <thread>
@@ -185,6 +186,9 @@ public:
     int dspark_draft(int slot, int32_t anchor_tok, int anchor_pos, int max_draft,
                      int32_t* out, std::string&) override {
         if (!dspark_enabled()) return 0;
+        ink2::tl::TlFrame tlf;
+        if (ink2::tl::on()) ink2::tl::open(tlf, "mock_draft", max_draft, 0);
+        ink2::tl::TlGuard tlg(tlf);
         uint64_t r = recurrent[slot];
         for (int i = 0; i < max_draft; ++i) {
             r = r * 131 + (i == 0 ? anchor_tok : out[i - 1]);
@@ -262,6 +266,9 @@ public:
     }
 
     bool forward_batch(const ink2::StepBatch& b, float* logits, ink2::TapCapture*, std::string&) override {
+        ink2::tl::TlFrame tlf;
+        if (ink2::tl::on()) ink2::tl::open(tlf, "mock_fwd", b.n_tokens, 0);
+        ink2::tl::TlGuard tlg(tlf);
         if (std::getenv("INK_TEST_TRACE"))
             fprintf(stderr, "[trace] fwd m=%d lg=%d taps=%d\n", b.n_tokens, b.count_logits(), (int)b.capture_taps);
         // INK_TEST_SLOW_MIDPREFILL_MS: sleep only on CONTINUATION prefill chunks (contiguous
@@ -316,6 +323,9 @@ public:
     // available, and the pre-existing suite pins the full-row host-sampling stream.
     bool supports_candidates() const noexcept override { return std::getenv("INK_TEST_CAND") != nullptr; }
     bool forward_batch_cand(const ink2::StepBatch& b, ink2::CandRows& out, std::string&) override {
+        ink2::tl::TlFrame tlf;
+        if (ink2::tl::on()) ink2::tl::open(tlf, "mock_fwd", b.n_tokens, 0);
+        ink2::tl::TlGuard tlg(tlf);
         int row = 0;
         out.rows = b.count_logits();
         // The CandRows layout contract: row r lives at [r * kInkCandidates .. ) even when
@@ -371,6 +381,9 @@ public:
     // exactly the metal contract. Gated like the cand path for the same reason.
     bool supports_greedy_argmax() const noexcept override { return std::getenv("INK_TEST_AMAX") != nullptr; }
     bool forward_batch_argmax(const ink2::StepBatch& b, std::vector<int32_t>& out_ids, std::string&) override {
+        ink2::tl::TlFrame tlf;
+        if (ink2::tl::on()) ink2::tl::open(tlf, "mock_fwd", b.n_tokens, 0);
+        ink2::tl::TlGuard tlg(tlf);
         if (std::getenv("INK_TEST_TRACE"))
             fprintf(stderr, "[trace] amax m=%d lg=%d taps=%d\n", b.n_tokens, b.count_logits(), (int)b.capture_taps);
         out_ids.assign((size_t)b.count_logits(), 0);

@@ -28,6 +28,7 @@
 #include "ink_metal_vision.h"
 #include "../ink_batch.h"
 #include "../ink_vsl.h"
+#include "../ink_timeline.h"
 
 namespace ink_metal {
 
@@ -119,6 +120,34 @@ struct InkMetalRunner {
     int kv_fp8 = 0;   // 0 = main KV cache FP16 (default), 1 = FP8_E4M3 (half capacity/bandwidth)
     bool trace_experts = std::getenv("INK_TRACE_EXPERTS") != nullptr;
     std::vector<std::pair<std::string, size_t>> prof_marks;   // INK_TIMELINE: (label, dispatch index)
+
+    // INK_TIMELINE=<file> GPU sync-bubble instrumentation: the wrappers below time every
+    // synchronous GPU submission round trip (encode+commit+wait wall, plus the command
+    // buffer's GPU execution window) into the innermost open timeline frame. When the
+    // timeline is off the calls forward verbatim — one predictable branch, no clocks.
+    double tl_run_graph(const std::vector<mtl::Dispatch>& ds, size_t count = (size_t)-1) {
+        if (!ink2::tl::on()) return cx->run_graph(ds, count);
+        const double t0 = ink2::tl::now_s();
+        const double g = cx->run_graph(ds, count);
+        ink2::tl::note_gpu(g, ink2::tl::now_s() - t0);
+        return g;
+    }
+    double tl_run_graph_range(const std::vector<mtl::Dispatch>& ds, size_t begin, size_t end) {
+        if (!ink2::tl::on()) return cx->run_graph_range(ds, begin, end);
+        const double t0 = ink2::tl::now_s();
+        const double g = cx->run_graph_range(ds, begin, end);
+        ink2::tl::note_gpu(g, ink2::tl::now_s() - t0);
+        return g;
+    }
+    double tl_run_graph_seg(const std::vector<mtl::Dispatch>& ds, const std::vector<int>& cuts,
+                            void (*at_cut)(void*, int), void* user) {
+        if (!ink2::tl::on()) return cx->run_graph_seg(ds, cuts, at_cut, user);
+        const double t0 = ink2::tl::now_s();
+        const double g = cx->run_graph_seg(ds, cuts, at_cut, user);
+        ink2::tl::note_gpu(g, ink2::tl::now_s() - t0);
+        return g;
+    }
+
     bool use_mpp = false, use_mpp_trunk_f16 = false, use_dspark_f16 = false;
     int mpp_decomp_cap = 0;
 
@@ -1016,7 +1045,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                            mtl::Arg::B(bd_meff_sc), mtl::Arg::B(bd_meff_q),
                            mtl::Arg::V(vn), mtl::Arg::V(c.vocab_padded), mtl::Arg::V(ufmt)};
                 std::vector<mtl::Dispatch> one; one.push_back(std::move(dm));
-                cx->run_graph(one);
+                tl_run_graph(one);
                 use_dspark_meff = true;
             }
         }
@@ -1168,7 +1197,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         }
                     }
                 }
-                cx->run_graph(init_ds);
+                tl_run_graph(init_ds);
             }
         }
 
@@ -1769,6 +1798,9 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
     // launches pass1 + two merges; the caller reads keys from bd_tk_out / flags from bd_tk_fin (unified memory).
     // V must be the row stride used by b_logits rows (vocab_unpadded values, NOT the padded stride).
     void run_topk(int rows, int V) {
+        ink2::tl::TlFrame tlf;
+        if (ink2::tl::on()) ink2::tl::open(tlf, "topk", rows, 0);
+        ink2::tl::TlGuard tlg(tlf);
         std::memset(bd_tk_fin.ptr, 1, (size_t)rows * sizeof(int));
         std::vector<mtl::Dispatch> ds;
         {
@@ -1797,7 +1829,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                       mtl::Arg::V(8), mtl::Arg::V(8), mtl::Arg::V(1)};
             ds.push_back(std::move(d));
         }
-        last_gpu_ms += cx->run_graph(ds) * 1e3;
+        last_gpu_ms += tl_run_graph(ds) * 1e3;
     }
 
     // Execute ONE complete 48-visit Inkling-2-Mini forward pass for batch `step` in a SINGLE Metal command buffer!
@@ -1805,6 +1837,11 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         const int M = step.M;
         if (M <= 0 || M > max_batch) { err = "invalid batch M=" + std::to_string(M); return false; }
         const bool is_tree = step.is_tree;
+        // INK_TIMELINE=<file>: one frame per forward cycle. GPU time accumulates via the
+        // tl_run_graph* wrappers; enc covers the dispatch-list build + host uploads.
+        ink2::tl::TlFrame tlf;
+        if (ink2::tl::on()) ink2::tl::open(tlf, "fwd", M, is_tree ? 1 : 0);
+        ink2::tl::TlGuard tlg(tlf);
         if (is_tree) {
             if (M > 32 || (int)step.tree_parent.size() != M || (int)step.tree_anc_mask.size() != M) {
                 err = "invalid tree batch M=" + std::to_string(M);
@@ -3838,7 +3875,12 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         }
 
         // Execute ALL 48 visits in ONE Metal command buffer!
-        static const bool timeline = std::getenv("INK_TIMELINE") != nullptr;
+        ink2::tl::mark_enc_end(tlf);
+        // INK_TIMELINE's legacy presence-gated stderr segment profiler keeps its exact
+        // pre-instrumentation activation (see ink_timeline.h value semantics): in JSONL
+        // mode it is suppressed because the seg run restructures the tree-verify command
+        // buffer and would perturb the sync-bubble measurement itself.
+        static const bool timeline = ink2::tl::legacy_stderr_mode();
         if (timeline && M >= 2 && M <= 32 && step.compute_logits) {
             // Per-barrier segment completion timing in ONE command buffer: segprof semantics without the crash:
             // the callback only timestamps; heavy analysis after completion.
@@ -3852,7 +3894,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             };
             struct timespec t0s; clock_gettime(CLOCK_MONOTONIC, &t0s);
             const double t0 = t0s.tv_sec + t0s.tv_nsec * 1e-9;
-            const double gpu = cx->run_graph_seg(ds, cuts, cbfn, &pc) * 1e3;
+            const double gpu = tl_run_graph_seg(ds, cuts, cbfn, &pc) * 1e3;
             last_gpu_ms = gpu;
             // attribute each segment's duration to its FIRST pipeline, aggregate globally per pipeline
             static std::unordered_map<std::string, std::pair<double, long>> agg;
@@ -3875,7 +3917,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 for (size_t i = 0; i < std::min<size_t>(16, rows.size()); ++i)
                     std::fprintf(stderr, "  %7.3f  %s (x%ld/pass)\n", rows[i].first, rows[i].second.c_str(), agg[rows[i].second].second / nt);
             }
-        } else if (std::getenv("INK_TIMELINE") && prof_marks.empty()) {
+        } else if (ink2::tl::legacy_stderr_mode() && prof_marks.empty()) {
             // mark first occurrence of key pipelines + section transitions
             const char* keys[] = {
                 "ink_embed_q8row", "ink_relpos_sink_gqa_splitk", "ink_relpos_tree_gqa_splitk",
@@ -3936,7 +3978,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             };
             struct timespec tp0; clock_gettime(CLOCK_MONOTONIC, &tp0);
             const double t_base = tp0.tv_sec + tp0.tv_nsec * 1e-9;
-            double g = cx->run_graph_seg(ds, cuts, cb_fn, &pc) * 1e3;
+            double g = tl_run_graph_seg(ds, cuts, cb_fn, &pc) * 1e3;
             last_gpu_ms = g;
             if ((int)pc.ts.size() == (int)cuts.size()) {
                 for (size_t s = 0; s < pc.ts.size(); ++s) {
@@ -3970,26 +4012,26 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 std::fprintf(ee_probe_fp, "{\"pos\":%d,\"tok\":%d,\"pass\":\"pass%d\",\"pre_argmax\":%d,\"pre_prob\":%.6f}\n",
                              pos0, tok0, pass_1based, b_argmax.as<int32_t>()[0], b_argmax_p.as<float>()[0]);
             };
-            gpu += cx->run_graph_range(ds, 0, (size_t)ee_cuts[0]);
+            gpu += tl_run_graph_range(ds, 0, (size_t)ee_cuts[0]);
             ++ee_passes_run;
             ee_log(1);
             if (!ee_probe_now && b_argmax_p.as<float>()[0] >= ee_tau) {
                 fired_at = 1;
             } else {
                 for (size_t ci = 1; ci < ee_cuts.size(); ++ci) {
-                    gpu += cx->run_graph_range(ds, (size_t)ee_cuts[ci - 1], (size_t)ee_cuts[ci]);
+                    gpu += tl_run_graph_range(ds, (size_t)ee_cuts[ci - 1], (size_t)ee_cuts[ci]);
                     ++ee_passes_run;
                     ee_log((int)ci + 1);
                     if (!ee_probe_now && b_argmax_p.as<float>()[0] >= ee_tau) { fired_at = (int)ci + 1; break; }
                 }
             }
             if (fired_at < 0) {
-                gpu += cx->run_graph_range(ds, (size_t)ee_cuts.back(), ee_epilogue_start);
+                gpu += tl_run_graph_range(ds, (size_t)ee_cuts.back(), ee_epilogue_start);
                 ++ee_passes_run;
             } else {
                 ++ee_fired;
             }
-            gpu += cx->run_graph_range(ds, ee_epilogue_start, ds.size());
+            gpu += tl_run_graph_range(ds, ee_epilogue_start, ds.size());
             if (ee_probe_now) {
                 const int pos0 = step.pos.empty() ? 0 : step.pos[0];
                 const int tok0 = step.tok_ids.empty() ? 0 : step.tok_ids[0];
@@ -3999,7 +4041,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             }
             last_gpu_ms = gpu * 1e3;
         } else {
-            last_gpu_ms = cx->run_graph(ds) * 1e3;
+            last_gpu_ms = tl_run_graph(ds) * 1e3;
         }
         if (attn_tap_on) {
             static long tap_seq = 0;
@@ -4357,6 +4399,9 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
     int dspark_draft_block8(int slot, int32_t anchor_tok, int anchor_pos, int32_t* out_draft, int n_steps = 7) {
         n_steps = std::max(1, std::min(7, n_steps));
         if (!use_dspark || anchor_pos <= 0 || anchor_pos + n_steps + 1 >= max_ctx) return 0;
+        ink2::tl::TlFrame tlf;
+        if (ink2::tl::on()) ink2::tl::open(tlf, "draft", n_steps, 0);
+        ink2::tl::TlGuard tlg(tlf);
         const auto& c = mod->man.c;
         const int D = c.hidden;
 
@@ -4579,7 +4624,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             }
         }
 
-        last_draft_gpu_ms = cx->run_graph(ds) * 1e3;
+        last_draft_gpu_ms = tl_run_graph(ds) * 1e3;
         if (use_dcut_margins) {
             std::memcpy(last_draft_margins, bd_dcut_margin.ptr, 8 * sizeof(float));
         } else {
@@ -4609,6 +4654,9 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
     void commit_tree_path(int slot, int anchor_pos, const std::vector<int32_t>& path_nodes) {
         const int L = (int)path_nodes.size();
         if (L <= 0 || L > 32) return;
+        ink2::tl::TlFrame tlf;
+        if (ink2::tl::on()) ink2::tl::open(tlf, "commit_tree", L, 1);
+        ink2::tl::TlGuard tlg(tlf);
         const auto& c = mod->man.c;
         const int D = c.hidden;
         std::memcpy(b_tree_path.ptr, path_nodes.data(), (size_t)L * sizeof(int32_t));
@@ -4658,7 +4706,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 ds.push_back(std::move(d));
             }
         }
-        cx->run_graph(ds);
+        tl_run_graph(ds);
         if (use_dspark) {
             const int last_node = path_nodes.back();
             std::memcpy(dsp_frnn_slot.as<float>() + (size_t)slot * D,
@@ -4674,6 +4722,9 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         out.tok_ids.clear(); out.parents.clear(); out.depths.clear(); out.anc_masks.clear();
         tree_budget = std::max(2, std::min(32, tree_budget));
         if (!use_dspark || !use_dspark_meff || anchor_pos <= 0) return 0;
+        ink2::tl::TlFrame tlf;
+        if (ink2::tl::on()) ink2::tl::open(tlf, "draft_tree", tree_budget, 1);
+        ink2::tl::TlGuard tlg(tlf);
         const auto& c = mod->man.c;
         const int main_len = std::min(7, std::min(tree_budget - 1, max_ctx - anchor_pos - 2));
         if (main_len <= 0) return 0;
@@ -4858,7 +4909,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 push_vsl_remap(ds, mtl::Arg::B(bd_tree_top3_i, (size_t)(s - 1) * 3ul * 4), 3);
             }
         }
-        cx->run_graph(ds);
+        tl_run_graph(ds);
 
         // Unified Probability-Optimal Tree Planner:
         // Competes BOTH main-chain depths (s=2..main_len) AND branches (top2/top3 + continuations) in ONE
@@ -5017,7 +5068,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     }
                 }
             }
-            cx->run_graph(dsb);
+            tl_run_graph(dsb);
         }
 
         // Assemble final topologically-sorted tree (unique children per parent guaranteed!)
@@ -5062,6 +5113,9 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         const auto& c = mod->man.c;
         const int max_depth = std::min(max_depth_cap, std::min(7, std::min(max_budget - 1, max_ctx - anchor_pos - 2)));
         if (max_depth <= 0) return 0;
+        ink2::tl::TlFrame tlf;
+        if (ink2::tl::on()) ink2::tl::open(tlf, "draft_beam", max_budget, 1);
+        ink2::tl::TlGuard tlg(tlf);
         const int D = c.hidden;
         const int V = vn;
         const int nparts = (V + 31) / 32;
@@ -5278,7 +5332,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         // Execute ENTIRE W=4 Beam Search in ONE single Metal command buffer!
         {
             static double acc = 0; static long nn = 0;
-            const double g = cx->run_graph(ds) * 1e3;
+            const double g = tl_run_graph(ds) * 1e3;
             if (std::getenv("INK_TPROF")) {
                 acc += g;
                 if (++nn % 32 == 0) std::fprintf(stderr, "[ink TPROF] beam_tree draft gpu=%.2fms (n=%ld)\n", acc / nn, nn);
