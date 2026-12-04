@@ -163,6 +163,26 @@ def decide(rows):
         d['note'] = 'run10 actually passes gates at step16 — no penalty extension needed, ignite run11 on step16 state'
         return d
 
+    # step12 passes while step16 fails: the launcher's own decision rule says ANY passing
+    # run10 ckpt is adopted (step16 preferred only on ties). This branch exists because
+    # the trend paths below never ignite — without it a hard-gate-passing base would be
+    # silently stranded. Trainer-state downloadability: the run10 train log records a
+    # non-null persisted path at step 12 (state-from 12; step 4/8 are null and can never
+    # be candidates) — if that ever changes, write needs_human instead of igniting.
+    if passes(p12):
+        d['branch'] = 'step12-passes-step16-fails'
+        step12_ckpt_ok = bool(TRAINER.get('step12'))
+        if step12_ckpt_ok:
+            d['winner'] = 'step12'
+            d['resume_state'] = TRAINER['step12']
+            d['note'] = ('step12 passes the same hard gates while step16 fails them — ignite run11 on step12 '
+                         'per the launcher decision rule (any passing ckpt; step16 preference is tie-only)')
+        else:
+            d['winner'] = 'needs-human'
+            d['resume_state'] = None
+            d['note'] = 'step12 passes but its trainer-state path is unavailable — do NOT ignite; human must source the checkpoint'
+        return d
+
     # step16 fails gates: compare trend vs step12 (which already failed)
     strict_diff = p16['strict'] - p12['strict']       # positive = improvement with more training
     poll_diff = p16['pollution'] - p12['pollution']   # negative = less pollution with more training
