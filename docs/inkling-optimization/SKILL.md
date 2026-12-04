@@ -7578,3 +7578,8 @@ wave33b 排队至今的最大单项 DRAM 杠杆（unembed 358MB/token，理论�
 **根因**：`ifeval_eval.py` 输出 details 截断 100 行且无 coverage 键——编排器行数法把 541/541 完整输出算成 cov 0.18（<0.5 门），低覆盖无限重试。与 mmlu-sf4 vacuous-retry 同族（coverage 协议与 harness 输出格式失配）。step12-ifeval 因此面临 83min 重复烧 GPU 风险。
 **修复**：(1) ifeval_eval.py 写入显式 `coverage: total/planned_rows`（tools 层，覆盖率语义唯一权威在 harness）；(2) step12-ifeval state 标 ok + 快照删腿；(3) **腿边界安全合并协议**落地为 `/tmp/orch_boundary_fix.sh`（screen orchfix）：等在跑腿退出 → 等 verdict 落 state（≤60s）→ 杀编排器（在跑腿是 screen 进程组兄弟，不受影响）→ 快照合并（drop-by-name + 终态 ok 过滤 + 覆盖完整文件过滤 + 去重）→ 重启。弥补了"杀编排器必须先杀进程再改文件"规则与"在跑腿不能被牺牲"的冲突——编排器只在腿边界写快照，是唯一安全编辑窗口。
 **附带收益**：同一合并逻辑把"输出已完整但 state 缺失"的腿（含低优先级的 backlog）自动识别跳过，防疫后再发。
+
+## 2026-12-04 08:50 — Colab 终审：免费 T4 对 Inkling 全尺寸训练数学性不可行（战场关闭）
+
+Turing 终审（实证链）：(1) "fp16 转换完成"是误读——18GiB/18GiB 是下载进度，fp16-state 的 model.safetensors.done 是空文件，7 个 VM 世代 0 tensor 完整落地；跨代 rsync 接力在涨的是稀疏字节区，完成数恒 0。(2) `--quant4`（bitsandbytes）只替换 nn.Linear——Inkling 专家是裸 nn.Parameter 3D 融合张量，bnb 实际只压缩 3.9GB trunk；专家 fp16 = 49GB vs T4 15GB VRAM，无论 NF4 直通还是分代解耦都装不进；CPU-offload +16s/step 训不动；transformers 原生 nvfp4 需 sm90+ 且打包态 19.5GB 也超。(3) payload 原始目标硬件本来就是 Kaggle T4x2（2×16GB + 大内存 offload），Colab 免费层从来不是它的战场。
+**裁决**：colabwatch 已停（不再为必死链烧配额）；基础设施（bootstrap/隧道/68MB/s 下载）保留作小任务与高速下载中转。PyTorch ctrlgate/engram 云训的正解 = Kaggle（quota 12-05 08:00 台北 reset，engram repush 已武装）+ 百度 A800（等用户过滑块 8407）+ Tinker（run 链主战场）。魔搭 24GB 同样装不进 fp16 专家，不做全尺寸训练候选。
