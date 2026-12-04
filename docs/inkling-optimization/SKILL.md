@@ -8038,3 +8038,25 @@ margin 探针两轮空转(solo+p4 均 0 行)根因:**verrow 只在 merged verify
 - 01:39 leg-boundary 修剪 watcher 因 substring 误触发,导致第一轮 `mmlu-ctrlgate` 被中断(约 82min GPU 作废);随后恢复脚本 heredoc 自匹配又自杀一次。最终 01:40 队列已恢复到 11 条有效腿,探针垃圾尾巴清掉,`mmlu-ctrlgate` 重新开始。
 - 已人工核验标 ok,防止重启无限重跑:fg-probe CLOSED、dcut-longctx NO-DECAY、dflash2 fixedengine GRAY、ENGINE-FAULTY byteident 两腿、dsparkdistill v1 回归、dcut-costscan 两腿 artifact。
 - 操作教训入库:编排器 leg-boundary 操作必须基于“完成 marker 首次出现时间”而不是 substring 任意出现;pid 扫描不得匹配正在执行的 shell/heredoc 自身。
+
+## 2026-12-05 02:15 — 两份深度审计入库与交叉核对:Floodgates 维持 CLOSED,nanoattention 确认性复核(leader 日志)
+
+### Floodgates 全文+代码审计(详版 `research/floodgates-audit.md`,Faraday agent)
+- 论文+仓库逐行核验:训练配方完整可信(rank-64 LoRA 仅激活 mask slot 行 + 可学习 mask embedding,指数衰减 CE,32K 步单卡 4-15h,代码含断点续训/三引擎/HF 预训练权重,Apache-2.0);verify 与我们 chain-verify **算法同构**;起草器读验证阶段免费产出的 deep KV cache 是其 acceptance 优势的核心机制(Table 4 ablation:换 first-loop cache 掉 10-32%)——与 dspark **不是同物异参**,论文体系内成立。
+- **但维持 12-04 wave54 的 CLOSED 判决不动摇,且交叉核对后更牢**:
+  1. 我们免训练 mask 行 h1=0.115/h2=0.077(n=8331,死刑线 0.36 的三分之一不到)——Floodgates 地基在 Inkling 上不存在,LoRA 要从零构建跨位动力学,而对手是已在手的成熟 DFlash2 系(pos1=0.6115)。
+  2. 审计新增的成本结构证据反过来支持 CLOSED:Inkling(R=3 语义,审计中误写 R=2)单循环占 step 成本 1/3,起草成本占比是 Ouro R=4 的 1.5 倍、32-loop 模型的 8 倍;verify 行成本 13-15ms/行紧贴盈亏线,τ 必须 ≥3.5 才打平——而 acceptance 杠杆起点 0.115 距此数个量级。
+  3. MoE 零实验(代码全仓 grep moe/expert 零命中)——并行 slot 的专家扇出带宽在 M1 Max 上是已知硬墙(parallel=4 倒挂同源)。
+- 审计中有两条建议**已被更早的测量关闭,登记防止再提**:"阶段 0 测 loop-1 agreement"= fg-probe h1 已测(CLOSED);"测 13-slot 并行 loop 成本"必要性已被 h1 判决取消(无 acceptance 前提,成本测量无意义)。**结论:Floodgates 训练不排任何期;其真正可吸收的资产是(1) serving 场景的按-slot-置信度自适应验证预算 M*(与 D-cut 置信度截断同源,并入 D-cut 设计参考),(2) "draft 白读 verify 的 deep KV"机制认知——我们 merged verify 已天然如此。**
+- Faraday 审计本身质量备注:R 数误写为 2(实为 3);未检出我们已有 fg-probe 判决(任务上下文未含)——结论方向性错误已被本交叉核对纠正,报告细节仍可信(配方/成本/代码核验部分)。
+
+### nanoattention 全仓审计(详版 `research/nanoattention-audit.md`,Hypatia agent)——确认性复核 + 三条增量
+- **确认**:带宽归一后 base decode 已打平(他们 M3 Ultra 57 tok/s × 0.5 ≈ 28.5 vs 我们 M1 Max ~31);152 tok/s 构成 = M3 Ultra 800GB/s + DFlash2 投机协议工程,LoopCD 贡献为零甚至为负(hidden ω0.5: 134.7 vs 147.8,质量不变),宣传数字跑 LoopCD 关闭档——与我们既有 LoopCD 裁决完全一致,gpu_queue22 A/B 未出前维持不投。
+- **增量 1(口径纪律)**:152.2 的 idle JSON meta 写的是 v0.3.3 二进制,真 v0.3.4 负载机实测 147.8;**无任何第三方独立复现**(raytone-lab audit 只读文档未跑 bench);"2.9× MLX/85.8 tok/s"宣传数字在仓库中零命中,真实对比是 2.01×/1.88× 且分母 MLX 无 NVFP4 原生 kernel(格式红利)。"token-identical"是引擎内自洽(draft==base 同引擎),非与参考实现 bit 一致——与我们 spec-decode 合同标准同级,不可当绝对靶子。
+- **增量 2(正确性成本警示)**:single-sync/d2_gate 异步协议在 v0.3.4 之后连续两个 race fix(f90a5e8 arena hazard 自动禁用、305cb37 logits race——gated forward 覆写上一 token logits arena)。**移植 single-sync 时必须带失败计数器+auto-disable+重算路径,且先用 INK_TIMELINE/SEGPROF 量化自己的 sync 气泡再决定投入规模**(与 wave13 port 表既有纪律一致,证据加强)。
+- **增量 3(审计者未掌握的已有判决,防止误动)**:BF16 controller/router "恢复"对 sq10 的 96 个 gain/forget tensor **不成立**——它们是 SQ10 量化感知校准值(per-tensor scale 0.992~1.003),舍回 BF16 有损;只有 72 个 down_weight+router 是精确 widening 可无损恢复。该细分判决见 4329 行,wave13 已入库,本次审计的 "~112MB/token 白流" 数字只适用于精确 widening 子集。
+- 移植优先序复核维持不变:**T1 D-cut 第一**(training-free、不占 GPU 队列、唯一绕过字节下限;Floodgates 的 M* 预算机制并入其设计参考)→ T4 single-sync 第二(前置气泡量化)→ T3 MMA 第三。grouped tiles 勿倒退(expert binning/dedup 已有更优);LUT dequant 已有;Q8 draft 是草稿量化甜蜜点(q8 parity 6/6),反向印证 nvfp4-draft 负面结论。
+- **方向性差距确认**:最大单项差距是 DFlash2 block-diffusion 草稿架构本身(整块并行起草+吃中间层 hidden),不是 kernel 工程。incoai 权重对接评估维持 wave19 结论:引擎侧 DFlash2 推理路径在 strata-Metal 不可直接测,价值在接受率对标;dspark-distill v2(Kaggle 排队中)是现行路线。
+
+### 交叉核对后的方向优先级(不变,证据加强)
+arch 适配(engram 冷启动 → ctrlgate/loopgate A/B → latentmoe)> infra(D-cut → single-sync 气泡量化 → verify MMA)> draft 对齐(dspark-distill v2 先行,Floodgates 关闭)。训练统一 muon 系的长期目标不变;Tinker Prime 复刻(AdamW)是独立 productize 线。
