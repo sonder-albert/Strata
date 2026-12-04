@@ -7639,3 +7639,24 @@ gsm8k strict 94.7%(首次越过 93.67% 硬门)/ lenient 96% / ifeval strict 32.3
 - hybrid 三腿切除:ifeval-hybrid 22% < sq10 base 26.25% << run11-step16 32.35%,quality-per-GB 前提被 run11 全面取代,省 7h 机时。代价 timeline-probe 3 分钟腿重启(可忽略)。
 - dropfile 优先级必须对着方向决策链排序:主流 bench 一度被 prio-0 误插到 fg-probe 之前,已修正为 prio-39(costscan 后、诊断尾巴前);run12 验收腿落地时被 watcher 拦截降 prio-44——**验收不插队于方向探针,除非它本身就是发布门禁**。
 - eval 队列编辑的唯一安全窗口仍是腿边界,且 watcher 竞态检测窗口是秒级的——qfix3 watcher 输给竞态后由 leader 手动执行,风控流程(备份+下一腿存在性 pre-check)以后照此办理。
+
+## 2026-12-04 — LoomKV/MoLT/TALA 论文原文核实与深度集成（ROI 评估: research/kv-compression-survey-2026-12-04.md）
+
+推文数字经 arXiv HTML 原文逐条核实，**无水分**；但关键限定推文都没说。三条均不动 decode 攻坚队列——KV=1472MiB/4 槽/ctx4K 工况下 KV 占流量个位数百分比，瓶颈仍是 expert scatter 行成本与 dispatch 融合。
+
+### LoomKV (2611.32954) — per-head 码本对我们两条 KV 路径双重不合
+- 核实：BF16 → 0.71×（9 模型）；**FP8 → 仅 0.85-0.87×**（论文逐模型表格）。tier 2.7-3.6× goodput 是 LMCache LRU cliff 的外存层级收益，容量充足时反而损失 ≤2.2%；与统一内存无关。
+- **fp16 路径**：实测死刑维持（高字节熵 7.5/8、top-7 覆盖 29%、1.04× 负收益）。论文机理解释了原因——码本吃的是 BF16 8-bit 指数的聚集结构（top-7 覆盖 94%），fp16 5-bit 指数摊平高字节，前提不存在。**per-head 码本不可移植到 fp16，不要再试。**
+- **fp8 路径**：再压只剩 0.85-0.87×，且论文 fp8 分析假设 per-channel exponent offset，与我们常量 per-tensor scale 设计不同——实测前连 0.85× 都不能假设。新 fused kernel 换不到 15% 的 KV 字节 × 个位数流量占比 = 端到端 <0.5%，负 ROI。
+- 入库工程教训：GPU 熵码必须定长/字节对齐/固定偏移（warp lockstep）；「解压融合进 attention 因读更少字节而快于 FA3」验证 dequant-in-kernel 模式在压缩域同样成立。
+
+### TALA (2611.39694) — 与 swa→dsa 不冲突，对 yoco 是负面证据
+- 核实：~12× KV 压缩 + 训练 FLOPs -28.4% + iso-NLL 计算效率 1.92×，全部属实。**base latent = W_B·h^(0)，h^(0) 是 embedding 层输出（未经任何上下文建模）**，共享全部层×pass；stage latent 从当前层 hidden 投影，K/V 相加后 attention。
+- 非循环组对照（Table 3，450M/10B/4K）：TALA 7.89× 压缩下 NLL 2.654/九域 46.87/**NIAH 71.70**，全面胜 MLA(7.89× 同容量 2.699/45.21/56.94) 与 CLLA-2(2.678/45.47/58.80)；**YOCO-SWA 是唯一 NIAH 崩盘者（21.79）**——窗口化 cache 丢检索，检索恰是 loop 模型核心负载。
+- **交叉验证判决**：(a) 与 swa→dsa 零冲突——TALA+SWA（pass≥2 读 pass-1 全局 ∪ 自己 64-token 窗，单 softmax）与 GLM-5.4 跨 pass 共享纪律同构，TALA 本身无 indexer，不涉及我们已裁决的 4K-DSA-无速度动机；(b) **对 yoco 方向降调**——若将来有重训预算做 KV 拓扑，证据指向 token-anchored shared base 而非 YOCO cross-decoder；(c) **对 crosspass/ctrlgate 强确认**——base-from-embedding 是最优共享载体，与 MoLT-KV「每轮从 embedding 重启」5 天内两次独立收敛；跨 pass 共享的稳定锚是 token identity，上下文走小 per-pass 分量。若做 crosspass KV 适配实验：base 只用 embedding 投影，不要从 pass-1 hidden 重建。纯预训练架构，微调预算内零可执行件的结论不变。
+
+### MoLT/U-MoLT (2611.34923) — 唯一有近零成本可执行件
+- 核实修正：推文「Qwen3.5-0.8B 数据效率 1.4×」对应**续训实验**（100B tokens，11/11 域 CE 全胜）；预训练 700M 的 CE token 效率是 **1.7×**，3B MoE ppl -0.75/acc +2.1pp。推理持平非循环基线的数字是 113M 玩具尺度。大尺度预训练配方未发布（repo TODO）。
+- 机理第三次独立确认（RIPE/LoopCache/MoLT）：跨 pass KV 共享是训练性质，免训练嫁接死刑维持。
+- **可执行件（唯一）**：loop forcing 损失加权 1:2/1:4 偏置末 pass → ctrlgate/loopgate 训练的 p1-weight 超参，成本一个 flag。
+- U-MoLT encoder/decoder 解耦是 prefill pass-skip 的训练侧理论框架，但 wave20 证据（prefill 保真度非一阶变量）不因此翻盘，优先级不变。
