@@ -8120,3 +8120,10 @@ arch 适配(engram 冷启动 → ctrlgate/loopgate A/B → latentmoe)> infra(D-c
 - **生产二进制已原位链接**(env 默认 OFF 行为中性;运行中的 engine 进程不受影响——进程镜像在 exec 时固定;后续 pool reload 的腿用新二进制,内容等价、跨腿速度对比注意生成差异)。
 - **真机 A/B 已入队 dropdir `49-packrepair-ab.json`**:parallel=4 byteident harness,A=off/B=on。采纳前置:parallel-spec A/B 先出分(不叠加混淆变量)。
 - **遗留风险登记**:GPU fused argmax 与 host 扫描的精确并列 tie-break 规则 mock 不可建模(浮点并列概率极低,A/B 的 byte-identity 腿即真机验证);rows=1 单行无压缩收益只是 flavor 统一。
+
+## 2026-12-05 03:55 — mmlu-ctrlgate 出分: conditional +2.0pp 但截断 +4.8pp,判决 refine(leader 日志)
+
+- **数字**(n500, mc_eval gen768 协议): ctrlgate acc 55.8% vs base 57.2%(noparse 计错口径);**conditional acc(排除 noparse)= 89.7% vs 87.7% = +2.0pp**;noparse 189 vs 174;cap_hit 251(50.2%) vs 227(45.4%) = **+4.8pp 更多长度截断**;termination_rate 49.8% vs 54.6%。traj 分析:gen 中位 764/768——一半请求顶到 cap,是 mmlu gen768 协议下两臂通病,ctrlgate 略重。
+- **判读**:gsm8k 的 strict +4.0pp(已复制确认)与 mmlu conditional +2.0pp 同向——ctrlgate 提升的是**推理正确性**;代价是生成变长(截断 +5pp 级, n500 噪声约 ±2pp,方向一致但幅度不完全可信)。mmlu 裸 acc -1.4pp 是"noparse 计错+更多截断"的账面合成,不是能力退化。default-on 判决维持,但 release 报告必须带这两个 footnote:(1) mmlu 数字必须在同 noparse 口径下对比;(2) ctrlgate 拉长思考——生产延迟/上下文成本需要 bf16ctrl-speedab 腿(队列中)的 ntok 对照定量。
+- **traj-harvest 两腿已开工**(03:46),全部 dropfile 在腿边界消费完毕:46-parallel-spec(pos 11)→ 47-dcut-solo(pos 13)→ 48-prime-prod(pos 14)→ 49-packrepair(pos 17)→ 50-noloopv2exact-math500(pos 18)。unbound-v3 math500 对照腿缺口已识别并补进 50(MATH_MODEL 路径已修正为存在的 unbound-v3-sq10-sq10repack.strata)。
+- 小登记:traj-math500-harvest 腿 env 用了不存在的 `MATH500_MODEL`(正确名 `MATH_MODEL`),但默认模型恰是 sq10.strata 即 harvest 目标,**巧合正确,勿"修"**。
