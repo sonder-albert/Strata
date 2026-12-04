@@ -8101,3 +8101,14 @@ arch 适配(engram 冷启动 → ctrlgate/loopgate A/B → latentmoe)> infra(D-c
 - **已跑完的 gsm8k dcut-on/off A/B(12-03 夜)是打空靶,不得引用**:D-cut 的插入点在 ink_serve.h **solo chain** 分支(代码注释明确 "solo chain only"),而两腿都是 parallel=4 merged verify——on 臂 offered=33/accepted=22 vs off 臂 91/39,且流量 temp=0.6 采样(非 greedy 槽位根本不进 spec)。38.9 vs 39.0 tok/s 的"持平"是 D-cut 从未激活的假象。**质量差(96.7% vs 93.3%)也与 D-cut 无关**(n=60 采样噪声),双向都不作数。
 - **正确测试已入队 dropdir `47-dcut-solo-ab.json`**:parallel=1(强制 solo chain)+ INK_SPEC_ND=7(强制深链,D-cut 才有深度可剪)+ greedy byteident harness,A=dcut off / B=dcut on。判读:B tok/s > A 且 acceptance 不塌则 D-cut 转正;发散只记录不作 correctness gate。
 - 成本表证据现状(防止重复测量):costscan verify_ms[r] = [53.0, 68.9, 81.8, 96.4, 108.7, 121.8, 112.0]ms(r=1..7,**含 draft+verify 的 cycle 总成本口径见 artifact**,depth7<depth6 的 monotone violation 未解释);margin 判别力 0.79,离线重放 +11.3% 效率门已过。q53"真实成本表"缺口已被 costscan 两腿覆盖,不再欠账。
+
+## 2026-12-05 02:50 — DFlash2-v2 静态审计入库 + packed repair 实施启动(leader 日志)
+
+详版 `research/dflash2v2-static-audits.md`(Sartre,纯静态,行号对应 1f51e65f0)。判决:
+
+- **清单 #6/#7 已达成,零工作量**:rollback 零搬移是现状(被拒 KV 原位保留、位置界 `k_end=qpos+1` 排除、rollback 只 memcpy ShortConv/f_rnn);fp8/fp16 KV 写读同 layout 零 repack。登记防止再审计。唯一 dormant 风险:MPP 路径 `kpos & 1023` vs 非 MPP `pos % kv_stride` 的非默认 ring 分歧(M1 Max 不走 MPP,不影响)。
+- **repair 逐槽串行实证**:ink_serve.h:2484(solo)/:3019(merged),每次完整 48-visit M=1 forward + 稠密 unembed(S6 358MB 权重流)+ host argmax + host 同步断流,实测 31.4ms/次 vs merged verify 行边际 13.6ms——**repair 单独成行比搭车贵一倍以上,还没算打断流水线的机会成本**。
+- **现存正确性雷(审计新发现)**:repair forward capture_taps 覆写 `dsp_frnn_tmp` 行,而 rollback ring 命中路径要从 `dsp_frnn_tmp[m_star]` 恢复 f_rnn——当前不出错纯靠"slot 序上升+每 slot 先 rollback 后 repair+m_star=0 只属第一槽"的侥幸。**packed repair 的"先全部 rollback 再批量 repair"正好消除它**。
+- **packed repair 全部 blocker 在 host 状态机**(即时发射假设、逐槽交错顺序、defer 互斥、失败语义),backend/kernel/API 零改动——StepBatch/forward_batch 本就支持任意跨 slot packing。**已由 Erdos 实施中**(`INK_SPEC_PACK_REPAIR=1` env-gated,默认 OFF 逐位中性;greedy 前置校验逐槽回退;packed 失败逐槽回退 dense;ring 不 arm 不捕获;mock 27/27 + 新增 packed-repair 测试类为交付门槛)。实现期不 push,leader 统一。
+- **vocab head 空闲行窄判决**:unembed 站内搭车在 n_lg 5-16 且不满 8 倍数时免费(d4/d5/d6 典型 3/2/1 行),跨 8 行边界瞬间最贵(358MB 权重再流一遍),trunk 新增行永远付全价 ~13.6ms——**零成本搭车的唯一形态是"复用已有行 hidden 的额外投影"(HeadStart probe 式 tiny GEMM),不是新增 trunk 行**。d7<d6 倒挂无法用 tile 解释,costscan DEGRADED,tile 量化不得进任何成本模型。
+- 证据缺口登记:生产多 slot merged 行数分布无现成数据(pspec verrow 文件不存在);parallel-spec A/B 出分后会有。
