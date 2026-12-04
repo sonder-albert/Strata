@@ -105,3 +105,21 @@ target_compile_definitions(ink_qkvr_bitwise_check PRIVATE
 )
 target_link_libraries(ink_qkvr_bitwise_check PRIVATE
   "-framework Metal" "-framework Foundation")
+
+# GPU bitwise harness for the INK_MOE_SPARSE column-GEMV gu escape (D2).
+# Synthetic fixed-seed tensors only; never loads .strata weights.
+add_executable(ink_sparse_bitwise_check
+  "${CMAKE_CURRENT_SOURCE_DIR}/ink_sparse_bitwise_check.cpp"
+  "${_ink_eng_root}/metal/src/mtl_rt.mm"
+)
+target_include_directories(ink_sparse_bitwise_check PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  "${_ink_eng_root}/metal/src"
+)
+target_compile_options(ink_sparse_bitwise_check PRIVATE -O3)
+target_compile_definitions(ink_sparse_bitwise_check PRIVATE
+  STRATA_GGML_COMMON_DEFAULT=""
+  STRATA_METAL_KERNELS_DEFAULT=""
+)
+target_link_libraries(ink_sparse_bitwise_check PRIVATE
+  "-framework Metal" "-framework Foundation")

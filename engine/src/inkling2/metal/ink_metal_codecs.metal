@@ -3373,6 +3373,7 @@ kernel void ink_moe_plan(
         meta[20] = 18u; meta[21] = n_uniq; meta[22] = 1u; // sparse column gu, 2 K-parts x 128-col TG (INK_MOE_SPARSE)
         meta[23] = 9u;  meta[24] = n_uniq; meta[25] = 1u; // sparse fixed-order gu reduce
     }
+    if (e == 0u) meta[26] = uint(P);   // sparse hpart pair stride: P pairs this step bound every pid
     for (uint i = e; i < 9504u; i += 128u)   // 132 counters + park[128*72] slots (#megakernel v2)
         atomic_store_explicit(&done[i], 0u, memory_order_relaxed);
 }
@@ -4030,30 +4031,39 @@ kernel void ink_moe_gu_sk23_sparse(
     const int part = int(tgp.x) & 1;
     const int outcol = (int(tgp.x) >> 1) * 128 + int(tid);
     const int e = uexp[y], off = uoff[y], n = ucnt[y];
-    if (n <= 0 || n > 2) return;   // outside the M <= 2 structural contract; never mix planes here
+    if (n <= 0) return;
     const InkExpertDev ed = ex[e];
     if (ed.gu_code != 2 && ed.gu_code != 3) return;
     const int F = int(ed.gu_code);
     const size_t rowb = 9ul * (size_t)sk_sb_bytes(F);
     device const uchar* body = ink_sec4_ptr(ed.chunk_idx, sec4, sec4_1, sec4_2, sec4_3) + ed.body_off;
     device const uchar* gu = body + 2304;
-
-    const uint pid0 = uint(pair_list[off]);
-    const uint pid1 = (n > 1) ? uint(pair_list[off + 1]) : 0u;
-    const uint tk0 = pid0 >> 3u, tk1 = pid1 >> 3u;
-    const bool row1 = n > 1;
     const int g_begin = part * 18;
-    float ag0 = 0.0f, au0 = 0.0f, ag1 = 0.0f, au1 = 0.0f;
-    if (F == 3) {
-        ink_moe_sparse_column_accum<3>(gu, rowb, outcol, x_in, tk0, tk1, row1, g_begin, ag0, au0, ag1, au1);
-    } else {
-        ink_moe_sparse_column_accum<2>(gu, rowb, outcol, x_in, tk0, tk1, row1, g_begin, ag0, au0, ag1, au1);
-    }
-    device float2* dst0 = (device float2*)(h_sparse + (((size_t)part * 16ul + (size_t)pid0) * 2304ul + (size_t)outcol * 2ul));
-    *dst0 = float2(ag0, au0);
-    if (row1) {
-        device float2* dst1 = (device float2*)(h_sparse + (((size_t)part * 16ul + (size_t)pid1) * 2304ul + (size_t)outcol * 2ul));
-        *dst1 = float2(ag1, au1);
+    const uint cap = uint(meta[26]);
+
+    // Rows-unified sparse plane across ALL batch widths: every row's chain is
+    // pair-position-independent (see docs/inkling-optimization/sparse-column-numerics.md).
+    // Pairs advance two rows per weight pass; row bits never depend on pairing because
+    // no arithmetic crosses rows. n > 2 pays weight re-reads (G2 perf note) but stays
+    // inside the SAME numerics plane — the M-width gate that used to live here mixed
+    // planes by batch width and broke verify/decode byte identity.
+    for (int base = 0; base < n; base += 2) {
+        const uint pid0 = uint(pair_list[off + base]);
+        const uint pid1 = (base + 1 < n) ? uint(pair_list[off + base + 1]) : 0u;
+        const uint tk0 = pid0 >> 3u, tk1 = pid1 >> 3u;
+        const bool row1 = (base + 1 < n);
+        float ag0 = 0.0f, au0 = 0.0f, ag1 = 0.0f, au1 = 0.0f;
+        if (F == 3) {
+            ink_moe_sparse_column_accum<3>(gu, rowb, outcol, x_in, tk0, tk1, row1, g_begin, ag0, au0, ag1, au1);
+        } else {
+            ink_moe_sparse_column_accum<2>(gu, rowb, outcol, x_in, tk0, tk1, row1, g_begin, ag0, au0, ag1, au1);
+        }
+        device float2* dst0 = (device float2*)(h_sparse + (((size_t)part * cap + (size_t)pid0) * 2304ul + (size_t)outcol * 2ul));
+        *dst0 = float2(ag0, au0);
+        if (row1) {
+            device float2* dst1 = (device float2*)(h_sparse + (((size_t)part * cap + (size_t)pid1) * 2304ul + (size_t)outcol * 2ul));
+            *dst1 = float2(ag1, au1);
+        }
     }
 }
 
@@ -4080,16 +4090,17 @@ kernel void ink_moe_gu_sk23_sparse_reduce(
     if (y >= int(meta[0])) return;
     const int outcol = int(tgp.x) * 128 + int(tid);
     const int e = uexp[y], off = uoff[y], n = ucnt[y];
-    if (n <= 0 || n > 2) return;
+    if (n <= 0) return;
     const InkExpertDev ed = ex[e];
     device const uchar* body = ink_sec4_ptr(ed.chunk_idx, sec4, sec4_1, sec4_2, sec4_3) + ed.body_off;
     const bool is_sk_dn = (ed.dn_code != 15 && ed.dn_code != 16 && ed.dn_code != 20);
     const float inv_sq = is_sk_dn ? (1.0f / float(as_type<half>(ld16(body + 2 * outcol)))) : 1.0f;
+    const size_t part_stride = (size_t)meta[26] * 2304ul;
     for (int i = 0; i < n; ++i) {
         const uint pid = uint(pair_list[off + i]);
         const size_t elem = (size_t)pid * 2304ul + (size_t)outcol * 2ul;
-        const float g = h_sparse[elem] + h_sparse[16ul * 2304ul + elem];
-        const float u = h_sparse[elem + 1] + h_sparse[16ul * 2304ul + elem + 1];
+        const float g = h_sparse[elem] + h_sparse[part_stride + elem];
+        const float u = h_sparse[elem + 1] + h_sparse[part_stride + elem + 1];
         h_act[ulong(pid) * 1152ul + uint(outcol)] = situ_act(g, u) * inv_sq;
     }
 }

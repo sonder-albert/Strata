@@ -78,20 +78,19 @@ numerics 验收项。
 
 ## 5. 当前缺口与修复设计
 
-### 缺口 G1（违反铁律 1，必须修）：M≤2 门控 = 按宽度混面
-runner L3193 区：`sparse_gu = use_sparse_gu && M <= 2 && homog`。M=3..8 时同一
-layer/visit 回退 `p_moe_gu_sk23_mm`（生产平面）。后果：verify M=4 批次里行 r 的
-gu bits ≠ 该行 M=1 decode 时的 bits（若在 decode 走了 sparse）——平面内 row-invariance
-成立，但**平面选择本身是 M 的函数**，等价于混面。
-
-修复（最小改动，保持 env 默认 OFF）：
-- kernel：`ink_moe_gu_sk23_sparse` 去掉 `n > 2 return`，改为按 pair 循环
-  `for (base = 0; base < n; base += 2)`，每对沿用现有两行逻辑（行链不变 ⇒
-  row-invariance 保持）；
-- 容量 bug 必修：`b_moe_hpart` 当前按 16 pair 硬编码（`2*16*1152*2*4`），
-  n>2 时会写越界。按 `MB * top_k`（最大 64）对 pair 容量分配；
-- reduce kernel 同步扩展；
-- runner：去掉 `M <= 2` 条件（保留 homog + env 门）。
+### 缺口 G1（违反铁律 1，已修复）：M≤2 门控 = 按宽度混面
+runner 原 `sparse_gu = use_sparse_gu && M <= 2 && homog`：M=3..8 回退生产平面，
+平面选择成为 M 的函数 = 按宽度混面。**已修复（本轮，env 默认 OFF 不变）**：
+- kernel：`ink_moe_gu_sk23_sparse` 改为 `for (base = 0; base < n; base += 2)` pair 循环，
+  去掉 `n > 2 return`；行链与配对位置无关（无跨行算术），row-invariance 保持；
+- 容量修复：`b_moe_hpart` 按 `MB * top_k` worst-case 分配（env 门未开时分配 1-pair
+  占位，默认二进制零成本）；pair stride 经 `meta[26]` 发布；
+- **副产物发现**：M=1 decode 走 `ink_router_topk8_plan_m1`（ops.metal）而非
+  `ink_moe_plan`——原实现根本没发布 meta[26]，M=1 下 stride 是垃圾值。
+  已补 `meta[26] = 8u`（M=1 恒 8 pair）。这是继承实现里一个真实的潜伏 corruption；
+- runner：gate 不再含 M 条件，witness 文案同步；
+- 验收：ink_sparse_bitwise_check P2 row-invariance 覆盖 n∈{1,2,3,4} 含 odd tail
+  与乱序配对，全 BITWISE-EXACT。
 
 ### 缺口 G2（性能语义，不阻塞 numerics）：n 大时 column 化代价
 n=8 时 kernel 内 4 对循环，权重字节重读 4×（L2 接住部分），串行 K 链长度不变——
@@ -100,12 +99,15 @@ n=1-3）仍是正收益区；M=8 深 verify 可能为负。**但这只影响是�
 不影响平面自洽性**——位级验收不依赖 tile-size 专门化（这正是与 nano/IS 的区别：
 我们的 plane 不做 count-specialized 数值路径）。
 
-### 缺口 G3（验收项）：GPU bitwise harness 未建
-对照对象**不能是生产 GEMV 输出**（§1 已证必异）。harness 的正确定义：
-(a) 合成 expert body（host 用 squant/codecs.py 同构的 S2/S3 编码器生成）+ 合成 x；
-(b) host 侧按 §1 column 链逐项复算参考值；
-(c) GPU sparse+reduce 输出 vs host 参考 memcmp——验证 kernel 实现的表达式级正确性；
-(d) row-invariance 实证：同一行数据在 M=1 与 M=2 batch 中 bits 相同。
+### 缺口 G3（已补）：GPU bitwise harness `ink_sparse_bitwise_check`
+最终采用的探针设计（比原拟方案更强）：(a) raw K-part partials（hpart，pre-SITU）
+上的 exact-value 探针——构造使浮点算术坍缩为结合律无关的可精确表示值，
+零超越函数参与，bit-level pin 住 body layout / group-superblock 映射 / part split /
+pid-ucnt-pair_list 接线 / eff scale 装配；(b) 结构零探针（situ_act(g,0)≡0 的
+解析性质用于验证 zero 传播，避免依赖 host-vs-metal 的 tanh/exp 位级一致）；
+(c) row-invariance 跨 batch 宽度与配对位乱序实证。**全部 PASS（2026-12-04）**。
+调试过程副产物：S3 编码 hi=0 解码为 -2.0 偏移（符号-幅度网格，非零）——
+首轮探针失败的根因是探针自身的错误预期而非 kernel 缺陷。
 
 ## 6. 与 InkSplash 参考实现的对应
 

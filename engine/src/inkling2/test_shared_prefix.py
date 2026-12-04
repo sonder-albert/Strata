@@ -2001,10 +2001,17 @@ class MetalSparseWiring(unittest.TestCase):
             self.assertIn(token, codecs)
         for token in ("meta[20] = 18u", "meta[23] = 9u"):
             self.assertIn(token, ops)
+        # M=1 decode path uses ink_router_topk8_plan_m1 (ops.metal), not ink_moe_plan:
+        # it must publish the sparse pair stride too or the decode plane reads garbage
+        self.assertIn("meta[26] = 8u", ops)
         for token in ("INK_MOE_SPARSE", "p_moe_gu_sk23_sparse", "p_moe_gu_sk23_sparse_red",
                       "ind_off = 20 * sizeof(uint32_t)", "ind_off = 23 * sizeof(uint32_t)",
-                      "M <= 2", "b_moe_hpart"):
+                      "b_moe_hpart", "meta[26]", "must NOT depend on M"):
             self.assertIn(token, runner)
+        # rows-unified plane regression guard: the sparse dispatch gate must not be
+        # width-dependent (mixing planes by batch width breaks verify/decode byte identity)
+        self.assertNotIn("use_sparse_gu && M <= 2", runner)
+        self.assertIn("for (int base = 0; base < n; base += 2)", codecs)
 
 
 if __name__ == "__main__":

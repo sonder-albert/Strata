@@ -870,10 +870,18 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         b_moe_uoff  = cx->alloc(c.n_experts * 4);
         b_moe_ucnt  = cx->alloc(c.n_experts * 4);
         b_moe_pairs = cx->alloc(MB * c.top_k * 4);
-        b_moe_meta  = cx->alloc(26 * 4);   // +meta[14..19]: MMA gu/dn grids; +meta[20..25]: sparse gu/reduce grids (INK_MOE_SPARSE)
+        b_moe_meta  = cx->alloc(27 * 4);   // +meta[14..19]: MMA gu/dn grids; +meta[20..25]: sparse gu/reduce grids; meta[26]: sparse pair stride (INK_MOE_SPARSE)
         b_moe_tiles = cx->alloc((MB * c.top_k / 32 + 256) * 8);
         b_moe_h     = cx->alloc(MB * c.top_k * c.inter * 4);
-        b_moe_hpart = cx->alloc(2ul * 16ul * 1152ul * 2ul * 4);  // INK_MOE_SPARSE gu K-split partials [part][pair<=16][col][gate,up] (M<=2)
+        {   // INK_MOE_SPARSE gu K-split partials [part][pair<P<=MB*top_k][col][gate,up].
+            // Rows-unified plane across all batch widths (sparse-column-numerics.md G1 fix):
+            // capacity must cover the worst-case pid space, allocated only when the env gate
+            // is set so the default binary pays nothing.
+            static const bool sparse_env = std::getenv("INK_MOE_SPARSE") != nullptr
+                && std::string(std::getenv("INK_MOE_SPARSE")) != "0";
+            const size_t cap_pairs = sparse_env ? (MB * (size_t)c.top_k) : 1ul;
+            b_moe_hpart = cx->alloc(2ul * cap_pairs * 2304ul * 4);
+        }
         b_moe_yp    = cx->alloc(MB * c.top_k * D * 4);
         b_moe_done  = cx->alloc(9504 * 4);  // fused gu+dn v2: 132 counters + park[128*72] slots
         b_moe_raw   = cx->alloc(MB * D * 4);
@@ -3226,13 +3234,17 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         // Numerics are NOT the production GEMV bits (same experimental-plane discipline
                         // as INK_MOE_MMA). If both experimental gates are set, SPARSE owns M <= 2 and
                         // MMA still owns M >= 3; do not run A/B with both unless that is intentional.
+                        // Rows-unified plane: the gate must NOT depend on M — a width-dependent
+                        // gate mixes numerics planes across decode/verify batch widths and breaks
+                        // --spec-check byte identity (sparse-column-numerics.md §5 G1). Tiles at
+                        // large n pay weight re-reads (perf note G2) but stay in one plane.
                         static const bool use_sparse_gu = std::getenv("INK_MOE_SPARSE") != nullptr
                             && std::string(std::getenv("INK_MOE_SPARSE")) != "0";
-                        const bool sparse_gu = use_sparse_gu && M <= 2
+                        const bool sparse_gu = use_sparse_gu
                             && (layer_homog_gu[ip] == 2 || layer_homog_gu[ip] == 3);
                         if (sparse_gu) {
                             static bool sparse_witness = [] {
-                                std::fprintf(stderr, "[ink MOE-SPARSE] column-GEMV sk23 gu + K-split reduce active at M<=2 "
+                                std::fprintf(stderr, "[ink MOE-SPARSE] column-GEMV sk23 gu + K-split reduce active, all M "
                                              "(rows-unified sparse numerics plane, NOT the GEMV bits)\n");
                                 return true;
                             }();
