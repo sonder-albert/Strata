@@ -7735,3 +7735,20 @@ logits 臂 verify_ms[1..7]=[53.7, 68.3, 82.3, 94.7, 106.3, 119.1, 110.0];amax �
 2. **ctrlgate/loopgate 方向获旗舰级机制对齐**:GLM 的 damp-gate 分工(pass-1 保守/pass-2 aggressive)与我方实测 ctrlgate bias 方向第二次独立收敛;下一次 ctrlgate 迭代可显式 targeting「保守→激进」分工形状而非平坦修正(wave52 READOUT 探针仍欠账)。
 3. **swa→dsa 设计形状定稿级输入**:pass-2 = pass-1 sparse 全局 ∪ 128-token 本地窗、单 softmax、零 indexer——这是可照抄的形状;但执行优先级仍排在行成本攻坚之后,4K ctx indexer 开销不是瓶颈的判决不变。
 4. **acceptance 经济学的跨文献收敛**:Floodgates(起草近免费时接受率是唯一杠杆)+ SpecMoE 定理(dedup 非免费)+ costscan(行边际 13-15ms)三者同指——Inkling decode 攻坚的正确轴是**行成本削减**,acceptance 修复是第二轴;文献侦察不再有改变这个排序的候选。
+
+## 2026-12-04 17:30 — 三臂 P0 宣判 ENGINE-FAULTY strong + 队列僵尸外科(leader 日志)
+
+### 1. 三臂 P0 结果(/tmp/dflash2_p0_3arm.json,byte-identity 近系翻转已知背景)
+- **O1 mean_step 2.521 / pos1 0.7394;D0 2.605 / 0.7274;D1 2.521 / 0.7394**。判读矩阵命中「ENGINE-FAULTY strong」:rope 不敏感(D1≈D0,+1 相移在 theta=1e6 下确实无害——Turing 设计的 D1 臂把混淆变量从假设变成实测),官方权重在原生语义下同样崩塌(vllm 同权重 3.58)——**引擎 tap/verify 有罪坐实,与权重/训练/rope 全部无关**。
+- profile 解读:pos1 ~0.73 尚可但深链崩塌 → 链越深 f_rnn 错行污染越重,与审计 §2.2 的链尾覆写 bug 完全同构。**引擎 f_rnn committed-row 修复已立项(Hume 实施中),这是当前全局第一优先级**。
+- byte-identity 分叉(r0-r1 全部在 pos 3-163 分叉)是 near-tie 合批数值的已知背景(2026-12-01 update 7 已测量 CLOSED 为不可消除前提),不作为新证据;但验收桥协议今后报告 byte-identity 时必须标注此前提。
+- **Kaggle distill-v2 点火决策维持**:v2 修的是训练侧三个独立 bug,引擎修复只影响 live 验收锚点不影响训练数据正确性;预注册 live 门(pos0/mean_step)将在修复后的引擎上测量,offline 门不受影响。
+
+### 2. 队列僵尸外科(state 文件 12 腿终止标记,重启安全)
+编排器重启重放所有 verdict≠ok 的腿——今天的事故链(fg-probe 全家族、p0 单臂、costscan 双腿、longctx)会把 3-4 小时无效/重复 GPU 重新烧一遍。已逐条核实后标记 leader-terminal 并备份 state;costscan 双腿的 rc!=0 实为 post-work gpu_lock TypeError,产物有效。coverage 解析已修(verdict 格式 json 用自身完成计数)。
+
+### 3. 点火链武装(明早 08:00 Kaggle 配额重置)
+kaggle-seq screen 压轨 distill-v2 第一推(selftest 全绿、数据集挂载沿用 v1 taps);bf16cap/writeback/fpsolve 三个低优先 watcher 已挂停止旗,kaggle-chain 控制器在 v2 落地后自动释放重启——顺序:v2 → bf16cap/writeback/fpsolve,engram repush 独立 watcher 不阻塞(配额 30h 容得下并行)。Feynman 的 dataset 化准备并行推进,若及时可进一步省转换税。
+
+### 4. wave57 侦察入库(Rawls):Floodgates CLOSED 判决强化
+论文无 training-free mask 行对照(其免训练测量是当前位 agreement 非跨位外推);成功依赖 all-depth supervision——Inkling fixed-3-pass 结构上不存在,rank-64 LoRA 能否替代预训练压力零证据。7.5× 只在 32-loop+E=24 口径(24 个额外 pass),对 R=3 Inkling 结构不可达。GLM-5.4 Damp Gate 方程拿到(标量阻尼门 x₁=x₀+β(h₁−x₀)),loopgate 若动态化,旗舰验证形态是标量阻尼而非向量 forget/message 对。
