@@ -70,7 +70,7 @@ canonical 评测模板固定,工程侧改 prompt 治标不治本,且会污染与
   800+tok 崩到 16%、跨 ckpt 移植 14%(比裸跳还差)。fold 是"prefill 边界的单程票",
   SWA ring 逐出后无承载面。
 - **RL pass-count reward(run9 已在训,w1=0.2)是固定 ckpt 上唯一活着的减 pass 通道**
-  [实测,RUN9-DESIGN-DRAFT addendum]:它是效率-质量权衡而非免费午餐,长链天花板由
+  (实测, RUN9-DESIGN-DRAFT addendum): 它是效率-质量权衡而非免费午餐,长链天花板由
   fold 证据预示。
 - **loop forcing 的正确可训练面已定位但尚未 witness** [实测,loopforcing-correct-surface.md]:
   ctrlgate bank 在 pass-1 CE 无 autograd 路径(vacuous);MVE = loop-core entry bias

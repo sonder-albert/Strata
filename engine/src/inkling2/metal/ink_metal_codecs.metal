@@ -3483,8 +3483,8 @@ static inline void sk_w13_chunk(
             const uchar2 pu = uchar2(bup[j >> 2], bup[(j >> 2) + 1]);
             uint hg = 0, hu = 0;
             if (F == 3) {
-                hg = uint(bgp[64 + (j >> 3)]);
-                hu = uint(bup[64 + (j >> 3)]);
+                hg = uint((bgp + 64)[j >> 3]);
+                hu = uint((bup + 64)[j >> 3]);
             }
             float4 wg0, wg1, wu0, wu1;
             if (F == 2) {
@@ -3601,8 +3601,8 @@ static inline void sk_w13_chunk_mm(
             const uchar2 pu = uchar2(bup[j >> 2], bup[(j >> 2) + 1]);
             uint hg = 0, hu = 0;
             if (F == 3) {
-                hg = uint(bgp[64 + (j >> 3)]);
-                hu = uint(bup[64 + (j >> 3)]);
+                hg = uint((bgp + 64)[j >> 3]);
+                hu = uint((bup + 64)[j >> 3]);
             }
             float4 wg0, wg1, wu0, wu1;
             if (F == 2) {
@@ -3674,8 +3674,8 @@ static inline void sk_w13_chunk_mm_xstg(
             const uchar2 pu = uchar2(bup[j >> 2], bup[(j >> 2) + 1]);
             uint hg = 0, hu = 0;
             if (F == 3) {
-                hg = uint(bgp[64 + (j >> 3)]);
-                hu = uint(bup[64 + (j >> 3)]);
+                hg = uint((bgp + 64)[j >> 3]);
+                hu = uint((bup + 64)[j >> 3]);
             }
             float4 wg0, wg1, wu0, wu1;
             if (F == 2) {
@@ -4471,7 +4471,7 @@ static inline void mma_sk_decode8(device const uchar* pay, int pos8, threadgroup
     const int j = pos8 & ~7;
     const uchar2 p = uchar2(pay[j >> 2], pay[(j >> 2) + 1]);
     uint h = 0;
-    if (F == 3) h = uint(pay[64 + (j >> 3)]);
+    if (F == 3) h = uint((pay + 64)[j >> 3]);
     half4 v0, v1;
     if (F == 2) {
         v0 = kS2Lut[p.x];
