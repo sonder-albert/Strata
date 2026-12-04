@@ -8232,3 +8232,15 @@ Mill 交付:新文件 `ink_timeline.h`(frame 模型,tl_run_graph 包装器自动
 **P1 四腿入队 dropfile 54**:gsm8k n150 seed42 双臂(zero/memcpy)+ NIAH 双臂。**判决树:memcpy ≥ zero ⇒ GLM 配方免训练成立,(b) 锁定主线;两者无差 ⇒ 注意力对 prompt-KV 内容不敏感,zero 就够,自杀条款触发跳纯内存工程;长 prompt(NIAH)才是真正的判别场,gsm8k 短 prompt 不能外推。**
 
 **depthkv kernel 装配完毕**(kaggle-depthkv/,31KB kernel.py 语法验证):D0 探针 + C 臂训练合一(probe check=False 刻意——失败不阻塞 C 臂,288 标量本身就是证据);排队序 dspark-v2 → engram → depthkv;手动点火命令和死亡点检查写入 QUEUE-NOTES.md。ckptbig 上传 84% 是 raw-nvfp4 挂载的前置。
+
+## 2026-12-05 09:00 — harvest 管线抢救成功:数据教科书级干净,无需重采(Euler,leader 日志)
+
+**事故反转**:此前"行污染"诊断不成立——是我把 collect 模式行序假设套 serve 模式 + slot 张冠李戴两个 bookkeeping 错误叠加。实测:行数与 Σ(plen+gen−1) **精确相等**(152047==152047);per-slot pos 严格 +1 零跳变;300 fragments ↔ 300 traj 逐 slot 完全一致;**token 逐位对账全部 slot LCP=全长**;taps 抽样零 NaN 零全零。无污染行的原因:harvest 是 temp=0.6 采样 spec 全关(drafts_offered=0),每行本就是干净因果行。
+
+**转换器重写落地**(working tree):serve 模式语义(fragment 切段、strict+1 链验证、traj canonical 逐位验证四态计数、plen 由 traj 提供、is_generated=pos>=plen-1 anchor 语义)。selftest 全覆盖 PASS。实跑产出:**3647 windows,generated fraction 84.88%,exact=300/300,skipped 0**;复刻 trainer gather_batch 索引语义在真实数据验证 F1/F3 契约通过,**锚点 247996 个,84.10% 落在 generated-or-anchor 区域**。
+
+**verify 行 taps 理论判决(未来 harvest 适用)**:accepted 行是合法因果激活可用;rejected 行是 wrong-prefix conditioning 必须剔除——token 不匹配过滤器天然做到,**未来 spec 开启的 harvest 同一套后处理仍成立,引擎埋点不必要**。
+
+运营事项:npz 9.2GB 单文件,Kaggle 数据集挂载必须走 `.partNN` 2GB 分片(resolve_npz 自动拼接)。数据分布边界诚实标注:temp0.6 采样 spec 全关——作为管线首次验证合格,greedy spec drafter 的 on-policy 程度是数据分布问题不是对齐问题。
+
+**ckptbig 上传完成(285min)`,`inkling2mini-raw-nvfp4` dataset READY**——engram/depthkv/loopgate/ctrlgate 的 dataset-first 挂载前置全部解除。
