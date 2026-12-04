@@ -141,3 +141,27 @@ watcher 持续运行。若 3-5 代后转换仍不能单代完成,已识别的下
 1. ctrlgate PyTorch 正式训练:**Kaggle T4x2 明天 quota reset**(bnb 同样不压专家,但 2×16GB+CPU offload 在 Kaggle 容器 30GB RAM 下 device_map 可行,这正是 payload 原设计目标)——Colab 单 T4 是错误战场
 2. 若必须今晚出 PyTorch ctrlgate 产物:唯一现实路径是**等百度滑块**后借用 A800 跑 PyTorch?——不行,百度平台级禁止 torch。**结论:今晚 PyTorch ctrlgate 无路,这不是 Colab 能解决的问题**
 3. Colab 剩余价值:小而快的验证任务(<1GB 模型)、免费数据管道、权重/产物的中转下载节点(68MB/s 从 modelscope 拉,比本机快 4 倍)
+
+---
+
+# 增补:百度 A800 术前准备(2026-12-04 09:05,第三时段)
+
+## 已落地的修复
+- **supervisor v10.1**:补齐 finished 缺口——训练完成后自动下载 final adapter 到 `v150-ctrlgate-v2/ctrlgate_adapter_v2_final.pdparams`、stop 实例(止烧配额)、supervisor 退出并 macOS 通知。旧逻辑训完不收割、不关机、还会把实例重新启动继续烧 A币,是真实的钱洞。新进程 08:50 已在 screen a800guardian 单实例运行(旧 pid 36743 已 kill,无双跑)。
+- 术前清单、v2 配方结论、配额分配已写入 `aistudio/RESUME-RUNBOOK.md`。
+
+## v2 配方状态:钉死,无未决依赖,方向已被实测确认
+- 配方:v1 warm-start → 3000 步,seq512/bs1(bs4/bs2 在 80GB OOM,实测)/lr3e-3/fp16/kv-prob 1.0,与 v1 协议同族
+- **新证据**:`gsm8k_ctrlgate_v2partial.json` strict 72.67%(n150 canonical)vs v1 71.3%、base 67.3%——50 步增量 +1.4pp,续训完成 3000 步的边际收益预期为正
+- mmlu-ctrlgate 腿标 done 但产物丢失(/tmp 短命);不阻塞 v2 配方,重投时 out 必须改到 eval-results/ 持久目录
+
+## 配额分配(A800 ≤20h 用户预算,A币实测 ~180/h)
+1. ctrlgate v2 完训:剩 1450 步 × 11-14s ≈ 4.5-5.5h——**GO,第一优先**
+2. engram paddle 移植:维持 12-02 用户裁决搁置,不单独开机;若重启可蹭 v2 同实例窗口
+3. Floodgates(15-30h):**维持 wave10 DEFER 不排号**——既定排期纪律(draft 对齐在路线图最后)+ 门 C/D 冒烟先行 + 预算装不下;ctrlgate 线收官后再裁决
+4. BI-V150S 每日免费 ~10h:fp16 backbone 52.8GB > 32GB 物理不可训练,仅 CPU 小任务,不准备专门 payload
+
+## 平台状态速览(本时段无变化项不重复)
+- 百度:8407 滑块仍是唯一阻塞(supervisor 日志 02:40-08:43 十二次探测全 8407);cookie 未过期;用户过滑块后零手工全自动
+- Colab:终审维持(上节);fp16-state 7GB 遗物已删,listener pid 2008 已杀(README 有重启说明)
+- 魔搭/Tinker:无新事实,维持前节结论

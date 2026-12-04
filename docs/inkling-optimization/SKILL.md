@@ -7591,3 +7591,13 @@ probe_results3.summary.json（12-02 落地，n_texts=6 留出集，engram_step11
 - **判读**：方向性信号正确（exact/proportional 优于 noise/shuffled）但幅度太小，n=6 文本的噪声地板都没甩开。两种解释：(a) 1180/2000 步欠训——这是主流假设，重推跑满 2000 步再复探是唯一证伪路径；(b) engram graft 本身对 Inkling 收益微弱。
 - **对 12-05 重推的影响**：维持重推（边际成本只是配额时间，且 kernel 已修掉 bf16 浪费），但预期管理降级——若 2000 步满训复探仍 <1% ppl 改善，engram 方向按预注册证伪关闭，不再追加 seed-layer 变体。
 - 探针基建完备性备注（probe-readiness.md）：hook 零漂 smoke PASS、表查找 xor-hash 逐位正确、id2cid 全表零错配、softcap 双重施加陷阱已标注——复探直接复用 engram_probe.py 全矩阵。
+
+## 2026-12-04 09:20 — 验收→点火全自动化：决策树按 Laplace 审计重写，watcher 已武装
+
+**问题发现**：第一版 verdict comparator 是简化的打分排序，与 run11-readiness-audit.md §4.1 的预注册决策树不符——漏了 penalty-extension（+0.5/8步 once-only）与 reject-arm 分支。已按审计重写（tinker-tools/verdict_run10_base.py，五分支全覆盖）：
+- `step16-passes`（strict≥0.9367 且污染≤3 且 lenient≥0.9583）→ 唯一自动点火 run11 的分支
+- `improving-trend-extra-train`（strict 升或污染降但未过门）→ 自动发射 penalty 加训（train_run10.py --steps 24 --start-step 16 --format-penalty 0.5，screen run10ext），run11 base 留待加训验收
+- `flat-or-worse-diminished` / `regression` / `reject-arm` → 不自动点火，升级 leader 决策（DPO-pair fallback 设计成关键路径）
+- 五分支全部合成数据测试通过
+**watcher 部署**（screen run11watch）：轮询 step16 三门输出齐全（partial=false）→ comparator → 按分支执行。终止条件 `touch /tmp/run11_watcher_stop`。
+**执行链当前状态**：step16-ifeval 在跑（~4.9 rows/min，ETA ~50min）→ 落地后编排器自动接 gsm8k+loopstress（~20min）→ watcher 点火/加训/升级。整条链无人工环节。

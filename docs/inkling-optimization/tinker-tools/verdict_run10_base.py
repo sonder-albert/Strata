@@ -105,21 +105,8 @@ def main():
 
     if all(scores.values()):
         verdict['ready'] = True
-        s12, s16 = scores['step12'], scores['step16']
-        if s16 >= s12:
-            winner = 'step16'
-        else:
-            winner = 'step12'
-        # step16 preferred on exact tie per launch_run11.sh decision rule
-        if s16 == s12:
-            verdict['tie_break'] = 'step16 preferred on tie (trailing reward step13 0.5445 vs step12 0.4286)'
-        if scores[winner][0] >= 2:
-            verdict['winner'] = winner
-            verdict['resume_state'] = TRAINER[winner]
-        else:
-            verdict['winner'] = 'fallback-run9-adam-step28'
-            verdict['resume_state'] = FALLBACK
-            verdict['note'] = 'neither run10 ckpt passes both hard gates; fall back to run9 chain head'
+        verdict['decision_tree'] = 'run11-readiness-audit.md §4.1 (Laplace, pre-registered from RUN10-LAUNCH-PREP gates)'
+        verdict.update(decide(rows))
     else:
         verdict['pending'] = {k: rows[k]['missing'] for k in rows if rows[k]['missing']}
 
@@ -127,6 +114,87 @@ def main():
     print(txt)
     with open(args.out, 'w') as f:
         f.write(txt + '\n')
+
+
+def decide(rows):
+    """run11-readiness-audit §4.1 decision tree, pre-registered gates:
+       strict>=0.9367 (+3pp over run9-step28 0.9067), pollution<=3/150,
+       lenient>=0.9583 hard, loopstress 0/24.
+       step12 measured: strict 0.9333 (FAIL by one problem), pollution 7-9 (FAIL).
+       step16 IS the '+4 more steps at +0.25 penalty' partial answer — the tree
+       compares trend, not absolute pass only."""
+    LENIENT_HARD = 0.9583  # 0.9733 - 1.5pp
+    STRICT_GATE = 0.9367
+    POLL_GATE = 3
+    d = {'actions': []}
+
+    def prof(step):
+        r = rows[step]
+        return {
+            'strict': r['gsm8k']['strict_acc'], 'lenient': r['gsm8k']['number_acc'],
+            'pollution': r['gsm8k']['boxed_pollution'], 'loop_rate': r['loopstress']['loop_rate'],
+            'ifeval': r['ifeval']['strict_acc'],
+        }
+    p12, p16 = prof('step12'), prof('step16')
+    d['profiles'] = {'step12': p12, 'step16': p16}
+
+    # hard lenient gate first
+    hard_fail = [s for s, p in (('step12', p12), ('step16', p16)) if p['lenient'] < LENIENT_HARD]
+    if p16['lenient'] < LENIENT_HARD and p12['lenient'] < LENIENT_HARD:
+        d['branch'] = 'reject-arm'
+        d['winner'] = 'fallback-run9-adam-step28'
+        d['resume_state'] = FALLBACK
+        d['note'] = 'both candidates break the lenient hard gate — run10 arm rejected, DPO-pair fallback design needed'
+        return d
+
+    # loopstress behavior gate (drift check, not pass/fail on rate>0 alone but flag)
+    for s_, p in (('step12', p12), ('step16', p16)):
+        if p['loop_rate'] and p['loop_rate'] > 0:
+            d['actions'].append(f'WARN {s_}: loopstress loop_rate={p["loop_rate"]} — behavior drift, inspect before use')
+
+    def passes(step_p):
+        return (step_p['strict'] >= STRICT_GATE and step_p['pollution'] <= POLL_GATE
+                and step_p['lenient'] >= LENIENT_HARD)
+
+    if passes(p16):
+        d['branch'] = 'step16-passes'
+        d['winner'] = 'step16'
+        d['resume_state'] = TRAINER['step16']
+        d['note'] = 'run10 actually passes gates at step16 — no penalty extension needed, ignite run11 on step16 state'
+        return d
+
+    # step16 fails gates: compare trend vs step12 (which already failed)
+    strict_diff = p16['strict'] - p12['strict']       # positive = improvement with more training
+    poll_diff = p16['pollution'] - p12['pollution']   # negative = less pollution with more training
+    d['trend'] = {'strict_diff': strict_diff, 'pollution_diff': poll_diff}
+
+    if strict_diff > 0.005 or poll_diff < -1:
+        d['branch'] = 'improving-trend-extra-train'
+        d['winner'] = 'penalty-extension-pending'
+        d['resume_state'] = None
+        d['actions'].append('FIRE penalty extension: train_run10.py --tag run10-format-ext --steps 8 --start-step 16 '
+                            '--format-penalty 0.5 --resume-state ' + TRAINER['step16'])
+        d['note'] = ('trend supports continued training (strict %+.4f, pollution %+d) — execute pre-registered '
+                     '+0.5 penalty 8-step extension from step16; run11 base decided after extension acceptance') % (strict_diff, poll_diff)
+        return d
+
+    if abs(strict_diff) <= 0.0133 and poll_diff >= 0:
+        d['branch'] = 'flat-or-worse-diminished'
+        d['winner'] = 'penalty-extension-lowexpectation'
+        d['resume_state'] = None
+        d['actions'].append('OPTIONAL once-only penalty extension at +0.5/8steps with lowered expectations; '
+                            'simultaneously prep DPO-pair fallback design')
+        d['note'] = ('4 extra steps saturated (strict %+.4f within noise, pollution %+d not better) — '
+                     'pre-registered extension may still be tried once, but DPO fallback design becomes the critical path') % (strict_diff, poll_diff)
+        return d
+
+    # strictly worse regression
+    d['branch'] = 'regression'
+    d['winner'] = 'step12-best-available' if not hard_fail or 'step12' not in hard_fail else 'fallback-run9-adam-step28'
+    d['resume_state'] = TRAINER['step12'] if d['winner'] == 'step12-best-available' else FALLBACK
+    d['note'] = 'step16 regressed vs step12 — training more hurts; use best available or fall back; format-penalty direction needs redesign review'
+    return d
+
 
 if __name__ == '__main__':
     main()
