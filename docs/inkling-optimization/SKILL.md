@@ -8153,3 +8153,12 @@ arch 适配(engram 冷启动 → ctrlgate/loopgate A/B → latentmoe)> infra(D-c
 3. **"零新增参数"≠零训练参数**:论文无冻结 backbone 冷启动证据,这正是实验要产出的新知识。
 
 技术要点:Inkling 无 RoPE(学习式相对偏置,distance-0 天然兼容,比 RoPE 更顺);depth 键必须在 conv+norm 之后取;因果安全有手写证明+强制截断校验(位置 T 后对随机化,T 处 logits 必须位级一致,先于一切训练)。路线:D0 零成本 plug-in 探针(0.5h)→ C 臂 288 个 depth 偏置标量+冻结 backbone(6M tokens,单 rollout,吞吐 2× ctrlgate)→ 条件 D 臂解冻 qkv o 用 Muon(AdamW 管标量、Muon 管矩阵)。**验收门:gsm8k strict ≥ ctrlgate +2pp;平手即保留 ctrlgate 轻量路线;全失败判稀释假说不成立、反向强化补丁派**——三种结局都有明确后续,不是开放式烧钱。
+
+## 2026-12-05 05:05 — cut-4 prefix cache 修复漏洞后落地(cf5c41fb6)+ 双论文审计反转 wave63(leader 日志)
+
+**cut 4(Zeno,cf5c41fb6,+368/−22)**:接手时发现 11-29 已落地的 blob 式缓存有**静默正确性洞**:PST1 不携带 global 层 KV 行,而 global attention 每步读 [0,qpos]——跨 slot import 后接收 slot 的 global 行是未初始化垃圾,输出静默错误。mock 33/33 全绿没抓住是因为 mock 的 global 状态恰好等于正确语义(mock 忠实、metal 端不忠实;这类洞只能靠 kernel 级审计+真机 A/B)。修复 = PST2 携带 global 行逐字节拷贝(fp8/fp16 dtype 位校验),同 slot 热路径零变化。块边界 conv state 可恢复已验证(take-capping 精确落点,与 #6627 同机制)。形态修正:KV 是连续 per-visit buffer 无页间接,refcount 共享不可行,采用 copy-blob + bytes-LRU(512MB 默认)——设计文档 lazy-paged 描述已修正。验证:ninja 双树零错误,mock **92/92**(新增 PrefixCacheCut4×5 全非 vacuous,含 FIFO/LIFO 反事实必失败探针)。**真机 A/B 已入队 dropfile 51**;默认 OFF 翻转等 A/B 出分。
+
+**wave63 双论文精读反转(Sartre)**——两个 arXiv 号均 404,按内容定位到真实论文:
+- **Speculative Loop (arXiv 2612.00989,阿里云)判 C — 上限被算死,不需要跑实验**:无 2-pass 实验(T=32/8/4),Inkling T=3(更正后)被迫深度比 33-50%,远超最优 12.5-25%;**"免费 draft"账目不成立**(k 个提案=k 次串行 pass1 在关键路径,只有第一位置免单);乐观加速 ~1.19× vs dspark 已有 1.35×;pass1 读出训练分布外(Inkling 固定 pass 数,无 Huginn 随机深度训练性质),先验上是 Floodgates 同类死法。**硬资产两件**:§3.2 成本公式 ΔC/Δτ < C/τ 可直接用于 dspark 调参;Table 3 EAGLE-1 以一半接受长度跑赢原生 drafting(2.485× vs 2.052×)——**独立佐证外挂 drafter 路线**。详版 `research/looped-draft-depth-audit.md`。
+- **KV Replay (arXiv 2611.19446,Hochreiter 组)判 C 当前/B- 未来**:零训练跨迭代 KV 共享被公开处刑(PPL 31.2→83.9 stride2)——**证实而非绕过**我们的 varloop 因果链;唯一出路 cache-compression training 是 from-scratch 证据,续训可行性零证据;且 KV 减半是内存项不是 decode 速度项,不立项加速。详版 `research/kv-replay-audit.md`。
+- **两篇共同结论:不动摇 dspark 外挂 drafter + Metal kernel 利用率主线,各提供加固证据。**
