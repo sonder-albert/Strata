@@ -21,7 +21,7 @@ wave53 P0 的判据写作 "mean_step ≥ 4.2、pos1 ≥ 0.85",参照 nanoattenti
 |---|---|---:|---|
 | 官方 MTP(判别器主角) | `~/dageno-modelbench/hf-orig/mtp.safetensors` | 635,801,416 B | 与 HF 上 `thinkingmachines/Inkling-2-Mini/mtp.safetensors` x-linked-size **逐字节一致**；结构完整性校验通过(header+data 精确铺满)。镜像副本：`~/dageno-modelbench/hf-dflash2-official/mtp-official/mtp.safetensors` |
 | 我方蒸馏对照 | `~/dageno-modelbench/kaggle-out/inkling-dspark-distill/mtp_ft.safetensors` | 635,801,384 B | 3000 步 kaggle 蒸馏产物。**与官方权重 tensor-for-tensor 布局完全相同**(54/54 个 tensor，名称、shape、dtype 零差异，仅数值不同)——证明蒸馏 repack 链路的格式侧无罪，摄入是干净的 drop-in |
-| DFlash2 权重(存档，非本实验用) | `~/dageno-modelbench/hf-dflash2-official/dflash2/` | ~944 MB | block_size 8、selector_rank 256、target_layer_ids [5,23,41,48] 的 qwen3 型 block-parallel drafter(`config.json` 已核);P3 架构升级的对照件 |
+| DFlash2 权重(存档，非本实验用) | `~/dageno-modelbench/hf-dflash2-official/dflash2/model.safetensors` | 989,975,616 B | **已下载完成并核验**(结构完整性通过，80 tensors，全 945 个 1MB 块写入确认);block_size 8、selector_rank 256、target_layer_ids [5,23,41,48] 的 qwen3 型 block-parallel drafter(`config.json`+`sglang_inkling_dflash2.py` 参考实现并存);P3 架构升级对照件。下载备注：HF xet CDN 对整文件流式连接限速，aria2c `-x 8 -k 8M` 分段下载是唯一成功路径(curl 整流/hf CLI 均卡死) |
 
 **布局同构的证据意义**:P0 两腿的唯一变量是权重数值本身。若官方权重也崩，嫌疑只剩引擎 tap/verify 路径或 SQ10 对齐对象错配；蒸馏链路的格式/repack 环节已被布局同一性预先排除。
 
