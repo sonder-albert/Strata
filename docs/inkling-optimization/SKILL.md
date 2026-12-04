@@ -7660,3 +7660,32 @@ gsm8k strict 94.7%(首次越过 93.67% 硬门)/ lenient 96% / ifeval strict 32.3
 - 机理第三次独立确认（RIPE/LoopCache/MoLT）：跨 pass KV 共享是训练性质，免训练嫁接死刑维持。
 - **可执行件（唯一）**：loop forcing 损失加权 1:2/1:4 偏置末 pass → ctrlgate/loopgate 训练的 p1-weight 超参，成本一个 flag。
 - U-MoLT encoder/decoder 解耦是 prefill pass-skip 的训练侧理论框架，但 wave20 证据（prefill 保真度非一阶变量）不因此翻盘，优先级不变。
+
+## 2026-12-04 17:00 — fg-probe harness 事故链五连修 + rope 开关落地 + 三臂 P0 重排(leader 日志)
+
+### 1. fg-probe 静默死等根因链(五个独立 bug 叠加,全部修复入库)
+跑了一上午零证据的 fg-probe 不是 GPU 问题,引擎全程健康空转。根因链按发现顺序:
+- **BatchEncoding 类型 bug(主因)**:新版 transformers `apply_chat_template` 返回 `BatchEncoding`/`Encoding` 对象而非 int 列表,`str()` 化后是 `Encoding(num_tokens=17...)` 文本——GEN 行协议违例,引擎回 ERR,probe 吞掉所有非 DONE 行,双向死等。**教训:凡是用 apply_chat_template 的 harness 都必须校验产出是 int 列表,并在非 DONE 行上响亮报错**。
+- **readline 无限阻塞 → 全部超时形同虚设**:`p.stdout.readline()` 在管道无数据时永久阻塞,READY/DONE/timecap 超时一个都不会触发。修法:binary pipe + raw-fd `select()` + 自管 buffer(不能混用 TextIOWrapper,否则 userspace buffer 藏数据死锁复发——serve_pool 20:42 同类教训)。
+- **merged verify 结构性不开火**:probe 行只在 `n_active > 1` 的 merged verify 里搭载,串行派发永远单请求在飞,verrow 物理上不可能有输出。**教训:验证 harness 端到端之前先看 env 变量是否真的能到达产生证据的代码路径——这条铁律这次是「协议路径是否真的能触发目标代码路径」的变体**。
+- **solo GEN 硬绑 slot 0**:并发 solo GEN 全部撞 `ERR BGEN: slot 0 is busy`——并发必须走 `GENERATE <rid>` 多槽准入。
+- **gpu_lock.release() 签名漂移**:`release(lock)` 需要传对象,4 个 harness(fg_probe/dflash2_probe/dcut_costscan/dcut_longctx_collect)的 no-arg 调用在 finally 里抛 TypeError,锁释放链全断。
+smoke4 端到端绿:8 请求并发,DONE 8/8,verrow 1542 行。**smoke 读数 h1=0.1511/h2=0.1108(680 匹配行,过 200 证据门)——远低于 0.36 死刑线,但冻结门以 full-r3 的 100 请求流量为准,不抢跑**。
+
+### 2. INK_DSPARK_ROPE_PLUS1 引擎开关落地(Turing 设计 §2,mock 82/82 PASS)
+Metal 三处 rope dispatch 对(block8/tree/beam)+ CPU/CUDA 一致性,env 未设时逐 bit 不变。host 侧加偏置与 kernel 改动严格等价(kernel 只读一个 apos 标量),attention dispatch 不动(窗口索引语义非 rope)。**probe 三臂改造同步入库**:D0/D1/O1 + 判读矩阵 + vacuity 检查行 + BatchEncoding 修复 + raw-fd 读超时。`dflash2-official-p0-3arm` 已重排队(cap 150min)。
+
+### 3. costscan 双腿出齐——depth-7 反常降本(MONOTONE-VIOLATION)
+logits 臂 verify_ms[1..7]=[53.7, 68.3, 82.3, 94.7, 106.3, 119.1, 110.0];amax 臂同构 [53.0, 68.9, 81.8, 96.4, 108.7, 121.8, 112.0]。深度 1-6 每行边际 ~13-15ms 与历史一致,**深度 7 反而便宜 ~8ms 是双臂重复的反常**——候选解释:深链行共享 weight streaming 摊薄(row-cap 调度几何变化)或 row 内容分布偏移。dcut 终判等 neartie-collect 齐后 replay matrix 自动出,但行成本非线性的存在本身改变了 D-cut 回收上限的算法——**若深行边际成本递减,长链的盈亏线比线性模型更宽松,这对 drafter 深位置质量修复后的收益兑现是好消息**。
+
+### 4. nanoattention v0.3.4 逆向(Aristotle,research/nanoattention-v034-teardown.md)——可迁移清单重排
+- **152 tok/s 是 speculative 数字,base 57**;换算 M1 Max ≈28.5 vs 我们 base ~31,**base 没输**。差距全在 speculative 引擎:他们 spec 换算 ~74 vs 我们 dspark 42。
+- **draft-verify 单同步流水(一个 command buffer + GPU pipe_state 门控,消灭每次 ~800µs CPU↔GPU 往返)是 v0.3.4 提速 1.41× 主因**——与 acceptance 几乎无关。这是 infra 第一可迁移件,直接并入 D1/D2 行成本攻坚的排期。
+- **LoopCD 在他们实测里是负收益**(134.7 vs 147.8 tok/s):hidden 对比改变 target 分布拉低草稿命中率。linger 的 268 tok/s 数字查无出处、实为 spec 数字与 LoopCD 无关。**LoopCD 优先级再降,与 SQ10-LoopCD 已死记录一致**。
+- incoai DFlash2 权重(Apache-2.0)block-diffusion 并行起草 + 吃中间层 hidden 是 75.9% 接受率根基——官方 P0 探针(currently queued)之外另一条独立摄入路径,等 P0 分流判决定。
+
+### 5. 云端算力审计(Ohm,research/cloud-compute-status-2026-12-04.md)——通道判决
+- Tinker:免费通道全绿、$10 分文未动、run12 ckpt 完好;不抢跑 run13(单变量纪律)。
+- Kaggle:配额归零,明早 08:00 重置;dspark-distill-v2(7h)第一顺位,engram 重启先 dataset 化 fp16 tables 省每次 35min 转换税;ctrlgate 不在 Kaggle 重开(百度通道更成熟)。
+- **魔搭规格纠偏:API 实测是 V100-16G 不是 24GB,19.5GB 权重都装不下,全尺寸训练物理不可行——停止投资**。
+- 百度滑块一次点击是全部云端动作中单位人工收益最高的解锁(A800 最强卡 + ctrlgate v2 自动链全就绪)。
