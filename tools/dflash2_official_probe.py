@@ -69,7 +69,7 @@ def serve_leg(model, dspark_path, jobs, verrow_path, parallel=4, max_ctx=4096, t
     if dspark_path:
         cli += ['--dspark', dspark_path]
     errlog = tempfile.NamedTemporaryFile(mode='w+', prefix='dflash2p0_stderr_', suffix='.log', delete=False)
-    gpu_lock.acquire()
+    _gpu_lock_obj = gpu_lock.acquire()
     try:
         p = subprocess.Popen(cli, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=errlog, text=True, env=env)
@@ -120,7 +120,7 @@ def serve_leg(model, dspark_path, jobs, verrow_path, parallel=4, max_ctx=4096, t
         except Exception:
             p.kill()
     finally:
-        gpu_lock.release()
+        gpu_lock.release(_gpu_lock_obj)
     witness = ''
     try:
         errlog.flush(); errlog.seek(0); witness = errlog.read(); errlog.close()

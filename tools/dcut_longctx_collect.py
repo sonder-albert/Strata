@@ -49,7 +49,7 @@ def serve_collect(cases, out_verrow, gen=256, parallel=4, timecap=2400):
     err = open(out_verrow + '.stderr.log', 'w')
     cli = [EXE, '--serve', '--native', MODEL, '--draft', 'on',
            '--parallel', str(parallel), '--max-context', '4096']
-    gpu_lock.acquire()
+    _gpu_lock_obj = gpu_lock.acquire()
     try:
         p = subprocess.Popen(cli, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=err, text=True, env=env)
@@ -86,7 +86,7 @@ def serve_collect(cases, out_verrow, gen=256, parallel=4, timecap=2400):
         except Exception:
             p.kill()
     finally:
-        gpu_lock.release()
+        gpu_lock.release(_gpu_lock_obj)
     return done
 
 

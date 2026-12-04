@@ -216,7 +216,7 @@ def main():
     prev_med = None
     # the whole scan is one critical section: releasing between depths would let a
     # competing leg slip in and contaminate the cost surface being measured.
-    gpu_lock.acquire()
+    _gpu_lock_obj = gpu_lock.acquire()
     scan_failed = None
     for d in depths:
         passlog = args.out + '.%s.d%d.passlog.csv' % (args.flavor, d)
@@ -253,7 +253,7 @@ def main():
         print('[dcut-costscan] depth %d: n=%d median=%.2fms mean=%.2f p10=%.2f p90=%.2f %s'
               % (d, row['n'], med or -1, row['mean'] or -1, row['p10'] or -1, row['p90'] or -1, flag), flush=True)
 
-    gpu_lock.release()
+    gpu_lock.release(_gpu_lock_obj)
     if scan_failed:
         print('[dcut-costscan] FATAL: ' + scan_failed, flush=True)
         result['verdict'] = 'COSTSCAN-DEGRADED (engine failure: %s)' % scan_failed
