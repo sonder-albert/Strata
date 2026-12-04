@@ -1579,6 +1579,18 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
     if (pass_composer) {
         fprintf(stderr, "PassComposer witness: enabled (compositor dispatch, byte-equivalent extraction)\n");
     }
+    // INK_SPEC_PACK_REPAIR=1 (default off): pack the per-slot dsp_ctx repair forwards of one
+    // merged-verify consumption round into ONE multi-row forward_batch_argmax instead of the
+    // serial dense M=1 forward + host argmax per slot. Design inputs: dflash2v2-static-audits.md
+    // section 1(c). Relationship with INK_SPEC_DEFER_REPAIR: defer ELIMINATES the repair forward
+    // (next cycle's row0 re-feeds the correction token), packing COMPRESSES the repair forwards
+    // that remain — defer wins when both are set (there is no repair left to pack), and the two
+    // experiments must never be A/B-compared as alternatives to each other: packing's baseline is
+    // the serial repair, defer's baseline is the same serial repair.
+    const bool pack_repair = std::getenv("INK_SPEC_PACK_REPAIR") != nullptr;
+    if (pack_repair) {
+        fprintf(stderr, "[pack-repair] witness: INK_SPEC_PACK_REPAIR enabled (multi-row argmax repair packing)\n");
+    }
 
     // ---- PassComposer (CB-server v2 cut 1): the scheduling if-chain as explicit pass priority ----
     //
@@ -2091,6 +2103,102 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
             !(n_active == 1 && backend.draft_plain_now(reqs[sole_slot].cur_pos)) &&   // upstream 50d9661d2: a plain step skips the whole drafting block
             !(spec_adapt && (reqs[spec_target >= 0 ? spec_target : sole_slot].gov_plain_left > 0 || reqs[spec_target >= 0 ? spec_target : sole_slot].gov_calib_left > 0));
         };
+
+        // ---- INK_SPEC_PACK_REPAIR: packed multi-row dsp_ctx repair (dflash2v2-static-audits.md 1(c)) ----
+        // One repair demand = one slot's rejected-row correction feed (capture_taps on) whose
+        // continuation token is emitted after the forward. Pack mode collects every demand of the
+        // consumption round and forwards them in ONE multi-row fused-argmax batch; the greedy-only
+        // rows that cannot use the fused path, and every row when the env is off or the backend
+        // lacks forward_batch_argmax, keep the pre-existing dense M=1 forward + host argmax shape.
+        // Ring-capture boundary (audits 1(c)6): the packed repair batch must never be captured as a
+        // verify composition — it is safe by construction (multi-slot rows are never same-slot, the
+        // armed bits of its slots were consumed by the verify batch itself, and M=1 repair batches
+        // hit the capture_verify_ring early return). Do NOT add snapshot_slot arming before repair:
+        // a re-armed slot would make the repair batch a false verify composition and poison the
+        // next cycle's rollback.
+        struct RepairRow {
+            int row;           // index into the caller's per-slot bookkeeping array
+            int slot;          // slot being repaired
+            int32_t pos;       // feed position (rollback-advanced: pre-round cur_pos + accepted)
+            int32_t in_tok;    // the correction input fed at (rollback-advanced position)
+            int32_t out_tok;   // continuation token, valid only when fired
+            bool fired = false;
+            bool handled = false;  // processed (packed or dense, success or not): never re-run
+            bool packable;     // rq.s.greedy() && !rq.s.penalties()
+        };
+        static const bool pack_repair_trace = std::getenv("INK_PACK_REPAIR_TRACE") != nullptr;
+        auto run_repair_rows = [&](std::vector<RepairRow>& rows) {
+            if (rows.empty()) return;
+            const int n = (int)rows.size();
+            // Dense per-row forward: the pre-packing shape, verbatim. Deliberate failure semantics
+            // (unchanged from pre-packing): a failed forward emits nothing but still feeds the
+            // correction input, so positions advance and the stream continues one token shorter;
+            // pack mode adds the stderr witness line the pre-packing code never had.
+            auto dense_row = [&](int ri) {
+                RepairRow& rr = rows[(size_t)ri];
+                StepBatch rb;
+                rb.capture_taps = true;   // same capture contract as the pre-packing repair forward
+                rb.push(rr.slot, rr.pos, rr.in_tok, true);
+                std::string rerr;
+                std::vector<float> rlg((size_t)V);
+                if (backend.forward_batch(rb, rlg.data(), nullptr, rerr)) {
+                    int32_t best = 0;
+                    for (int v = 1; v < V; ++v) if (rlg[v] > rlg[best]) best = v;
+                    if (vsl.active) best = vsl.map(best);   // crop-row argmax -> original token id
+                    rr.out_tok = best;
+                    rr.fired = true;
+                } else if (pack_repair) {
+                    fprintf(stderr, "[pack-repair] dense fallback forward failed slot-row=%d: %s\n", rr.row, rerr.c_str());
+                }
+                rr.handled = true;
+            };
+            if (pack_repair && backend.supports_greedy_argmax()) {
+                std::vector<int> pack_idx;
+                for (int i = 0; i < n; ++i) if (rows[(size_t)i].packable) pack_idx.push_back(i);
+                if (!pack_idx.empty()) {
+                    StepBatch pb;
+                    pb.capture_taps = true;
+                    for (int i : pack_idx)
+                        pb.push(rows[(size_t)i].slot, rows[(size_t)i].pos, rows[(size_t)i].in_tok, true);
+                    std::vector<int32_t> amax;
+                    std::string perr;
+                    if (pack_repair_trace) {
+                        fprintf(stderr, "[pack-repair] rows=%d", (int)pack_idx.size());
+                        for (int i : pack_idx) fprintf(stderr, " s%d", rows[(size_t)i].slot);
+                        fprintf(stderr, "\n");
+                    }
+                    if (backend.forward_batch_argmax(pb, amax, perr) && (int)amax.size() == (int)pack_idx.size()) {
+                        for (size_t k = 0; k < pack_idx.size(); ++k) {
+                            RepairRow& rr = rows[(size_t)pack_idx[k]];
+                            // out ids are already ORIGINAL token ids (backend maps the crop space);
+                            // -1 is the nonfinite-row marker: fall back to the dense shape, which is
+                            // exactly what the pre-packing code did with such a row (emit best=0).
+                            if (amax[k] >= 0) {
+                                rr.out_tok = amax[k];
+                                rr.fired = true;
+                                rr.handled = true;
+                            } else {
+                                dense_row(pack_idx[k]);
+                            }
+                        }
+                    } else {
+                        // Packed failure widens the pre-packing single-slot failure to the whole
+                        // round: narrow it back per row. The witness is unconditional — the
+                        // pre-packing failure path had no observability at all.
+                        fprintf(stderr, "[pack-repair] packed forward failed rows=%d, dense per-row fallback: %s\n",
+                                (int)pack_idx.size(), perr.c_str());
+                        for (int i : pack_idx) dense_row(i);
+                    }
+                }
+            }
+            // Rows outside the fused path (non-greedy/penalty rows, env off, no backend support,
+            // or nothing packed at all) keep the serial dense shape in demand order.
+            for (int i = 0; i < n; ++i) {
+                if (rows[(size_t)i].handled) continue;
+                dense_row(i);
+            }
+        };
+
         // PassComposer executor: the solo/round-robin speculative pass. Tries the fused tree
         // step first; when it emits nothing the chain-draft verify runs as the in-pass fallback
         // (both were the same if-block in the if-chain). Body keeps its original indentation so
@@ -2475,16 +2583,19 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                             // correct position, capture_taps on. its logits row re-predicts the continuation;
                             // greedy argmax of it is the true next token. state after it is the correct
                             // continuation state - NO rollback needed (and none wanted: a ring hit would be wrong).
+                            // A solo chain has at most one repair demand per pass, so packing compresses
+                            // nothing here; the unified helper keeps the forward flavor consistent
+                            // (fused argmax when INK_SPEC_PACK_REPAIR, dense + host argmax otherwise).
                             const int32_t repair_in = rq.next_tok;   // input fed at pos0+accepted (= ver_ids[accepted-1])
-                            StepBatch rb;
-                            rb.capture_taps = true;
-                            rb.push(rq.slot, rq.cur_pos + accepted, repair_in, true);
-                            std::string rerr;
-                            std::vector<float> rlg((size_t)V);
-                            if (backend.forward_batch(rb, rlg.data(), nullptr, rerr)) {
-                                int32_t best = 0;
-                                for (int v = 1; v < V; ++v) if (rlg[v] > rlg[best]) best = v;
-                                if (vsl.active) best = vsl.map(best);   // crop-row argmax -> original token id
+                            std::vector<RepairRow> rep(1);
+                            rep[0].row = 0;
+                            rep[0].slot = rq.slot;
+                            rep[0].pos = rq.cur_pos + accepted;
+                            rep[0].in_tok = repair_in;
+                            rep[0].packable = rq.s.greedy() && !rq.s.penalties();
+                            run_repair_rows(rep);
+                            if (rep[0].fired) {
+                                const int32_t best = rep[0].out_tok;
                                 rq.next_tok = best;
                                 ++accepted;      // the repair step also feeds the bonus token: position advances past it
                                 // cached_prefix holds one entry per trunk-committed input. The emit loop
@@ -2903,6 +3014,13 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                     // verify per slot
                     int row_off = 0;
                     bool any_emitted = false;
+                    // Per-pass consumption outcomes, indexed by slot: the acceptance loop fills them
+                    // and the rollback/repair/playback phases below consume them. Scratch per pass —
+                    // at most one merged-verify execution runs per iteration in either dispatch path.
+                    std::vector<int> mv_accepted((size_t)P, 0);
+                    std::vector<uint8_t> mv_done((size_t)P, 0);
+                    std::vector<const char*> mv_fin((size_t)P, nullptr);
+                    std::vector<int> mv_repair_idx((size_t)P, -1);
                     for (int s = 0; s < P; ++s) {
                         if (nd_all[s] <= 0) continue;
                         auto& rq = reqs[s];
@@ -2986,54 +3104,91 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                         row_off += nd + 1;
                         // EMAK: one acceptance observation per merged-verify pass for this slot.
                         emak_update(rq, rq.drafts_accepted - emak_acc0, nd);
+                        mv_accepted[s] = accepted;
+                        mv_done[s] = done;
+                        mv_fin[s] = fin;
+                    }
+                    // ---- Phase separation for packed repair (dflash2v2-static-audits.md 1(c)(5)(ii)) ----
+                    // The pre-packing loop interleaved rollback+repair per slot: slot s's repair forward
+                    // ran before slot s+1's rollback. That order survived only by accident — a capture_taps
+                    // forward rewrites dsp_frnn_tmp, and the ring-hit rollback path reads
+                    // dsp_frnn_tmp[m_star] for the f_rnn restore, so a repair forward ahead of a LATER
+                    // rollback is a correctness hazard whenever m_star lands inside the overwritten rows.
+                    // The phases below enforce the safe order in both pack modes:
+                    //   1. all rollbacks first (no forward runs between any two rollbacks),
+                    //   2. repair demands collected, then ONE round of forwards (packed or serial),
+                    //   3. per-slot emission playback and finalization in demand/slot order.
+                    // Consumption-phase reads (logits/amax rows) are host-side copies of already-computed
+                    // results, so deferring rollback/rollback ordering cannot skew acceptance resolution.
+                    std::vector<RepairRow> rep_rows;
+                    static const bool defer_repair = std::getenv("INK_SPEC_DEFER_REPAIR") != nullptr;
+                    for (int s = 0; s < P; ++s) {
+                        if (nd_all[s] <= 0) continue;
+                        auto& rq = reqs[s];
+                        const int nd = nd_all[s];
+                        const int accepted = mv_accepted[s];
+                        if (mv_done[s] || accepted > nd) continue;
+                        backend.rollback_slot(rq.slot, rq.cur_pos + accepted);
+                        // Same repair contract as the single-slot block path above (#rejfix + #emitfix):
+                        // feed the rejected row's correct token (ver_ids[accepted-1], already in
+                        // rq.next_tok) with tap capture to repair the poisoned dsp_ctx entry, take
+                        // the re-predicted continuation, and EMIT it - it is a real output token the
+                        // verify loop does not cover.
+                        // INK_SPEC_DEFER_REPAIR=1 (deferred dsp_ctx repair, same design as the
+                        // single-slot block): the trunk state the repair forward would write is
+                        // idempotently overwritten by next cycle's anchor row - same correction
+                        // token, same position, capture_taps on - so the forward is skipped and
+                        // the continuation arrives one cycle later as row0's winner. rollback and
+                        // cur_pos bookkeeping are unchanged; rq.next_tok already carries the
+                        // correction token, nothing else is needed here. The A/B cost under test:
+                        // one poisoned-tap read by the pre-repair drafter.
+                        // Defer and packing are mutually exclusive, not additive: defer leaves NO
+                        // repair forward to pack (the demand collection below is skipped), so when
+                        // both envs are set defer wins. Compare packing against the serial repair
+                        // baseline, and defer against that same baseline — never against each other.
+                        if (defer_repair && accepted >= 1 && accepted <= nd) {
+                            static bool witness_once = false;
+                            if (!witness_once) {
+                                witness_once = true;
+                                fprintf(stderr, "[defer-repair] first deferred partial-accept slot=%d\n", rq.slot);
+                            }
+                        } else if (accepted >= 1 && accepted <= nd) {
+                            RepairRow rr;
+                            rr.row = s;
+                            rr.slot = rq.slot;
+                            rr.pos = rq.cur_pos + accepted;
+                            rr.in_tok = rq.next_tok;
+                            rr.packable = rq.s.greedy() && !rq.s.penalties();
+                            rep_rows.push_back(rr);
+                            mv_repair_idx[s] = (int)rep_rows.size() - 1;
+                        }
+                    }
+                    run_repair_rows(rep_rows);
+                    for (int s = 0; s < P; ++s) {
+                        if (nd_all[s] <= 0) continue;
+                        auto& rq = reqs[s];
+                        int accepted = mv_accepted[s];
+                        bool done = mv_done[s];
+                        const char* fin = mv_fin[s];
                         if (!done) {
-                            if (accepted <= nd) {
-                                backend.rollback_slot(rq.slot, rq.cur_pos + accepted);
-                                // Same repair contract as the single-slot block path above (#rejfix + #emitfix):
-                                // feed the rejected row's correct token (ver_ids[accepted-1], already in
-                                // rq.next_tok) with tap capture to repair the poisoned dsp_ctx entry, take
-                                // the re-predicted continuation, and EMIT it - it is a real output token the
-                                // verify loop does not cover.
-                                // INK_SPEC_DEFER_REPAIR=1 (deferred dsp_ctx repair, same design as the
-                                // single-slot block): the trunk state the repair forward would write is
-                                // idempotently overwritten by next cycle's anchor row - same correction
-                                // token, same position, capture_taps on - so the forward is skipped and
-                                // the continuation arrives one cycle later as row0's winner. rollback and
-                                // cur_pos bookkeeping are unchanged; rq.next_tok already carries the
-                                // correction token, nothing else is needed here. The A/B cost under test:
-                                // one poisoned-tap read by the pre-repair drafter.
-                                static const bool defer_repair = std::getenv("INK_SPEC_DEFER_REPAIR") != nullptr;
-                                if (defer_repair && accepted >= 1 && accepted <= nd) {
-                                    static bool witness_once = false;
-                                    if (!witness_once) {
-                                        witness_once = true;
-                                        fprintf(stderr, "[defer-repair] first deferred partial-accept slot=%d\n", rq.slot);
-                                    }
-                                } else if (accepted >= 1 && accepted <= nd) {
-                                    const int32_t repair_in = rq.next_tok;
-                                    StepBatch rb;
-                                    rb.capture_taps = true;
-                                    rb.push(rq.slot, rq.cur_pos + accepted, repair_in, true);
-                                    std::string rerr;
-                                    std::vector<float> rlg((size_t)V);
-                                    if (backend.forward_batch(rb, rlg.data(), nullptr, rerr)) {
-                                        int32_t best = 0;
-                                        for (int v = 1; v < V; ++v) if (rlg[v] > rlg[best]) best = v;
-                                        if (vsl.active) best = vsl.map(best);   // crop-row argmax -> original token id
-                                        rq.next_tok = best;
-                                        ++accepted;
-                                        rq.cached_prefix.push_back(repair_in);
-                                        rq.hist.push_back(best);
-                                        rq.gen_ids.push_back(best);
-                                        ++rq.generated;
-                                        any_emitted = true;
-                                        if (rq.is_solo) proto("T %d", best);
-                                        else if (rq.is_ext_gen) proto("T %s %d", rq.req_id.c_str(), best);
-                                        else proto("BT %d %d", rq.slot, best);
-                                        if (is_stop_tok(best)) { fin = "stop"; done = true; }
-                                        else if (rq.generated >= rq.max_new) { fin = "length"; done = true; }
-                                        else if (cfg.anti_loop && detect_repetition_loop(rq.gen_ids)) { fin = "stop"; done = true; }
-                                    }
+                            if (mv_repair_idx[s] >= 0) {
+                                const RepairRow& rr = rep_rows[(size_t)mv_repair_idx[s]];
+                                if (rr.fired) {
+                                    const int32_t best = rr.out_tok;
+                                    const int32_t repair_in = rr.in_tok;
+                                    rq.next_tok = best;
+                                    ++accepted;
+                                    rq.cached_prefix.push_back(repair_in);
+                                    rq.hist.push_back(best);
+                                    rq.gen_ids.push_back(best);
+                                    ++rq.generated;
+                                    any_emitted = true;
+                                    if (rq.is_solo) proto("T %d", best);
+                                    else if (rq.is_ext_gen) proto("T %s %d", rq.req_id.c_str(), best);
+                                    else proto("BT %d %d", rq.slot, best);
+                                    if (is_stop_tok(best)) { fin = "stop"; done = true; }
+                                    else if (rq.generated >= rq.max_new) { fin = "length"; done = true; }
+                                    else if (cfg.anti_loop && detect_repetition_loop(rq.gen_ids)) { fin = "stop"; done = true; }
                                 }
                             }
                             rq.cur_pos += accepted;

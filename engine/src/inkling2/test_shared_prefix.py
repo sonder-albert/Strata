@@ -1759,6 +1759,151 @@ class DeferRepair(unittest.TestCase):
                                 f"{leg} slot {s}: no draft rejected — erratic injection vacuous: {line}")
 
 
+def _re_lines(text, pattern):
+    import re as _re
+    rx = _re.compile(pattern)
+    return [l for l in text.splitlines() if rx.search(l)]
+
+
+class PackRepair(unittest.TestCase):
+    """INK_SPEC_PACK_REPAIR=1 packed multi-row dsp_ctx repair (dflash2v2-static-audits.md 1(c)).
+
+    The merged multi-slot verify consumption now splits into phases — all rollbacks first,
+    then one round of repair forwards, then per-slot emission playback — in BOTH pack modes,
+    because the pre-packing interleaving (slot s repair before slot s+1 rollback) was correct
+    only by accident of the dsp_frnn_tmp overwrite order. The env selects the repair forward
+    flavor: off keeps the serial dense M=1 + host argmax shape, on packs every greedy
+    penalty-free repair demand of the round into ONE forward_batch_argmax call.
+
+    Gates here:
+      1. stream byte-identity of pack on vs off (same erratic partial-accept workload, per
+         slot — cross-slot BT interleaving is not an invariant),
+      2. compression: N serial dense M=1 repairs collapse into packed argmax forwards, proven
+         by the mock forward trace (dense M=1 count drops) and the [pack-repair] rows= witness,
+      3. rollback-before-repair ordering: consecutive rb lines with no forward between them
+         (impossible in the pre-restructure interleaving, where a repair forward always
+         separates two slots' rollbacks), each immediately closed by a packed repair witness.
+
+    INK_TEST_AMAX=1 is set on every leg: the packed path needs forward_batch_argmax support,
+    and with it the mock verify batch also takes the fused path, so dense forward_batch calls
+    with M=1 in the merged spec workload are repair forwards (and prefill tails, excluded by
+    using prompt lengths well above the decode rows)."""
+
+    SHORT = list(range(30, 50))
+
+    def _drive(self, env_extra):
+        import os as _os
+        env = dict(_os.environ)
+        env["INK_TEST_DSPARK"] = "1"
+        env["INK_TEST_DSPARK_ERRATICS"] = "0,2,4"
+        env["INK_TEST_AMAX"] = "1"
+        env["INK_TEST_TRACE"] = "1"
+        env.pop("INK_SPEC_PACK_REPAIR", None)
+        env.pop("INK_SPEC_DEFER_REPAIR", None)
+        env.update(env_extra)
+        p = subprocess.Popen([ENGINE], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, env=env)
+        while True:
+            line = p.stdout.readline()
+            if line.startswith("READY "):
+                break
+            if not line:
+                raise AssertionError("engine exited before READY")
+        p.stdin.write("BGEN 0 40 " + ",".join(map(str, self.SHORT)) + "\n")
+        p.stdin.write("BGEN 1 40 " + ",".join(map(str, self.SHORT)) + "\n")
+        p.stdin.flush()
+        toks, done = {0: [], 1: []}, {}
+        end = time.monotonic() + 30
+        while len(done) < 2 and time.monotonic() < end:
+            line = p.stdout.readline()
+            if not line:
+                break
+            if line.startswith("BT 0 ") or line.startswith("BT 1 "):
+                parts = line.split()
+                toks[int(parts[1])].append(int(parts[2]))
+            if line.startswith("BDONE "):
+                done[int(line.split()[1])] = line.strip()
+        p.stdin.write("QUIT\n")
+        p.stdin.flush()
+        p.stdin.close()
+        p.wait(timeout=10)
+        err = p.stderr.read()
+        p.stdout.close()
+        p.stderr.close()
+        self.assertEqual(p.returncode, 0, f"engine exit {p.returncode}")
+        return toks, done, err
+
+    def _anti_vacuity(self, done, label):
+        import re as _re
+        self.assertEqual(len(done), 2, f"{label}: not both slots finished: {done}")
+        for s, line in done.items():
+            m = _re.search(r"drafts=(\d+):(\d+)", line)
+            self.assertIsNotNone(m, f"{label} slot {s}: BDONE missing drafts counters: {line}")
+            self.assertLess(int(m.group(2)), int(m.group(1)),
+                            f"{label} slot {s}: no draft rejected — erratic injection vacuous: {line}")
+
+    def test_stream_byte_identical_pack_on_off(self):
+        """Losslessness gate: with the same erratic partial accepts, packing the repair
+        forwards must not change any slot's emission sequence."""
+        t_off, d_off, e_off = self._drive({})
+        t_on, d_on, e_on = self._drive({"INK_SPEC_PACK_REPAIR": "1"})
+        self._anti_vacuity(d_off, "pack-off")
+        self._anti_vacuity(d_on, "pack-on")
+        for s in (0, 1):
+            self.assertEqual(t_off[s], t_on[s],
+                             f"slot {s} stream diverged under packed repair")
+        self.assertGreater(len(t_off[0]), 10, "anti-vacuity: too few BT tokens captured")
+        # witness: on at startup in the pack leg, absent in the baseline leg
+        self.assertIn("[pack-repair] witness: INK_SPEC_PACK_REPAIR enabled", e_on)
+        self.assertNotIn("[pack-repair]", e_off)
+
+    def test_packing_compresses_forwards(self):
+        """Compression gate: the baseline runs one dense M=1 forward per repaired slot per
+        cycle; packed mode must (a) collapse the dense M=1 count and (b) prove with a
+        rows=2 witness that at least one cycle repaired BOTH slots in a single forward."""
+        _, _, e_off = self._drive({"INK_PACK_REPAIR_TRACE": "1"})
+        _, _, e_on = self._drive({"INK_SPEC_PACK_REPAIR": "1", "INK_PACK_REPAIR_TRACE": "1"})
+        dense_m1_off = len(_re_lines(e_off, r"\[trace\] fwd m=1 "))
+        dense_m1_on = len(_re_lines(e_on, r"\[trace\] fwd m=1 "))
+        pack_rows2 = len(_re_lines(e_on, r"\[pack-repair\] rows=2"))
+        self.assertGreaterEqual(pack_rows2, 1,
+                                "no cycle repaired both slots in one packed forward — packing vacuous")
+        self.assertGreater(dense_m1_off, 0, "baseline: no dense M=1 repair forward found — trace vacuous")
+        self.assertLess(dense_m1_on, dense_m1_off,
+                        f"packed mode did not reduce dense M=1 forwards ({dense_m1_on} vs {dense_m1_off})")
+
+    def test_rollback_precedes_repair_no_interleave(self):
+        """Ordering gate: in packed mode all rollbacks of a round complete before the packed
+        repair forward — observable as two consecutive rb trace lines (no forward between
+        them) immediately followed by the rows=2 pack witness. In the pre-restructure
+        interleaving a repair forward ALWAYS separated two slots' rollbacks, so this shape
+        could not occur at all. (The negative baseline-leg control is vacuous here: the
+        phase separation itself is intentional in BOTH pack modes — it fixes the dsp_frnn_tmp
+        overwrite hazard — so the baseline also shows adjacent rb pairs. What only packing
+        adds is the single multi-row repair forward closing the pair, hence the witness
+        coupling is the discriminating evidence, plus the compression gate above.)"""
+        def events(err):
+            out = []
+            for line in err.splitlines():
+                if line.startswith("[trace]") or line.startswith("[pack-repair] rows="):
+                    out.append(line)
+            return out
+        # pack leg: every rows=2 witness is closed by two adjacent rb lines (slots 0 and 1,
+        # either order) with no forward in between.
+        _, _, e_on = self._drive({"INK_SPEC_PACK_REPAIR": "1", "INK_PACK_REPAIR_TRACE": "1"})
+        ev = events(e_on)
+        pack_hits = [i for i, l in enumerate(ev) if l.startswith("[pack-repair] rows=2")]
+        self.assertGreaterEqual(len(pack_hits), 1, "no rows=2 pack witness — packing vacuous")
+        for i in pack_hits:
+            self.assertGreaterEqual(i, 2, "pack witness without preceding rollback lines")
+            a, b = ev[i - 2], ev[i - 1]
+            self.assertTrue(a.startswith("[trace] rb slot="), f"line before witness pair is not a rollback: {a}")
+            self.assertTrue(b.startswith("[trace] rb slot="), f"line before witness is not a rollback: {b}")
+            slots = sorted(x.split()[2] for x in (a, b))
+            self.assertEqual(slots, ["slot=0", "slot=1"],
+                             f"rows=2 witness not preceded by rollbacks of both slots: {a!r} {b!r}")
+
+
 class VerifyForwardFlavorParity(unittest.TestCase):
     """Cross-forward-flavor parity on the merged multi-slot verify path with erratic
     partial accepts: the same workload must produce byte-identical per-slot streams

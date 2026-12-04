@@ -218,6 +218,8 @@ public:
     // INK_SPEC_DEFER_REPAIR on/off, because the two modes' chains shift by one token per partial
     // accept and the injected corruption lands at different absolute positions.
     void rollback_slot(int s, int keep_len) override {
+        if (std::getenv("INK_TEST_TRACE"))
+            fprintf(stderr, "[trace] rb slot=%d keep=%d\n", s, keep_len);
         position[s] = keep_len;
         uint64_t r = 0;
         for (int i = 0; i < keep_len; ++i) r = r * 131 + global[s][i];
@@ -260,6 +262,8 @@ public:
     }
 
     bool forward_batch(const ink2::StepBatch& b, float* logits, ink2::TapCapture*, std::string&) override {
+        if (std::getenv("INK_TEST_TRACE"))
+            fprintf(stderr, "[trace] fwd m=%d lg=%d taps=%d\n", b.n_tokens, b.count_logits(), (int)b.capture_taps);
         // INK_TEST_SLOW_MIDPREFILL_MS: sleep only on CONTINUATION prefill chunks (contiguous
         // token runs within one slot starting at pos >= 64). Prefill is the only phase that
         // submits contiguous multi-position runs per slot; decode rows are one isolated
@@ -367,6 +371,8 @@ public:
     // exactly the metal contract. Gated like the cand path for the same reason.
     bool supports_greedy_argmax() const noexcept override { return std::getenv("INK_TEST_AMAX") != nullptr; }
     bool forward_batch_argmax(const ink2::StepBatch& b, std::vector<int32_t>& out_ids, std::string&) override {
+        if (std::getenv("INK_TEST_TRACE"))
+            fprintf(stderr, "[trace] amax m=%d lg=%d taps=%d\n", b.n_tokens, b.count_logits(), (int)b.capture_taps);
         out_ids.assign((size_t)b.count_logits(), 0);
         int row = 0;
         for (int i = 0; i < b.n_tokens; ++i) {
