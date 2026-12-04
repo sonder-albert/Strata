@@ -8095,3 +8095,9 @@ arch 适配(engram 冷启动 → ctrlgate/loopgate A/B → latentmoe)> infra(D-c
 
 ### kaggle-rest 上传修复(代码在仓库外,登记)
 - 修掉了 ckptbig 19.5GB 永远传不完的缺陷:每次重试新建 GCS session 导致进度归零(已烧 3×4.7GB 无产出)。`kaggle_rest.py` 现在按 (path,size) 缓存 session URI,跨进程复用,且 put_file 每次先 probe Range 再续传。重试循环下一轮自动生效,无需重启。
+
+## 2026-12-05 02:55 — D-cut A/B 欠功率判定 + 正确测试入队(leader 日志)
+
+- **已跑完的 gsm8k dcut-on/off A/B(12-03 夜)是打空靶,不得引用**:D-cut 的插入点在 ink_serve.h **solo chain** 分支(代码注释明确 "solo chain only"),而两腿都是 parallel=4 merged verify——on 臂 offered=33/accepted=22 vs off 臂 91/39,且流量 temp=0.6 采样(非 greedy 槽位根本不进 spec)。38.9 vs 39.0 tok/s 的"持平"是 D-cut 从未激活的假象。**质量差(96.7% vs 93.3%)也与 D-cut 无关**(n=60 采样噪声),双向都不作数。
+- **正确测试已入队 dropdir `47-dcut-solo-ab.json`**:parallel=1(强制 solo chain)+ INK_SPEC_ND=7(强制深链,D-cut 才有深度可剪)+ greedy byteident harness,A=dcut off / B=dcut on。判读:B tok/s > A 且 acceptance 不塌则 D-cut 转正;发散只记录不作 correctness gate。
+- 成本表证据现状(防止重复测量):costscan verify_ms[r] = [53.0, 68.9, 81.8, 96.4, 108.7, 121.8, 112.0]ms(r=1..7,**含 draft+verify 的 cycle 总成本口径见 artifact**,depth7<depth6 的 monotone violation 未解释);margin 判别力 0.79,离线重放 +11.3% 效率门已过。q53"真实成本表"缺口已被 costscan 两腿覆盖,不再欠账。
