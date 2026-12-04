@@ -8172,3 +8172,7 @@ arch 适配(engram 冷启动 → ctrlgate/loopgate A/B → latentmoe)> infra(D-c
 3. **收益侧不存在**:pass 串行执行无法共享 expert streaming;单 slot 只省 router GEMM(+1.8%);CB r=4 满载上限也仅 +8-15%。
 
 **教训登记:GLM-5.4 权重未开源,二手报道的架构细节不可直接当设计输入——此条今后适用于所有 GLM-5.4 情报。**一致性正则(训练侧让跨 pass 路由趋同)保留为低优先级 option,不排期。
+
+## 2026-12-05 06:00 — depth-KV D0 探针 + C 臂训练骨架落地(Gibbs,kaggle-depthkv/payload/)(leader 日志)
+
+纯静态交付,GPU 零占用。三文件:`depthkv_common.py`(merge_depth_attention eager 手动合并 + triangle_writers + DepthKVPatch ctrlgate 风格 monkey-patch)、`depthkv_probe.py`(D0 零成本探针:因果截断校验→baseline/注入 loss→逐层逐头 depth mass)、`train_depthkv_cloud.py`(C 臂 288 标量 AdamW 骨架,3-pass 循环监督 w=[0.2,0.3,0.5],开训前强制因果校验不过即拒训)。selftest **13/13 PASS**,最关键三项:空 depth 集与 HF eager bitwise 一致(baseline 不变量)、扰动 depth 键后缀前缀输出零变化(无 off-by-one 泄漏)、三角键数序列 pass2=12+m/pass3=24+m。实现期修正两处:三角规则必须含 D_cur;pass 1 完全零注入(早退,改判论文口径只删一行)。**排队注意:gradient checkpointing 与 firing 计数器冲突,骨架默认关闭——显存不足时需在 ckpt 边界内重置计数器,勿直接开。**执行依赖:Kaggle quota 08:00 重置后 A100 档期,dspark-distill-v2 优先点火,depthkv 排在其后(或与 engram 竞争第二槽,leader 届时裁决)。
