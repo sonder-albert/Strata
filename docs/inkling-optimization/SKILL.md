@@ -7562,3 +7562,13 @@ wave33b 排队至今的最大单项 DRAM 杠杆（unembed 358MB/token，理论�
 | ifeval strict | 32.0% | （对照门） | 显著优于 base/unbound |
 
 剩余判决变量：step16 gsm8k/loopstress/ifeval 三门在跑（编排器已自动接腿），落地后 step12-vs-step16 一次性裁决 run11 base。
+
+## 2026-12-04 08:25 — engram kernel bf16-conversion waste removed; Kaggle quota state + repush armed
+
+**状态清点（Kaggle REST 实证）**：engram-graft / ctrlgate-adapt / loopgate-adapt 三个 kernel 全部 cancelAcknowledged；dspark-distill complete（已收割）。日志尾部分析：engram-graft 死前完成 33 分钟 fp16 tables 构建 + 4000 训练文本，死在 fineweb parquet 下载重试中——**训练一步未跑**；ctrlgate-adapt 死在 bf16 checkpoint 写完后的同款下载。/tmp overlay 不持久，重启即全废。
+
+**修复（kernel_main.py + build_kernel.py 重建，457KB）**：`train_engram_cloud.py` 本来就支持 `--native-ckpt` 零拷贝 memmap 原生量化权重（`load_native_inkling`），bf16 转换 phase（52.8GB 写出 + ~20-40min CPU）是**纯浪费**——每次训练步运行时照样要 dequant。已删：phase_checkpoint 只下载 19.5GB 原始 ckpt 直接用，`--native-ckpt` 显式传入。每次重启节省约 20-40 分钟重做工；同时磁盘需求 26GB→0。
+- loopgate/ctrlgate 的独立 kernel.py 仍走 bf16 转换（train_loopgate_cloud 无 native 支持），但 ctrlgate 产物已有本地副本（research/ctrlgate/ctrlgate_bias.safetensors，gsm8k strict 67.3→71.3 正向信号，协议较老），mmlu-ctrlgate canonical 腿在 eval 队列——Kaggle 重推优先级降为仅 engram-graft。
+- **注意**：train_engram_cloud 优化器已经是 Sparrow（spectral）+AdamW 混合（mat_params→Sparrow, vec_params→AdamW），与 wave5 调研建议一致，无需再改。
+
+**quota**：每周 30 GPU-hours 已耗尽（CLI push 报错实证），reset = UTC 周五 00:00（台北 12-05 08:00）。`screen engramrepush` 值守脚本已武装（20min cadence，CLI push，非 quota 错误即停报），届时自动重推。stop flag: `touch /tmp/engram_repush_stop`。

@@ -2,12 +2,15 @@
 
 Budget-aware phases (kaggle GPU sessions cap at ~9-12h wall):
   1. HF snapshot download of the official checkpoint (~19.5GB, kaggle net is fast)
-  2. NVFP4/MXFP8 -> bf16 conversion, streaming chunked (~10-20 min CPU)
-  3. fp16 engram tables: range-streamed from the HF mirror of Hy4-flash (31.6GB disk)
-  4. Muon adapter training, backbone frozen in NF4 (fits T4 16GB, spreads over both)
+     -- the raw quantized checkpoint IS the training artifact: train_engram_cloud
+     memmaps native nvfp4/mxfp8 expert blobs zero-copy. The bf16 conversion that
+     used to run here was pure waste (re-dequantized at every step anyway) and is
+     REMOVED as of 2026-12-04: saves ~20-40min of restart-cost per cancellation.
+  2. fp16 engram tables: range-streamed from the HF mirror of Hy4-flash (31.6GB disk)
+  3. Muon/Sparrow adapter training, backbone frozen natively quantized
 
 Resumable: every phase skips work whose artifact already exists. Large artifacts
-(bf16 ckpt 26GB, fp16 tables 31.6GB) live in /tmp - the overlay has ~8TB while
+(raw ckpt 19.5GB, fp16 tables 31.6GB) live in /tmp - the overlay has ~8TB while
 /kaggle/working is capped at 20GB. /tmp does NOT persist across restarts, so an
 interrupted run re-downloads/rebuilds those phases; small outputs stay in WORK.
 """
@@ -23,34 +26,24 @@ def log(*a):
 
 
 def phase_checkpoint():
-    src_dir = '/tmp/hf-orig'      # 9.75GB raw nvfp4 -> /tmp (8TB overlay)
-    out_dir = '/tmp/ckpt-bf16'    # 26GB bf16 -> /tmp; /kaggle/working is only 20G
-    if os.path.exists(f'{out_dir}/model.safetensors'):
-        log('bf16 checkpoint exists, reusing')
-        return out_dir
-    if not os.path.exists(f'{src_dir}/model-00001-of-00001.safetensors'):
-        log('downloading official checkpoint from HF...')
-        os.makedirs(src_dir, exist_ok=True)
-        try:
-            os.environ['HF_HUB_ENABLE_HF_TRANSFER'] = '1'
-            import hf_transfer  # noqa
-        except Exception:
-            pass
-        from huggingface_hub import snapshot_download
-        snapshot_download('thinkingmachines/Inkling-2-Mini', local_dir=src_dir,
-                          ignore_patterns=['*.md', '.gitattributes'])
-    log('converting experts to bf16...')
-    sys.path.insert(0, WORK)
-    import convert_nvfp4_to_bf16 as conv
-    conv.main(f'{src_dir}/model-00001-of-00001.safetensors', out_dir)
-    for f in os.listdir(src_dir):
-        if f.endswith('.json') or f.startswith('tokenizer') or f.endswith('.jinja') or f == 'mtp.safetensors':
-            dst = os.path.join(out_dir, f)
-            if not os.path.exists(dst):
-                shutil.copy(os.path.join(src_dir, f), dst)
-    shutil.rmtree(src_dir, ignore_errors=True)
-    log('conversion done; raw nvfp4 checkpoint removed')
-    return out_dir
+    """Raw quantized checkpoint is the training artifact (native memmap load).
+    No bf16 conversion -- it was re-dequantized per step at runtime anyway."""
+    src_dir = '/tmp/hf-orig'      # 19.5GB raw nvfp4/mxfp8 -> /tmp (8TB overlay)
+    if os.path.exists(f'{src_dir}/model-00001-of-00001.safetensors'):
+        log('raw checkpoint exists, reusing')
+        return src_dir
+    log('downloading official checkpoint from HF...')
+    os.makedirs(src_dir, exist_ok=True)
+    try:
+        os.environ['HF_HUB_ENABLE_HF_TRANSFER'] = '1'
+        import hf_transfer  # noqa
+    except Exception:
+        pass
+    from huggingface_hub import snapshot_download
+    snapshot_download('thinkingmachines/Inkling-2-Mini', local_dir=src_dir,
+                      ignore_patterns=['*.md', '.gitattributes'])
+    log('download done; native quantized checkpoint kept for memmap training')
+    return src_dir
 
 
 def phase_tables():
@@ -88,6 +81,7 @@ def main():
     sys.argv = [
         'train_engram_cloud.py',
         '--checkpoint', ckpt,
+        '--native-ckpt', os.path.join(ckpt, 'model-00001-of-00001.safetensors'),
         '--tables', tables,
         '--tokenizer', f'{WORK}/hy4-tokenizer.json',
         '--data', data,
