@@ -8176,3 +8176,9 @@ arch 适配(engram 冷启动 → ctrlgate/loopgate A/B → latentmoe)> infra(D-c
 ## 2026-12-05 06:00 — depth-KV D0 探针 + C 臂训练骨架落地(Gibbs,kaggle-depthkv/payload/)(leader 日志)
 
 纯静态交付,GPU 零占用。三文件:`depthkv_common.py`(merge_depth_attention eager 手动合并 + triangle_writers + DepthKVPatch ctrlgate 风格 monkey-patch)、`depthkv_probe.py`(D0 零成本探针:因果截断校验→baseline/注入 loss→逐层逐头 depth mass)、`train_depthkv_cloud.py`(C 臂 288 标量 AdamW 骨架,3-pass 循环监督 w=[0.2,0.3,0.5],开训前强制因果校验不过即拒训)。selftest **13/13 PASS**,最关键三项:空 depth 集与 HF eager bitwise 一致(baseline 不变量)、扰动 depth 键后缀前缀输出零变化(无 off-by-one 泄漏)、三角键数序列 pass2=12+m/pass3=24+m。实现期修正两处:三角规则必须含 D_cur;pass 1 完全零注入(早退,改判论文口径只删一行)。**排队注意:gradient checkpointing 与 firing 计数器冲突,骨架默认关闭——显存不足时需在 ckpt 边界内重置计数器,勿直接开。**执行依赖:Kaggle quota 08:00 重置后 A100 档期,dspark-distill-v2 优先点火,depthkv 排在其后(或与 engram 竞争第二槽,leader 届时裁决)。
+
+## 2026-12-05 06:30 — INK_TIMELINE 同步气泡埋点落地(030d356d6)+ 采集腿入队 52(leader 日志)
+
+Mill 交付:新文件 `ink_timeline.h`(frame 模型,tl_run_graph 包装器自动覆盖 EE/	init 全路径),runner +71/−17,mock +13,**ink_serve.h 零改动**。ninja 双树零错误,mock 92/92,mock witness 行数与 forward 结构吻合。env 语义:裸值 `1` 保持 legacy stderr profiler 逐位不变;路径形态值启用 JSONL 并抑制 legacy 重构(否则测量扰动被测对象)。OFF 开销 = 一次 static getenv。审计层面关键结论:统一内存下无显式 readback 同步,全部气泡来自 commit→wait 串行往返;单 chain draft+verify 一轮 ≈ 3 个往返(draft+verify+commit_tree),beam-tree 路径内部还有 host tree-planner 纯 CPU 气泡(GPU 空转);旧 draft_tree 路径 1+N 次往返气泡最重。回收上限分解 = enc + syncslack + host + gap。真机采集已入队 dropfile 52(产物是 /tmp/tl_collect*.jsonl,裁决 nanoattention 的 8-13ms/28ms 估计,single-sync 移植决策前置)。
+
+**今日 infra 线小结**:cut-4 prefix cache(cf5c41fb6,dropfile 51)+ timeline(030d356d6,dropfile 52)+ packed repair(bcfe81e08,dropfile 49)三件 host 侧全部落地,等 GPU 队列出分;backend/kernel 零改动,全程 mock 92/92。
