@@ -332,11 +332,19 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
     // extra state traffic (same bit-identity pattern as ctrlgate).
     mtl::Buffer b_lb_kloop, b_lb_vloop, b_lb_kpost, b_lb_vpost;
     int has_loopbridge = 0;
+    bool pkv_memcpy_active = false;
+    int pkv_src_pass = 0;   // INK_PREFILL_PASSES - 1, resolved at init when active
     std::string lb_adapter_path;
     // per-slot fold lifecycle: seen_prefill = the slot has contributed >1 token in a
     // non-tree step (i.e. a real prompt prefill happened); folded = the one-shot
     // prefill->decode KV fold already ran. Both reset in reset_slot().
     std::vector<uint8_t> lb_seen_prefill, lb_folded;
+    // INK_PREFILL_KV_MODE=memcpy arm (yoco-prefill P1): per-slot replication state.
+    // When INK_PREFILL_PASSES reduces the pure-prefill pass count, the skipped passes'
+    // KV/ShortConv slots keep stale content. The memcpy arm copies the last executed
+    // prefill pass's rows into the skipped pass slots once per slot, at the first
+    // decode-phase step the slot contributes to (same boundary as the LoopBridge fold).
+    std::vector<uint8_t> pkv_seen_prefill, pkv_replicated;
     // ---- LoopBridge Cut-2 decode-weight deltas (same INK_LOOPBRIDGE sidecar) ----
     // Per-layer contiguous fp32 blobs (18 layers = physical 6..23):
     //   b_lb_wpre_a: per layer [528, 2304]  = [qa;ka;va;ga;ra] rows (pre-attention stage A)
@@ -846,6 +854,38 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         // explicit adapter is a hard error instead of a silent quality regression.
         lb_seen_prefill.assign((size_t)max_slots, 0);
         lb_folded.assign((size_t)max_slots, 0);
+
+        // INK_PREFILL_KV_MODE (yoco-prefill P1, research/yoco-prefill-design.md §3(b)):
+        //   zero   (default) — skipped-pass KV/conv slots keep stale content (the existing
+        //          INK_PREFILL_PASSES behavior, bitwise unchanged);
+        //   memcpy — after pure prefill, copy the LAST EXECUTED prefill pass's KV rows and
+        //          loop-core ShortConv state into the skipped pass slots (once per slot,
+        //          at the prefill->decode boundary). Byte copies: dtype-agnostic (fp16/fp8).
+        // Active only when INK_PREFILL_PASSES reduces the pass count below the trained one;
+        // otherwise replication is a no-op contract and never fires. With INK_LOOPBRIDGE the
+        // fold owns the pass-KV redistribution, so the memcpy replication is skipped.
+        pkv_seen_prefill.assign((size_t)max_slots, 0);
+        pkv_replicated.assign((size_t)max_slots, 0);
+        {
+            const char* kv_mode = std::getenv("INK_PREFILL_KV_MODE");
+            if (kv_mode && kv_mode[0]) {
+                if (!std::strcmp(kv_mode, "memcpy")) {
+                    pkv_memcpy_active = true;
+                } else if (std::strcmp(kv_mode, "zero")) {
+                    err = std::string("INK_PREFILL_KV_MODE: unknown mode '") + kv_mode + "' (want zero|memcpy)";
+                    return false;
+                }
+            }
+            const char* pp = std::getenv("INK_PREFILL_PASSES");
+            const int ppv = pp ? std::atoi(pp) : 0;
+            if (pkv_memcpy_active && !(ppv >= 1 && ppv < c.num_passes)) {
+                pkv_memcpy_active = false;
+                std::fprintf(stderr, "[ink PREFILL-KV] memcpy mode ignored: INK_PREFILL_PASSES=%s does not reduce prefill passes (trained %d)\n",
+                             pp ? pp : "<unset>", c.num_passes);
+            } else if (pkv_memcpy_active) {
+                pkv_src_pass = ppv - 1;
+            }
+        }
         {
             std::string lb_path;
             if (const char* e = std::getenv("INK_LOOPBRIDGE")) lb_path = e;
@@ -882,6 +922,18 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                                  "Set INK_DECODE_PASSES=2 for the trained m=3/n=2 contract.\n", c.num_passes);
                 }
             }
+        }
+
+        // LoopBridge owns the redistribution of the same pass slots when its adapter is
+        // active. The adapter load above is what sets has_loopbridge, so this conflict can
+        // only be resolved here, not in the env validation block.
+        if (pkv_memcpy_active && has_loopbridge) {
+            pkv_memcpy_active = false;
+            std::fprintf(stderr, "[ink PREFILL-KV] memcpy mode ignored: INK_LOOPBRIDGE fold owns pass-KV redistribution\n");
+        }
+        if (pkv_memcpy_active) {
+            std::fprintf(stderr, "[ink PREFILL-KV] memcpy replication active: prefill passes=%d, pass-%d KV+conv copied to skipped pass slots at prefill->decode boundary\n",
+                         pkv_src_pass + 1, pkv_src_pass);
         }
 
         b_q         = cx->alloc(MB * (c.n_head * c.head_dim) * 4);
@@ -1301,6 +1353,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         // prefill->decode boundary.
         if ((int)lb_seen_prefill.size() > s) lb_seen_prefill[s] = 0;
         if ((int)lb_folded.size() > s) lb_folded[s] = 0;
+        if ((int)pkv_seen_prefill.size() > s) pkv_seen_prefill[s] = 0;
+        if ((int)pkv_replicated.size() > s) pkv_replicated[s] = 0;
     }
 
     // LoopBridge one-shot fold emit (Cut-1). Pushed at the head of the first decode-phase
@@ -1415,6 +1469,69 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         }
         std::fprintf(stderr, "[ink loopbridge] fold emitted: slot=%d rows=%d (in-loop globals=%d, one-shot)\n",
                      slot, fold_rows, g_idx);
+    }
+
+    // INK_PREFILL_KV_MODE=memcpy replication emit (yoco-prefill P1). Pushed at the head of
+    // the first decode-phase step's dispatch stream for the slot, mirroring the LoopBridge
+    // fold's one-shot boundary semantics. Unlike the fold this is a pure BYTE copy:
+    //   - source: pass (src_pass) = the LAST EXECUTED prefill pass (INK_PREFILL_PASSES - 1);
+    //   - targets: every pass slot in (src_pass, alloc_passes);
+    //   - all 12 loop-core layers (SWA and global alike): KV rows [0, rows) of the slot
+    //     slice. SWA ring positions are positional modulo-stride, so rows [0, rows) cover
+    //     the full live ring content for every position < rows even after wrap; copying the
+    //     ring verbatim preserves the ring layout bit-for-bit (no modulo surgery needed).
+    //   - loop-core ShortConv 3-lag histories (k/v/attn/mlp) per visit: same pass-to-pass
+    //     copy — the k=4 conv tail-window fix the design document calls cheap repair.
+    // Rows beyond `rows` are decode territory: written natively per pass at decode time,
+    // so they are never replicated. Stale bytes outside the written range are unreachable
+    // reads (attention/conv are position-bounded), so copying only [0, rows) is sufficient.
+    // fp16/fp8 agnostic: everything is byte-counted copies via p_copy_f32 (sizes are
+    // multiples of 4 in both dtypes: stride/ring are 64-aligned, n_kv*head_dim = 1024).
+    void emit_prefill_kv_replicate(std::vector<mtl::Dispatch>& ds, int slot, int rows, int src_pass) {
+        const auto& c = mod->man.c;
+        const int clen = c.core_end - c.core_start;
+        const int nkv_hd = c.n_kv * c.head_dim;   // 1024 elements per KV row
+        const int elem_b = kv_fp8 ? 1 : 2;
+
+        auto push_copy_bytes = [&](const mtl::Buffer& src, size_t soff, const mtl::Buffer& dst, size_t doff, size_t nbytes) {
+            mtl::Dispatch d;
+            d.p = &p_copy_f32;
+            const int n_floats = (int)(nbytes / 4);
+            d.grid[0] = (uint32_t)((n_floats + 255) / 256);
+            d.tg[0] = 256;
+            d.args = {mtl::Arg::B(src, soff), mtl::Arg::B(dst, doff), mtl::Arg::V(n_floats)};
+            ds.push_back(std::move(d));
+        };
+
+        for (int li = 0; li < clen; ++li) {
+            const int vsrc = c.core_start + src_pass * clen + li;
+            const int stride = visit_kv_stride[vsrc];
+            // KV rows to copy: min(rows, stride) — SWA ring content wraps modulo the ring,
+            // so live rows never exceed the ring width even for very long prompts.
+            const int copy_rows = std::min(rows, stride);
+            const size_t kv_bytes = (size_t)copy_rows * (size_t)nkv_hd * (size_t)elem_b;
+            const size_t slice = (size_t)stride * (size_t)nkv_hd * (size_t)elem_b;
+            for (int tgt = src_pass + 1; tgt < c.alloc_passes; ++tgt) {
+                const int vtgt = c.core_start + tgt * clen + li;
+                push_copy_bytes(kv_k[vsrc], (size_t)slot * slice, kv_k[vtgt], (size_t)slot * slice, kv_bytes);
+                push_copy_bytes(kv_v[vsrc], (size_t)slot * slice, kv_v[vtgt], (size_t)slot * slice, kv_bytes);
+            }
+        }
+        // ShortConv state slices are stride-independent: [slot, 3*width] fp32 per visit.
+        const size_t sc_kv_bytes = 3ull * (size_t)nkv_hd * 4;
+        const size_t sc_d_bytes  = 3ull * (size_t)c.hidden * 4;
+        for (int li = 0; li < clen; ++li) {
+            const int vsrc = c.core_start + src_pass * clen + li;
+            for (int tgt = src_pass + 1; tgt < c.alloc_passes; ++tgt) {
+                const int vtgt = c.core_start + tgt * clen + li;
+                push_copy_bytes(sc_hist_k[vsrc], (size_t)slot * sc_kv_bytes, sc_hist_k[vtgt], (size_t)slot * sc_kv_bytes, sc_kv_bytes);
+                push_copy_bytes(sc_hist_v[vsrc], (size_t)slot * sc_kv_bytes, sc_hist_v[vtgt], (size_t)slot * sc_kv_bytes, sc_kv_bytes);
+                push_copy_bytes(sc_hist_attn[vsrc], (size_t)slot * sc_d_bytes, sc_hist_attn[vtgt], (size_t)slot * sc_d_bytes, sc_d_bytes);
+                push_copy_bytes(sc_hist_mlp[vsrc], (size_t)slot * sc_d_bytes, sc_hist_mlp[vtgt], (size_t)slot * sc_d_bytes, sc_d_bytes);
+            }
+        }
+        std::fprintf(stderr, "[ink PREFILL-KV] replicate emitted: slot=%d rows=%d src_pass=%d (memcpy arm, one-shot)\n",
+                     slot, rows, src_pass);
     }
 
     // ---- Cut-2 emit helpers (decode steps only; callers gate on pure_prefill_step) ----
@@ -1950,6 +2067,33 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     lb_folded[s] = 1;
                 }
                 if (!is_tree && cnt_p[si] > 1) lb_seen_prefill[s] = 1;
+            }
+        }
+
+        // INK_PREFILL_KV_MODE=memcpy replication (yoco-prefill P1): same one-shot boundary
+        // trigger as the LoopBridge fold — prepend the pass-KV/conv replication dispatches
+        // so they complete before this step's attention reads the rebuilt slots. Rows up to
+        // the slot's current position were written by pure-prefill pass-0-only forwards;
+        // rows at/after it are decode territory written natively per pass.
+        // Known simplification (measurement-arm scope): rows written by MIXED steps
+        // (decode+prefill in one step run all passes) inside the prompt range are also
+        // overwritten with pass-0 copies; single-turn benchmark flows produce none.
+        if (pkv_memcpy_active) {
+            for (int si = 0; si < n_active_slots; ++si) {
+                const int s = as_p[si];
+                if (s < 0 || s >= max_slots) continue;
+                const bool decodeish = is_tree || cnt_p[si] == 1;
+                if (decodeish && pkv_seen_prefill[s] && !pkv_replicated[s]) {
+                    int rep_rows = step.pos[off_p[si]];
+                    if (rep_rows > 0) {
+                        if (rep_rows > max_ctx) rep_rows = max_ctx;
+                        emit_prefill_kv_replicate(ds, s, rep_rows, pkv_src_pass);
+                    }
+                    pkv_replicated[s] = 1;
+                }
+                // Only pure-prefill rows are pass-reduced. Multi-token rows inside mixed
+                // steps run all passes and must not by themselves arm the replication.
+                if (!is_tree && cnt_p[si] > 1 && pure_prefill_step) pkv_seen_prefill[s] = 1;
             }
         }
 

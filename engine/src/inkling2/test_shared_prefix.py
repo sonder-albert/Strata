@@ -2576,5 +2576,116 @@ class MetalSparseWiring(unittest.TestCase):
         self.assertIn("for (int base = 0; base < n; base += 2)", codecs)
 
 
+class PrefillKVMode(unittest.TestCase):
+    """INK_PREFILL_KV_MODE memcpy arm (yoco-prefill P1): the mock emulates the metal
+    runner's per-pass KV layout — INK_PREFILL_PASSES=1 pure-prefill batches write pass-0
+    rows only, and memcpy mode replicates pass-0 rows+conv into pass-1/2 slots at the
+    prefill->decode boundary. INK_TEST_PKV_DUMP gives a position-exact observable of the
+    replication state after the run."""
+
+    PROMPT = [(i * 7 + 3) % 61 + 1 for i in range(140)]   # 140 tokens, ids in 1..62
+    PKV = {"INK_PREFILL_PASSES": "1"}
+
+    def run_engine(self, extra_env, dump=None):
+        env = dict(extra_env)
+        if dump is not None:
+            env["INK_TEST_PKV_DUMP"] = str(dump)
+        e = Engine(env_extra=env)
+        toks, _reuse = e.request(self.PROMPT)
+        e.close()
+        return toks
+
+    @staticmethod
+    def parse_dump(path):
+        rows = {}
+        meta = {}
+        for line in pathlib.Path(path).read_text().splitlines():
+            f = line.split()
+            if f[0] == "slot":
+                meta[int(f[1])] = (int(f[3]), int(f[5]))   # replicated, seen
+                continue
+            rows[(f[0], int(f[1]), int(f[2]), int(f[3]))] = f[4]   # (kind, slot, pass, pos) -> hash
+        return rows, meta
+
+    def test_memcpy_arm_differs_from_zero_arm(self):
+        """Anti-vacuity: the replication must change what decode reads. memcpy vs zero
+        streams over the same prompt must diverge (pass-1/2 KV content is mixed into
+        decode forwards), and each mode must be deterministic across identical runs."""
+        zero = self.run_engine(dict(self.PKV, INK_PREFILL_KV_MODE="zero"))
+        memcpy = self.run_engine(dict(self.PKV, INK_PREFILL_KV_MODE="memcpy"))
+        memcpy2 = self.run_engine(dict(self.PKV, INK_PREFILL_KV_MODE="memcpy"))
+        self.assertEqual(memcpy, memcpy2, "memcpy stream must be deterministic")
+        self.assertNotEqual(zero, memcpy, "memcpy replication must observably change decode output")
+
+    def test_zero_mode_is_the_unset_default(self):
+        """Default bitwise-invariance: with INK_PREFILL_PASSES=1, omitting
+        INK_PREFILL_KV_MODE must reproduce explicit 'zero' exactly."""
+        unset = self.run_engine(dict(self.PKV))
+        zero = self.run_engine(dict(self.PKV, INK_PREFILL_KV_MODE="zero"))
+        self.assertEqual(unset, zero)
+
+    def test_memcpy_replicates_prompt_rows_and_conv_state(self):
+        """Post-run state: every prompt row and conv entry must be present in all three
+        passes with the pass-0 hash (the replicated copy), and the replication one-shot
+        flag must be set."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            dump = pathlib.Path(td) / "pkv.txt"
+            self.run_engine(dict(self.PKV, INK_PREFILL_KV_MODE="memcpy"), dump)
+            rows, meta = self.parse_dump(dump)
+        # The serve checkpoint contract re-feeds the prompt-end row (prompt_len - 1)
+        # outside the pure-prefill chunks; that row is therefore written natively in all
+        # passes in both the mock and the real runner. The replication invariant applies
+        # to the rows that were actually covered by reduced pure-prefill batches.
+        prompt_pos = range(len(self.PROMPT) - 1)
+        for kind in ("kv", "conv"):
+            for pos in prompt_pos:
+                h0 = rows.get((kind, 0, 0, pos))
+                self.assertIsNotNone(h0, f"{kind} pass-0 row {pos} missing")
+                for pas in (1, 2):
+                    self.assertEqual(rows.get((kind, 0, pas, pos)), h0,
+                                     f"{kind} pass-{pas} row {pos} must equal pass-0 (replicated)")
+        self.assertEqual(meta.get(0), (1, 1), "slot 0 must show replicated=1 seen=1")
+
+    def test_zero_mode_leaves_prompt_rows_zero(self):
+        """Reference arm: without replication the pass-1/2 slots keep nothing for the
+        prompt range (zero rows are omitted from the dump). Decode rows are written
+        natively, so pass-1/2 entries do appear past the prompt end."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            dump = pathlib.Path(td) / "pkv.txt"
+            self.run_engine(dict(self.PKV, INK_PREFILL_KV_MODE="zero"), dump)
+            rows, meta = self.parse_dump(dump)
+        for pos in range(len(self.PROMPT) - 1):
+            self.assertIsNotNone(rows.get(("kv", 0, 0, pos)), f"pass-0 prompt row {pos} missing")
+            for pas in (1, 2):
+                self.assertIsNone(rows.get(("kv", 0, pas, pos)),
+                                  f"zero arm must leave pass-{pas} prompt row {pos} zero")
+        self.assertEqual(meta.get(0), (1, 1), "replication one-shot bookkeeping fires in both arms")
+
+    def test_metal_runner_memcpy_wiring(self):
+        """GPU-free static contract for the real engine path: the replication is
+        dispatch-emitted at the same one-shot boundary as the LoopBridge fold, copies KV
+        for all loop-core layers plus the ShortConv histories, and is fp16/fp8 agnostic
+        byte-copy (p_copy_f32) — no shader changes."""
+        root = pathlib.Path(__file__).resolve().parent
+        runner = (root / "metal" / "ink_metal_runner.h").read_text()
+        for token in ("INK_PREFILL_KV_MODE", "emit_prefill_kv_replicate", "pkv_memcpy_active",
+                      "pkv_seen_prefill", "pkv_replicated", "pkv_src_pass"):
+            self.assertIn(token, runner)
+        emit = runner[runner.index("void emit_prefill_kv_replicate"):]
+        emit = emit[:emit.index("\n    }\n")]
+        for token in ("kv_fp8 ? 1 : 2", "p_copy_f32", "sc_hist_k", "sc_hist_v",
+                      "sc_hist_attn", "sc_hist_mlp", "std::min(rows, stride)"):
+            self.assertIn(token, emit)
+        # the replication trigger must sit at the same boundary definition as the fold
+        trig = runner[runner.rindex("if (pkv_memcpy_active) {"):]
+        trig = trig[:trig.index("\n        }\n")]
+        for token in ("is_tree || cnt_p[si] == 1", "emit_prefill_kv_replicate(ds, s, rep_rows, pkv_src_pass)"):
+            self.assertIn(token, trig)
+        # dsp KV has no per-pass split: nothing in the emit touches dsp_ctx buffers
+        self.assertNotIn("dsp_ctx", emit)
+
+
 if __name__ == "__main__":
     unittest.main()

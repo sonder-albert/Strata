@@ -1,8 +1,12 @@
 // Exercise the real serve scheduler with recurrent state and append-only global KV, without a GPU.
 #include "ink_serve.h"
 #include "ink_timeline.h"
+#include <array>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <fstream>
 #include <thread>
 
 namespace {
@@ -110,7 +114,11 @@ public:
     bool init(const ink2::InkModelFile&, const ink2::BackendOpts&, std::string&) override { return true; }
     bool alloc_slot(int s, int, ink2::KvDtype, std::string&) override { reset_slot(s); return true; }
     void free_slot(int s) override { reset_slot(s); }
-    void reset_slot(int s) override { global[s].clear(); recurrent[s] = 0; position[s] = 0; prompt[s] = {}; shared[s] = {}; }
+    void reset_slot(int s) override {
+        global[s].clear(); recurrent[s] = 0; position[s] = 0; prompt[s] = {}; shared[s] = {};
+        rows_kv[s].clear(); rows_conv[s].clear();
+        pkv_seen_prefill[s] = 0; pkv_replicated[s] = 0;
+    }
     void snapshot_slot(int) override {}
     bool selfcheck(std::string&) override { return true; }
     bool save_prompt_checkpoint(int s, int n) override { return save(s, n, prompt[s]); }
@@ -230,6 +238,166 @@ public:
         recurrent[s] = r;
     }
 
+    // ---- INK_PREFILL_PASSES / INK_PREFILL_KV_MODE pass-KV emulation (yoco-prefill P1) ----
+    // Emulates the metal runner's per-pass KV semantics: each slot keeps 3 parallel
+    // per-position KV row streams (pass 0/1/2). Row content is a pure function of
+    // (position, pass, token), so replicated rows equal pass-0 rows bit-for-bit exactly
+    // like the real byte copy.
+    //   - INK_PREFILL_PASSES unset/0: every row is written natively in all 3 passes;
+    //     the emulation is fully inert (existing suite bit-compat).
+    //   - INK_PREFILL_PASSES=1 + a PURE-PREFILL batch (every active slot contributes
+    //     >1 tokens — the metal runner's pure_prefill_step rule): rows write ONLY
+    //     pass 0; pass-1/2 rows stay zero. INK_PREFILL_PASSES=2: rows write passes 0/1.
+    //   - INK_PREFILL_KV_MODE=memcpy: at the first decode-ish batch (slot contributes
+    //     exactly 1 token) after prefill, prompt-region rows and conv state of the
+    //     last executed prefill pass are copied into the skipped pass slots, matching
+    //     emit_prefill_kv_replicate. Rows beyond the boundary are decode territory.
+    //   - behavioral coupling: non-reduced rows (the ones whose forward reads pass-1/2
+    //     KV over the prompt range in the real model) mix a checksum of the committed
+    //     pass-1/2 rows into the recurrent chain, so memcpy vs zero produce different
+    //     token streams while each mode is deterministic given the same batch schedule.
+    //   - INK_TEST_PKV_DUMP=<path>: after every forward batch the pass rows are written
+    //     as text lines "slot pass pos hexhash" (zeros omitted) plus "conv" rows, giving
+    //     tests a position-exact observable of the replication state.
+    // Scoping note: the mock has no tree-verify concept, so multi-row verify batches are
+    // treated as prefill here — do not combine this emulation with dspark erratic tests.
+    static int pkv_cfg() {
+        static const int v = [] {
+            const char* e = std::getenv("INK_PREFILL_PASSES");
+            int x = e ? std::atoi(e) : 0;
+            return (x >= 1 && x < 3) ? x : 0;
+        }();
+        return v;
+    }
+    static bool pkv_memcpy() {
+        static const bool v = [] {
+            const char* e = std::getenv("INK_PREFILL_KV_MODE");
+            return e && !std::strcmp(e, "memcpy");
+        }();
+        return v;
+    }
+    static const char* pkv_dump_path() {
+        static const char* v = [] { return std::getenv("INK_TEST_PKV_DUMP"); }();
+        return v;
+    }
+    static uint64_t row_hash(int pos, int pass, int32_t tok) {
+        uint64_t h = 0x9E3779B97F4A7C15ull ^ ((uint64_t)(uint32_t)tok + 0x100000001B3ull);
+        h = h * 1099511628211ull + (uint64_t)(uint32_t)pos;
+        h = h * 1099511628211ull + (uint64_t)(uint32_t)(pass + 1);
+        return h ? h : 1;
+    }
+    static uint64_t conv_hash(int pos, int pass, int32_t tok) {
+        return row_hash(pos, pass, tok) ^ 0xC0A5C0A5D15EA5E5ull;
+    }
+    std::vector<std::array<uint64_t, 3>> rows_kv[2], rows_conv[2];
+    int pkv_seen_prefill[2] = {}, pkv_replicated[2] = {};
+
+    // One token ingest shared by forward_batch/cand/amax: the rollback-recompute,
+    // append/overwrite and recurrent update exactly as before, plus the pass-KV
+    // bookkeeping when the emulation is active.
+    void ingest_row(int s, int p, int32_t tok, bool reduced) {
+        require(p <= position[s]);
+        if (p < position[s]) {
+            position[s] = p;
+            uint64_t r = 0;
+            for (int gi = 0; gi < p; ++gi) r = r * 131 + global[s][gi];
+            recurrent[s] = r;
+        }
+        global[s].resize(p + 1);
+        global[s][p] = tok;
+        recurrent[s] = recurrent[s] * 131 + tok;
+        ++position[s];
+        if (!pkv_cfg()) return;
+        if ((int)rows_kv[s].size() < p + 1) rows_kv[s].resize(p + 1);
+        if ((int)rows_conv[s].size() < p + 1) rows_conv[s].resize(p + 1);
+        const int nwr = reduced ? pkv_cfg() : 3;
+        for (int pass = 0; pass < nwr; ++pass) {
+            rows_kv[s][p][pass] = row_hash(p, pass, tok);
+            rows_conv[s][p][pass] = conv_hash(p, pass, tok);
+        }
+        if (!reduced) {
+            // Non-reduced forward: reads pass-1/2 KV over the committed range.
+            // Positions < p are fully committed (contiguous prefill order), so their
+            // row content is frozen — this checksum is stable regardless of when the
+            // replication fired.
+            uint64_t m = 0;
+            for (int gi = 0; gi < p && gi < (int)rows_kv[s].size(); ++gi) {
+                m = m * 131 + rows_kv[s][gi][1];
+                m = m * 131 + rows_kv[s][gi][2];
+            }
+            recurrent[s] = recurrent[s] * 131 + m;
+        }
+    }
+
+    // Pre-batch phase: the memcpy replication fires at the head of the first decode-ish
+    // batch a prefilled slot contributes to — BEFORE the batch's rows are ingested, exactly
+    // like the metal runner prepending the copy dispatches to that step's stream.
+    void pkv_before_batch(int n_tokens, const int32_t* slot_ids) {
+        if (!pkv_cfg()) return;
+        int cnt[2] = {};
+        for (int i = 0; i < n_tokens; ++i) if (slot_ids[i] >= 0 && slot_ids[i] < 2) cnt[slot_ids[i]]++;
+        for (int s = 0; s < 2; ++s) {
+            if (cnt[s] == 1 && pkv_seen_prefill[s] && !pkv_replicated[s]) {
+                if (pkv_memcpy()) {
+                    const int src = pkv_cfg() - 1;
+                    const int prompt_rows = position[s];
+                    for (int p = 0; p < prompt_rows && p < (int)rows_kv[s].size(); ++p) {
+                        for (int pass = src + 1; pass < 3; ++pass) {
+                            rows_kv[s][p][pass] = rows_kv[s][p][src];
+                            rows_conv[s][p][pass] = rows_conv[s][p][src];
+                        }
+                    }
+                }
+                pkv_replicated[s] = 1;
+            }
+        }
+    }
+
+    // Post-batch phase: mark prefill seen (multi-token contributions) and refresh the dump.
+    void pkv_after_batch(int n_tokens, const int32_t* slot_ids, bool reduced) {
+        if (!pkv_cfg()) return;
+        int cnt[2] = {};
+        for (int i = 0; i < n_tokens; ++i) if (slot_ids[i] >= 0 && slot_ids[i] < 2) cnt[slot_ids[i]]++;
+        for (int s = 0; s < 2; ++s) {
+            // Only rows of a reduced pure-prefill batch need later replication; mixed
+            // multi-token rows run all passes, exactly like the metal step rule.
+            if (cnt[s] > 1 && reduced) pkv_seen_prefill[s] = 1;
+        }
+        if (const char* dp = pkv_dump_path()) {
+            if (dp[0]) {
+                std::ofstream out(dp, std::ios::trunc);
+                for (int s = 0; s < 2; ++s) {
+                    char buf[128];
+                    for (size_t p = 0; p < rows_kv[s].size(); ++p) {
+                        for (int pass = 0; pass < 3; ++pass) {
+                            if (rows_kv[s][p][pass]) {
+                                std::snprintf(buf, sizeof buf, "kv %d %d %zu %016llx\n", s, pass, p,
+                                              (unsigned long long)rows_kv[s][p][pass]);
+                                out << buf;
+                            }
+                            if (rows_conv[s][p][pass]) {
+                                std::snprintf(buf, sizeof buf, "conv %d %d %zu %016llx\n", s, pass, p,
+                                              (unsigned long long)rows_conv[s][p][pass]);
+                                out << buf;
+                            }
+                        }
+                    }
+                    std::snprintf(buf, sizeof buf, "slot %d replicated %d seen %d\n", s,
+                                  pkv_replicated[s], pkv_seen_prefill[s]);
+                    out << buf;
+                }
+            }
+        }
+    }
+
+    bool pkv_reduced_batch(const ink2::StepBatch& b) const {
+        if (!pkv_cfg()) return false;
+        int cnt[2] = {};
+        for (int i = 0; i < b.n_tokens; ++i) if (b.slot_ids[i] >= 0 && b.slot_ids[i] < 2) cnt[b.slot_ids[i]]++;
+        for (int s = 0; s < 2; ++s) if (cnt[s] > 0 && cnt[s] <= 1) return false;
+        return true;
+    }
+
     // Serve-side copy-proposal verify (INK_COPY_PROP=1): the host matcher in ink_serve.h proposes a
     // suffix repeat; the backend verifies it like dspark rows. Simulate with the same recurrent
     // argmax model: proposals accepted while they equal the predicted argmax, then emit the
@@ -286,6 +454,8 @@ public:
             if (midprefill)
                 std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(ms)));
         }
+        pkv_before_batch(b.n_tokens, b.slot_ids.data());
+        const bool reduced = pkv_reduced_batch(b);
         int row = 0;
         for (int i = 0; i < b.n_tokens; ++i) {
             int s = b.slot_ids[i], p = b.pos[i];
@@ -295,17 +465,7 @@ public:
             // truncation back to the re-written position: anything the rejected rows wrote is
             // dropped exactly like rollback_slot would drop it. p > position stays an error
             // (a gap in the stream is a real serve bug).
-            require(p <= position[s]);
-            if (p < position[s]) {
-                position[s] = p;
-                uint64_t r = 0;
-                for (int gi = 0; gi < p; ++gi) r = r * 131 + global[s][gi];
-                recurrent[s] = r;
-            }
-            global[s].resize(p + 1);
-            global[s][p] = b.token_ids[i];
-            recurrent[s] = recurrent[s] * 131 + b.token_ids[i];
-            ++position[s];
+            ingest_row(s, p, b.token_ids[i], reduced);
             if (b.want_logits[i]) {
                 const int W = width();
                 std::fill(logits + row * W, logits + (row + 1) * W, -10.0f);
@@ -313,6 +473,7 @@ public:
                 ++row;
             }
         }
+        pkv_after_batch(b.n_tokens, b.slot_ids.data(), reduced);
         return true;
     }
     // INK_TEST_CAND=1: candidate rows, exercising the forward_batch_cand consumer paths
@@ -336,19 +497,11 @@ public:
         out.val.assign((size_t)out.rows * STRIDE, -10.0f);
         out.idx.assign((size_t)out.rows * STRIDE, 0);
         out.finite.assign((size_t)out.rows, 1);
+        pkv_before_batch(b.n_tokens, b.slot_ids.data());
+        const bool reduced = pkv_reduced_batch(b);
         for (int i = 0; i < b.n_tokens; ++i) {
             int s = b.slot_ids[i], p = b.pos[i];
-            require(p <= position[s]);
-            if (p < position[s]) {
-                position[s] = p;
-                uint64_t r = 0;
-                for (int gi = 0; gi < p; ++gi) r = r * 131 + global[s][gi];
-                recurrent[s] = r;
-            }
-            global[s].resize(p + 1);
-            global[s][p] = b.token_ids[i];
-            recurrent[s] = recurrent[s] * 131 + b.token_ids[i];
-            ++position[s];
+            ingest_row(s, p, b.token_ids[i], reduced);
             if (b.want_logits[i]) {
                 // larger logit first (the +10 peak), then the -10.0 ties in ascending id —
                 // the forward_batch_cand contract order, exactly what ink_top_k_ids emits.
@@ -372,6 +525,7 @@ public:
                 ++row;
             }
         }
+        pkv_after_batch(b.n_tokens, b.slot_ids.data(), reduced);
         return true;
     }
     // INK_TEST_AMAX=1: fused greedy-argmax rows, exercising the forward_batch_argmax consumer
@@ -387,25 +541,18 @@ public:
         if (std::getenv("INK_TEST_TRACE"))
             fprintf(stderr, "[trace] amax m=%d lg=%d taps=%d\n", b.n_tokens, b.count_logits(), (int)b.capture_taps);
         out_ids.assign((size_t)b.count_logits(), 0);
+        pkv_before_batch(b.n_tokens, b.slot_ids.data());
+        const bool reduced = pkv_reduced_batch(b);
         int row = 0;
         for (int i = 0; i < b.n_tokens; ++i) {
             int s = b.slot_ids[i], p = b.pos[i];
-            require(p <= position[s]);
-            if (p < position[s]) {
-                position[s] = p;
-                uint64_t r = 0;
-                for (int gi = 0; gi < p; ++gi) r = r * 131 + global[s][gi];
-                recurrent[s] = r;
-            }
-            global[s].resize(p + 1);
-            global[s][p] = b.token_ids[i];
-            recurrent[s] = recurrent[s] * 131 + b.token_ids[i];
-            ++position[s];
+            ingest_row(s, p, b.token_ids[i], reduced);
             if (b.want_logits[i]) {
                 out_ids[(size_t)row] = predict(recurrent[s]);
                 ++row;
             }
         }
+        pkv_after_batch(b.n_tokens, b.slot_ids.data(), reduced);
         return true;
     }
 };
