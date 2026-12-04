@@ -8244,3 +8244,7 @@ Mill 交付:新文件 `ink_timeline.h`(frame 模型,tl_run_graph 包装器自动
 运营事项:npz 9.2GB 单文件,Kaggle 数据集挂载必须走 `.partNN` 2GB 分片(resolve_npz 自动拼接)。数据分布边界诚实标注:temp0.6 采样 spec 全关——作为管线首次验证合格,greedy spec drafter 的 on-policy 程度是数据分布问题不是对齐问题。
 
 **ckptbig 上传完成(285min)`,`inkling2mini-raw-nvfp4` dataset READY**——engram/depthkv/loopgate/ctrlgate 的 dataset-first 挂载前置全部解除。
+
+## 2026-12-05 09:20 — 磁盘抢救:114GB 已释放(leader 日志)
+
+12Gi→126Gi free。删除内容(全部不可逆但已审计):(1) quarantine 的 10.6GB 污染 tapdump——无 slot 标签不可重建,且现在确认其"干净性"也无意义,converter 证明无挽救价值;(2) 六个 17.4GB merged 中间层 .strata(run10-step12/step16、run11、run12、prime-prod-step30、noloopv2exact)——**sq10repack 终态全部保留且在 eval 队列实际引用中**,merged 层只是 repack 的输入,验收实验跑的是 repack 版,重建路径(原始训练 checkpoint + merge 脚本)存在。保留资产:hf-orig 19.5GB(depthkv/训练适配的冷启动源,云端虽有 dataset 副本但本地重下成本高)、全部 sq10repack 终态、sq10 基座、dsparkdistill/unbound 对照组。
