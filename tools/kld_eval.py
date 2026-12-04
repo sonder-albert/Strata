@@ -462,7 +462,12 @@ class TorchProvider:
 # strata provider — serve SCORE driver, streaming per-position sparse rows
 # --------------------------------------------------------------------------
 
-STRATA_EXE = '/Users/sonder/dageno-modelbench/strata-fork/engine/build/inkling-mac/src/inkling2/strata-inkling'
+# INK_EXE (the eval orchestrator's pool shim) takes precedence over the raw binary:
+# a raw spawn while the pool holds a resident engine is the double-weights-in-memory
+# hazard the shim exists to prevent (2026-12-04 ops correction; vsl_kld_gate reaches
+# the engine through this module, so the fix belongs here, not in each harness).
+STRATA_EXE = os.environ.get('INK_EXE',
+    '/Users/sonder/dageno-modelbench/strata-fork/engine/build/inkling-mac/src/inkling2/strata-inkling')
 KINK_CANDIDATES = 128
 COVERAGE_WARN_THRESHOLD = 0.9
 
