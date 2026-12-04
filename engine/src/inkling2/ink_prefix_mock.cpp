@@ -278,7 +278,19 @@ public:
         int row = 0;
         for (int i = 0; i < b.n_tokens; ++i) {
             int s = b.slot_ids[i], p = b.pos[i];
-            require(position[s] == p);
+            // Speculative overwrite semantics: verify/probe rows may write positions ahead of
+            // the confirmed stream, and a later pass re-writes the SAME positions with the real
+            // tokens (ring overwrite in the Metal/CPU backends — no error there). Model it as a
+            // truncation back to the re-written position: anything the rejected rows wrote is
+            // dropped exactly like rollback_slot would drop it. p > position stays an error
+            // (a gap in the stream is a real serve bug).
+            require(p <= position[s]);
+            if (p < position[s]) {
+                position[s] = p;
+                uint64_t r = 0;
+                for (int gi = 0; gi < p; ++gi) r = r * 131 + global[s][gi];
+                recurrent[s] = r;
+            }
             global[s].resize(p + 1);
             global[s][p] = b.token_ids[i];
             recurrent[s] = recurrent[s] * 131 + b.token_ids[i];
@@ -312,7 +324,13 @@ public:
         out.finite.assign((size_t)out.rows, 1);
         for (int i = 0; i < b.n_tokens; ++i) {
             int s = b.slot_ids[i], p = b.pos[i];
-            require(position[s] == p);
+            require(p <= position[s]);
+            if (p < position[s]) {
+                position[s] = p;
+                uint64_t r = 0;
+                for (int gi = 0; gi < p; ++gi) r = r * 131 + global[s][gi];
+                recurrent[s] = r;
+            }
             global[s].resize(p + 1);
             global[s][p] = b.token_ids[i];
             recurrent[s] = recurrent[s] * 131 + b.token_ids[i];

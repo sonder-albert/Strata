@@ -955,6 +955,127 @@ class CopyProp(unittest.TestCase):
         self.assertEqual(t_off, t_on)
 
 
+class ProbeMask(unittest.TestCase):
+    """INK_FG_PROBE=1 Floodgates untrained-mask-row probe: probe rows ride the merged-verify
+    forward as pure observation. Bitwise contract: probe ON must emit the exact token stream
+    of probe OFF; probe rows must never appear as consumed tokens; the verrow JSONL must carry
+    probe lines with plen/ctxlen fields."""
+
+    LONG = list(range(1, 200))
+    SHORT = list(range(30, 50))
+
+    def _drive(self, env_extra=None):
+        import os as _os, tempfile, json as _json
+        verrow = tempfile.mktemp(suffix=".jsonl")
+        env = dict(env_extra or {})
+        env["INK_VERROW_DUMP"] = verrow
+        e = Engine(dspark=True, env_extra=env)
+        try:
+            e.p.stdin.write("BGEN 0 6 " + ",".join(map(str, self.LONG)) + "\n")
+            e.p.stdin.write("BGEN 1 12 " + ",".join(map(str, self.SHORT)) + "\n")
+            e.p.stdin.flush()
+            toks, drafts, adm, s1_adm = [], None, False, False
+            bdone0 = False
+            end = __import__('time').monotonic() + 30
+            while __import__('time').monotonic() < end:
+                line = e.p.stdout.readline()
+                if not line:
+                    break
+                if line.startswith("T ") and not s1_adm:
+                    toks.append(int(line.split()[1]))
+                if line.startswith("BADM 1 "):
+                    s1_adm = True
+                if line.startswith("BT 1 "):
+                    toks.append(int(line.split()[2]))
+                if line.startswith("BADM 0 "):
+                    adm = True
+                if line.startswith("BDONE 0 "):
+                    bdone0 = True
+                if line.startswith("BDONE 1 "):
+                    m = __import__('re').search(r'drafts=(\d+):(\d+)', line)
+                    if m:
+                        drafts = (int(m.group(1)), int(m.group(2)))
+                # merged verify only composes while BOTH slots decode; slot 0 must finish
+                # decoding too (BGEN 0 6 keeps it alive past slot 1's admission window),
+                # or the verrow stream never contains the verify pass the probe rides on.
+                if adm and drafts is not None and bdone0:
+                    break
+            return toks, drafts, adm, verrow
+        finally:
+            e.close()
+
+    @staticmethod
+    def _read_verrow(path):
+        import json as _json, os as _os
+        rows = []
+        try:
+            if _os.path.exists(path):
+                for ln in open(path):
+                    ln = ln.strip()
+                    if ln:
+                        try:
+                            rows.append(_json.loads(ln))
+                        except Exception:
+                            pass
+        finally:
+            try:
+                _os.unlink(path)
+            except OSError:
+                pass
+        return rows
+
+    def test_probe_on_off_emit_identical_tokens(self):
+        t_off, d_off, adm_off, v_off = self._drive({})
+        t_on, d_on, adm_on, v_on = self._drive({"INK_FG_PROBE": "1"})
+        rows_off = self._read_verrow(v_off)
+        rows_on = self._read_verrow(v_on)
+        self.assertTrue(adm_off and adm_on)
+        # The bitwise contract: probe ON must emit the exact token stream of probe OFF.
+        # NOTE: draft acceptance COUNTERS are not compared here — the mock's deterministic
+        # recurrent model legitimately ingests the probe rows' fixed token into its rolling
+        # hash (the probe token is visible in-batch like any verify row), so mock-side draft
+        # chains diverge while remaining self-consistent. The real backends' drafters never
+        # read batch peer rows, so the production contract is the stream identity below.
+        self.assertEqual(t_off, t_on, "probe ON changed the emitted token stream")
+        self.assertIsNotNone(d_off)
+        self.assertIsNotNone(d_on)
+        self.assertGreater(d_on[1], 0)
+
+    def test_probe_rows_are_dumped_not_consumed(self):
+        t_on, d_on, adm, v_on = self._drive({"INK_FG_PROBE": "1"})
+        rows = self._read_verrow(v_on)
+        self.assertTrue(adm)
+        self.assertIsNotNone(d_on)
+        self.assertGreater(d_on[1], 0, "merged verify must run for the probe to ride it")
+        probes = [r for r in rows if r.get("probe") == 1]
+        self.assertGreater(len(probes), 0, "no probe lines in verrow dump")
+        # geometry: probe positions continue past the slot chain end (anchor+nd), k in {1,2}
+        for r in probes:
+            self.assertIn(r["k"], (1, 2))
+            self.assertEqual(r["pos"], r["anchor_pos"] + r["nd"] + r["k"])
+            self.assertIn("argmax", r)
+            self.assertIn("plen", r)
+            self.assertIn("ctxlen", r)
+        # probe rows must never appear in the consumed stream: emitted tokens are ints
+        # generated by the mock chain; the fixed probe token (13) appearing in the stream
+        # is legal content-wise, so the stronger check is positional: probe positions
+        # (anchor+nd+k) exceed every emitted chain position in the same pass — verified
+        # structurally by the equality test above (any probe-token leak would break the
+        # ON/OFF token identity).
+        chain = [r for r in rows if "i" in r and "probe" not in r]
+        self.assertGreater(len(chain), 0)
+        # verrow schema upgrade: chain rows carry plen/ctxlen too
+        for r in chain[:5]:
+            self.assertIn("plen", r)
+            self.assertIn("ctxlen", r)
+
+    def test_probe_off_emits_no_probe_lines(self):
+        _, _, _, v_off = self._drive({})
+        rows = self._read_verrow(v_off)
+        probes = [r for r in rows if r.get("probe") == 1]
+        self.assertEqual(len(probes), 0, "probe rows dumped with INK_FGPROBE unset")
+
+
 class TailLevel(unittest.TestCase):
     """#7241 (--tail-role-token ROLE): the thinking level at the END of the prompt.  A prompt is the conversation HISTORY, then (for a level other
     than the default) a short system turn that starts with the ROLE token, then the model's turn.  With the switch on, the prompt checkpoint is one

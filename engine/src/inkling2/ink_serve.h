@@ -947,6 +947,23 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         else proto("ERR verrow_dump open failed: %s", verrow_env);
     }
 
+    // INK_FG_PROBE=1: Floodgates untrained-mask-row probe (research/floodgates-maskrow-probe-design.md).
+    // Appends FG_PROBE_ROWS fixed-token probe rows per drafted slot at the END of the merged-verify
+    // batch. Probe rows are pure observation: their logits are dumped to the verrow JSONL with
+    // probe tags, they are never consumed as tokens, they never influence acceptance, and their
+    // KV/ring footprint is identical in kind to ordinary (rejected) verify rows. Default OFF.
+    static const int fg_probe_rows = [] {
+        const char* e = std::getenv("INK_FG_PROBE");
+        if (!e || e[0] == '0') return 0;
+        const char* r = std::getenv("INK_FG_PROBE_ROWS");
+        int n = r ? atoi(r) : 2;
+        return n < 1 ? 1 : (n > 4 ? 4 : n);
+    }();
+    static const int32_t fg_probe_tok = [] {
+        const char* e = std::getenv("INK_FG_PROBE_TOK");
+        return e ? (int32_t)atoi(e) : (int32_t)13;   // newline: context-independent fixed token
+    }();
+
     auto finish_req = [&](ActiveReq& rq, const char* reason) {
         const double dec_ms = (rq.decode_t0 > 0.0) ? (now_s() - rq.decode_t0) * 1000.0 : 0.0;
         if (rq.is_solo) {
@@ -2518,6 +2535,8 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         int nd_all[64];
         int n_spec = 0;
         int mv_row_count = 0;
+        int fg_probe_base[64];    // batch row index of this slot's first probe row (-1: none)
+        int fg_n_probe_rows = 0;  // total probe rows appended at batch tail this pass
         int mv_n_pf = 0;                       // prefilling slots counted at composition time
         std::vector<int> vmerge_fed;           // prefill rows fed by the vmerge fill
         // hoisted to loop scope: composition reads them for the gate/yield, execution
@@ -2695,6 +2714,29 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                     // coalesced-step machinery, so the last prompt token always goes through
                     // the normal path. Bookkeeping replicates the coalesced-step prefill
                     // update right after the forward pass (vmerge_fed below).
+                    // INK_FG_PROBE probe rows: appended after ALL chain rows, before prefill
+                    // riders. Positions continue past each slot's chain end (cur_pos+nd+1 ...),
+                    // mirroring the Floodgates mask-slot geometry (bidirectional-in-batch attention
+                    // over the just-verified deep prefix). Positions beyond the chain end are
+                    // discarded by rollback on partial acceptance and overwritten by subsequent
+                    // decode on full acceptance — identical in kind to rejected verify rows.
+                    fg_n_probe_rows = 0;
+                    for (int s = 0; s < P; ++s) fg_probe_base[s] = -1;
+                    if (fg_probe_rows > 0) {
+                        for (int s = 0; s < P; ++s) {
+                            if (nd_all[s] <= 0) continue;
+                            auto& rq = reqs[s];
+                            const int chain_end = rq.cur_pos + nd_all[s];
+                            if (chain_end + fg_probe_rows >= eff_max_ctx) continue;
+                            fg_probe_base[s] = batch.n_tokens;
+                            for (int k = 1; k <= fg_probe_rows; ++k) {
+                                batch.push(s, chain_end + k, fg_probe_tok, true);
+                                ++fg_n_probe_rows;
+                            }
+                        }
+                        mv_row_count += fg_n_probe_rows;
+                    }
+
                     vmerge_fed.assign(P, 0);
                     if (verify_merge_prefill && n_pf > 0) {
                         static const int vmerge_cap = [] { const char* e = std::getenv("INK_VMERGE_CAP"); return e ? atoi(e) : 0; }();
@@ -2816,6 +2858,48 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                     // replicated copy). The coalesced pass then re-reads prefill_pos and
                     // never re-feeds these rows.
                     consume_prefill_rows(vmerge_fed, spec_ms);
+                    // INK_FG_PROBE: dump probe-row argmax observations. Probe rows sit at the
+                    // batch tail (all chain rows first); extraction mirrors the chain path —
+                    // argmax on amax/cand paths is the verified greedy token itself; full-logits
+                    // rows are host-argmaxed here for the dump only. Nothing is emitted,
+                    // nothing affects acceptance or state.
+                    if (verrow_log && fg_n_probe_rows > 0) {
+                        int chain_rows = 0;
+                        for (int s = 0; s < P; ++s) if (nd_all[s] > 0) chain_rows += nd_all[s] + 1;
+                        for (int s = 0; s < P; ++s) {
+                            if (fg_probe_base[s] < 0) continue;
+                            auto& rq = reqs[s];
+                            const int chain_end = rq.cur_pos + nd_all[s];
+                            for (int k = 1; k <= fg_probe_rows; ++k) {
+                                const int lr = fg_probe_base[s] + (k - 1);
+                                int32_t ptok = -1;
+                                if (use_amax) {
+                                    ptok = amax_ids[static_cast<size_t>(lr)];
+                                } else if (use_cand) {
+                                    if (cand.finite[static_cast<size_t>(lr)] != 0)
+                                        ptok = cand.idx[static_cast<size_t>(lr) * InkBackend::kInkCandidates];
+                                } else {
+                                    const float* lg = logits_buf.data() + static_cast<size_t>(lr) * V;
+                                    if (finite_logits(lg, V)) {
+                                        float best = lg[0]; ptok = 0;
+                                        for (int vi = 1; vi < V; ++vi) if (lg[vi] > best) { best = lg[vi]; ptok = vi; }
+                                    }
+                                }
+                                verrow_log << "{\"probe\":1,\"slot\":" << s
+                                           << ",\"row\":" << lr
+                                           << ",\"pos\":" << (chain_end + k)
+                                           << ",\"k\":" << k
+                                           << ",\"anchor_pos\":" << rq.cur_pos
+                                           << ",\"nd\":" << nd_all[s]
+                                           << ",\"mask_tok\":" << fg_probe_tok
+                                           << ",\"argmax\":" << ptok
+                                           << ",\"plen\":" << rq.prompt_len
+                                           << ",\"ctxlen\":" << (rq.cur_pos + fg_probe_rows)
+                                           << "}\n";
+                            }
+                        }
+                        verrow_log.flush();
+                    }
                     // verify per slot
                     int row_off = 0;
                     bool any_emitted = false;
@@ -2869,12 +2953,14 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                                                << ",\"ok\":" << (draft_ok ? 1 : 0)
                                                << ",\"top1\":" << ci[0] << ",\"top1v\":" << cv[0]
                                                << ",\"top2\":" << ci[1] << ",\"top2v\":" << cv[1]
+                                               << ",\"plen\":" << rq.prompt_len << ",\"ctxlen\":" << (rq.cur_pos + i)
                                                << "}\n";
                                 } else {
                                     verrow_log << "{\"slot\":" << s << ",\"row\":" << lr
                                                << ",\"pos\":" << (rq.cur_pos + i) << ",\"i\":" << i
                                                << ",\"draft\":" << dtok << ",\"tok\":" << tok
-                                               << ",\"ok\":" << (draft_ok ? 1 : 0) << "}\n";
+                                               << ",\"ok\":" << (draft_ok ? 1 : 0)
+                                               << ",\"plen\":" << rq.prompt_len << ",\"ctxlen\":" << (rq.cur_pos + i) << "}\n";
                                 }
                             }
                             rq.hist.push_back(tok);
