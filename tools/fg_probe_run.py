@@ -16,7 +16,7 @@ Reference: DFlash2-trained pos1 acceptance ~0.60 (60% death-line basis).
 Usage: fg_probe_run.py --out /tmp/fg_probe.json [--n-math 50] [--n-mix 50] [--nd1]
        env: INK_EXE, GSM8K_MODEL
 """
-import argparse, json, os, re, subprocess, sys, time
+import argparse, json, os, re, select, subprocess, sys, time
 
 import gpu_lock
 
@@ -61,43 +61,99 @@ def serve_probe(prompts, out_verrow, nd1=False, gen=256, parallel=4, timecap=540
     gpu_lock.acquire()
     try:
         p = subprocess.Popen(cli, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=err, text=True, env=env)
+                             stderr=err, env=env, bufsize=0)
         t0 = time.time()
+        # 2026-12-04 wedge postmortem: p.stdout.readline() blocks forever, so
+        # EVERY timeout in this function (READY, per-request, timecap) was dead
+        # code — a wedged shim/pool handshake produced a zero-CPU, zero-output
+        # leg that held the queue hostage indefinitely (fg-probe-full burned
+        # 17min before manual diagnosis). All reads now go through select() with
+        # real deadlines on the RAW fd (mixing select with TextIOWrapper.readline
+        # re-introduces the userspace-buffer deadlock class), and a stall produces
+        # a loud exception instead of silence.
+        _rbuf = b''
+        def read_line(deadline_s, what):
+            """One stdout line (str) with a real timeout. Returns None on timeout,
+            raises if the process died or the pipe closed. Raw-fd reader, no
+            hidden userspace buffering."""
+            nonlocal _rbuf
+            t_end = time.time() + deadline_s
+            while time.time() < t_end:
+                if b'\n' in _rbuf:
+                    line, _rbuf = _rbuf.split(b'\n', 1)
+                    return line.decode(errors='replace') + '\n'
+                if p.poll() is not None:
+                    raise RuntimeError('%s: engine/shim exited rc=%s (see %s)'
+                                       % (what, p.returncode, out_verrow + '.stderr.log'))
+                r, _, _ = select.select([p.stdout.fileno()], [], [], min(5.0, max(0.5, t_end - time.time())))
+                if r:
+                    chunk = os.read(p.stdout.fileno(), 65536)
+                    if not chunk:
+                        raise RuntimeError('%s: stdout EOF (shim/pool dropped the session)' % what)
+                    _rbuf += chunk
+            return None
         while True:
-            line = p.stdout.readline()
-            if not line:
-                raise RuntimeError('engine died before READY')
+            line = read_line(600 - (time.time() - t0), 'READY wait')
+            if line is None:
+                raise RuntimeError('READY timeout after %.0fs — shim/pool handshake wedged '
+                                   '(check serve_pool.log attach/READY lines)' % (time.time() - t0))
             if line.startswith('READY '):
                 break
-            if time.time() - t0 > 600:
-                raise RuntimeError('READY timeout')
         done = 0
         stats = []
         t_start = time.time()
         for idx, prompt in enumerate(prompts):
             ids = tok.apply_chat_template([{'role': 'user', 'content': prompt}], add_generation_prompt=True)
+            # 2026-12-04 root cause of the fg-probe silent wedge: transformers'
+            # apply_chat_template returns a BatchEncoding of Encoding objects in
+            # current versions, NOT a plain list of ints. str() of an Encoding is
+            # 'Encoding(num_tokens=17, ...)' — the GEN line then violates the serve
+            # protocol, the engine answers ERR, and the reader loop swallowed every
+            # non-DONE line forever. Coerce to real ints and VERIFY they are ints.
+            if hasattr(ids, 'input_ids'):
+                ids = ids.input_ids
             if ids and isinstance(ids[0], list):
                 ids = ids[0]
-            p.stdin.write('GEN %d %s\n' % (gen, ','.join(map(str, ids))))
+            if ids and not isinstance(ids[0], int):
+                # tokenizers.Encoding or nested structure — peel until ints
+                while ids and not isinstance(ids[0], int) and hasattr(ids[0], 'ids'):
+                    ids = ids[0].ids
+                if ids and isinstance(ids[0], list):
+                    ids = ids[0]
+            if ids and isinstance(ids[0], list):
+                ids = ids[0]
+            if not ids or not isinstance(ids[0], int):
+                raise RuntimeError('chat template produced non-int ids (type=%s) — refusing '
+                                   'to emit a malformed GEN line' % (type(ids),))
+            p.stdin.write(('GEN %d %s\n' % (gen, ','.join(map(str, ids)))).encode())
             p.stdin.flush()
             tq = time.time()
+            if idx % 10 == 0:
+                print('[fg-probe] req %d/%d dispatched (%.0fs elapsed)' % (idx, len(prompts), time.time() - t_start), flush=True)
+            noise = 0
             while True:
-                line = p.stdout.readline()
-                if not line:
+                line = read_line(300 - (time.time() - tq), 'req %d DONE wait' % idx)
+                if line is None:
+                    stats.append({'idx': idx, 'timeout': True,
+                                  'note': 'no DONE in 300s — engine stall or dropped stdin'})
                     break
                 if line.startswith('DONE '):
                     parts = line.split()
                     stats.append({'idx': idx, 'done': line.strip()})
                     done += 1
                     break
-                if time.time() - tq > 300:
-                    stats.append({'idx': idx, 'timeout': True})
-                    break
+                # non-DONE lines (T rows, ERR, QUEUED) must not vanish silently —
+                # an ERR means our protocol is wrong and the wait is hopeless.
+                if line.startswith(('ERR', 'err')):
+                    raise RuntimeError('engine rejected the request: %s' % line.strip())
+                noise += 1
+                if noise <= 2 and not line.startswith('T '):
+                    print('[fg-probe] noise: %s' % line.strip()[:120], flush=True)
                 if time.time() - t_start > timecap:
                     break
             if time.time() - t_start > timecap:
                 break
-        p.stdin.write('QUIT\n')
+        p.stdin.write(b'QUIT\n')
         p.stdin.flush()
         try:
             p.wait(timeout=20)
