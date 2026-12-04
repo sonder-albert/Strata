@@ -158,6 +158,23 @@ def ratio_cost_table(anchor_ms, max_depth=7):
 
 
 def cost_table(model, vf_pts, max_depth=7):
+    if model.startswith('csv:'):
+        # measured table straight from dcut_costscan.py's verify_ms_by_depth —
+        # the pre-registered gate leg once the solo-chain scan lands.
+        vals = [float(x) for x in model[4:].split(',') if x.strip()]
+        if len(vals) < max_depth:
+            vals += [vals[-1]] * (max_depth - len(vals))
+        return vals[:max_depth]
+    if model == 'scan':
+        # load a dcut_costscan output JSON and use its median verify_ms_by_depth
+        import os
+        scan_path = os.environ.get('DCUT_SCAN_JSON', '/tmp/dcut_costscan_logits.json')
+        with open(scan_path) as f:
+            scan = json.load(f)
+        vals = [v if v is not None else 0.0 for v in scan['verify_ms_by_depth']]
+        if len(vals) < max_depth:
+            vals += [vals[-1]] * (max_depth - len(vals))
+        return vals[:max_depth]
     if model == 'fit':
         return fit_cost_table(vf_pts, max_depth)[0]
     if model == 'ratio':
@@ -354,7 +371,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('verrow', nargs='?', default=None)
     ap.add_argument('--cost-model', default='matrix',
-                    help='fit | ratio | flat<N> | linear<N> | matrix (run all)')
+                    help='fit | ratio | flat<N> | linear<N> | scan (dcut_costscan JSON '
+                         'via DCUT_SCAN_JSON) | csv:v1,v2,... | matrix (run all)')
+    ap.add_argument('--costs', default=None,
+                    help='comma-separated measured verify_ms[1..7]; overrides --cost-model '
+                         'with the measured table (dcut_costscan verify_ms_by_depth)')
     ap.add_argument('--t-draft', type=float, default=8.0)
     ap.add_argument('--max-len', type=int, default=7)
     ap.add_argument('--fixed-depth', type=int, default=7)
@@ -385,6 +406,8 @@ def main():
     else:
         print('INSUFFICIENT vf samples for fit; ratio model uses the default anchor')
 
+    if args.costs:
+        args.cost_model = 'csv:' + args.costs
     models = ['ratio', 'fit', 'flat100', 'linear15'] if args.cost_model == 'matrix' else [args.cost_model]
     confs = ['margin', 'const'] if args.conf == 'both' else [args.conf]
     overall = []

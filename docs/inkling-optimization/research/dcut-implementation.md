@@ -130,3 +130,73 @@ B. **γ 全局耦合削弱 per-chain 分辨力**：γ 是全局标量，在 hard
   生产流量下 D-cut 相对优势预期**增大**（更深 = 更多浪费可回收）——
   也就是说当前 −3.1%（ratio/margin）是固定深度腿被高估后的下界读数，
   不是 D-cut 的终判。
+
+## costscan 设计（2026-12-04 收尾任务，`tools/dcut_costscan.py` + dropfile `39-dcut-costscan.json`）
+
+**定位**：判决门解锁的唯一前提——solo-chain verify 成本表 nd=1..7 干净测量。
+不重造轮子：复用 `INK_PASSLOG`（`ink_metal_runner.h:4058`，每个 forward_batch
+落一行 `seq,M,is_tree,compute_logits,gpu_ms`，gpu_ms 是整图 GPU 时间
+`run_graph` 返回值，`mtl_rt.mm:530`）——正是引擎 `dcut.observe` 生产环境喂进
+成本表的同一计时通道（`backend.last_forward_gpu_ms()`），测量即生产语义。
+
+### 关键设计决策与依据
+
+1. **深度强制**：`INK_SPEC_ND=r`（`ink_serve.h:2245`，solo 链 chain_cap 的唯一
+   env 控制；`INK_DRAFT_LEN` 不存在——参数名核实结论）。每深度一个独立进程，
+   `verify_row_cap` 默认 16 对 depth≤7 非约束（`ink_serve.h:2256`）。
+2. **solo 保证**：`--parallel 1` + 串行提交（等 DONE 再发下一个），`n_active==1`
+   全程成立（`ink_serve.h:2090`），每个 spec step 都走 solo 链。
+3. **链路径可达性是 scan 的死穴，两种 flavor 分开扫**：
+   - `logits`（默认腿）：`temperature=0.6` → `greedy()` false → beam-tree/ngram/
+     copy 三个 greedy-gated 旁路（`ink_serve.h:2101/2144`）全部不触发，每个
+     spec step 落到链 draft + **全 logits** verify——这正是 gsm8k-eval 生产
+     流量（temp 0.6）实际支付的 verify 形态，预注册 A/B 腿跑的就是它。
+   - `amax` 腿：`temperature=0` + `STRATA_INK_SPEC=block`（文档化的测量开关，
+     `ink_serve.h:848`——greedy 走线性块 drafting 而非 beam tree）+
+     `INK_NGRAM_MOD=0`（默认 ON 的 ngram 抢占关闭，`ink_serve.h:839`）→
+     链路径 + **融合 unembed+argmax** verify，生产 greedy serving 的成本。
+   不扫 greedy 默认（beam tree）形态：树步没有链深度概念，与本测量无关。
+4. **过滤与污染排除**：只收 `M == depth+1 AND compute_logits == 1` 的 pass。
+   draft forward 不经 `forward_batch`（自有 `run_graph`，`ink_metal_runner.h:4550`）
+   天然不在日志里；end-of-generation clamp 循环 M<depth+1 被过滤器排除（每个
+   深度独立进程，不会串桶）；prompt 30-90 token > max M=8，coalesced prefill
+   末块 M≈plen 永远进不了过滤窗——prefill 零污染是构造性的，不靠统计豁免。
+   `m_hist` 全 M 分布审计随 JSON 输出，可复核。
+5. **测量卫生**：每深度前 5 个过滤样本作 warmup 丢弃（每深度独立进程，各自
+   支付管线编译）；全程一个 `gpu_lock` 临界区（修正初版 per-depth 释放的
+   缺陷——释放间隙会让别的腿插入污染成本面）；同二进制同模型；
+   median/p10/p90 + n 全报，单调性违反**标注不静默**（行数多成本低 = 测量或
+   调度发现，Clamp 会藏掉证据）。
+6. **产出契约**：`verify_ms_by_depth` 数组直接是 `dcut_replay.py --costs` 的
+   输入格式；`t_draft` 不在本测量范围（draft forward 无 passlog），重放继续做
+   参数扫描——已核实这不影响判决门逻辑：r* 由 verify 边际成本驱动，t_draft
+   是加性常数只平移效率绝对值。
+
+### 自动链闭合
+
+`dcut_replay.py` 本轮扩展：`--costs v1,v2,...` 或 `--cost-model scan`（读
+`DCUT_SCAN_JSON`，默认 `/tmp/dcut_costscan_logits.json`）直接消费 scan 输出。
+数据到位后的完整链：`39-dcut-costscan.json` 两腿 → 取 `verify_ms_by_depth` →
+`dcut_replay.py verrow.jsonl --costs <表>` → 判决矩阵。csv 腿已在 verrow 数据
+上验证管线通畅（比例表输入，输出与 ratio 腿一致 −3.2%）。
+
+### 验证证据（本轮，无 GPU）
+
+- `py_compile` 两文件通过；argparse `--help` 正常。
+- env 名逐项核对引擎源码：`INK_SPEC_ND`(ink_serve.h:2245)、`INK_PASSLOG`
+  (ink_metal_runner.h:4058)、`INK_SPEC_DCUT`(ink_serve.h:1837)、`INK_NGRAM_MOD`
+  (ink_serve.h:839)、`STRATA_INK_SPEC=block`(ink_serve.h:848)、`INK_SPEC_EMAK`
+  (ink_serve.h:1693)。`INK_DRAFT_LEN` 确认不存在。
+- GEN 协议 k=v 解析核对（ink_serve.h:523-560，`temperature`/`seed` 受支持）；
+  greedy() 门控核对（tree/ngram 旁路全在 `rq.s.greedy()` 条件下）。
+- mock 回归不受影响（本轮零引擎改动）。
+- synth suite 4/4 复跑通过；csv 成本腿真实数据冒烟通过。
+
+### 剩余风险
+
+- logits flavor 的 verify 含 per-row D2H（logits_buf），深度越深 D2H 越大——
+  这正是生产真实成本，不是缺陷；但若未来 verify 改 cand/amax-only，本表需重扫。
+- 8 个 prompt 的 acceptance 剖面是 gsm8k 风格推理文本；verify 成本与内容无关
+  （行数定成本），代表性风险低。
+- GPU 成本估算每腿 10-25 分钟（7 进程 × (1+8 请求) × 30-80 循环 × 40-150ms），
+  dropfile 注释已写明。
