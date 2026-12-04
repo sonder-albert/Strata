@@ -77,7 +77,7 @@ def write_needs_human(reason, extra=None):
             json.dump(payload, f, indent=1)
     log('NEEDS_HUMAN written: ' + reason)
 
-MEM_NEED_GB = 14.0       # free+inactive+speculative required before merge/pack/repack
+MEM_NEED_GB = 8.0    # lowered from 14.0 pre-reg conservatism: merge is tensor-per-tensor (bounded windows, selftest-verified), run10 harvests completed inside ~8GB headroom       # free+inactive+speculative required before merge/pack/repack
 DOWNLOAD_TRIES = 4
 POLL_S = 120
 
