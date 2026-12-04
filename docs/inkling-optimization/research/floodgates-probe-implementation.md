@@ -38,6 +38,14 @@
 
 ## 6. 遗留与纪律
 
-- probe 行消耗 verify 行预算: `mv_row_count` 含 probe 行而 vf witness 的 `rows` 字段不含(cost witness 保持生产口径,D-cut 校准不被污染)——这是刻意口径,已注释。
+- probe 行消耗 verify 行预算: `mv_row_count` 含 probe 行。**vf witness 的 `rows` 字段在 probe 腿运行期间同样含 probe 行**(rows = mv_row_count - pf_rows,Planck P1-3 指出的口径事实)——语义自洽: ms 与 rows 同向膨胀,marginal cost/row 斜率近似无偏;且 probe 默认 OFF,生产 costfit 采集永远不受污染。此前文档"rows 不含 probe 是刻意口径"的说法作废,以此为准。38 号腿 env 不开 INK_FG_PROBE,无交叉。
 - 跑腿期间不要用裸 socket 探 serve_pool(EOF-dirty-detach 教训)。
 - 死刑线已在设计文档冻结: h1 判读后不得移动。
+
+## 7. Planck 审查修复(2026-12-04 第二轮,harness-only,engine 未动)
+
+- **P1-1 join 跨请求污染——已修**: join 键升级为 `(slot, pos, plen)`;同键二次命中(同长度 prompt 的跨请求残余碰撞)判为 provenance 不明,**丢弃并计入 `collisions`**,绝不构造匹配。论证(已写入代码注释):单 generation 内每个 chain pos 只到达一次,probe 行 k=1/k=2 位置互异不互撞,故首个 hit 在 provenance 干净时必属本 generation;第二个 hit 只作为歧义信号。残余风险: 同 slot 相邻同 plen 请求的尾 probe 会被丢弃而非误配——方向保守(压 h1 的量被消除,代价是少量证据损失),可接受。
+- **P1-2 最小证据量门——已修**: `matched < 200` 强制 INCONCLUSIVE(依据: 100 请求 × gen256 正常应有数千 probe 对;低于 200 意味着 verify/probe 管线几乎没跑,即 vacuous 同族)。小样本不再可能出 ACTIVE/CLOSED。
+- **P1-3 rows 口径——已对齐文档**: vf rows 在 probe 腿期间含 probe 行(事实),语义自洽(ms/rows 同向膨胀,斜率近似无偏;probe 默认 OFF 生产不受污染);作废先前"刻意不含"的错误声明。38 号腿 env 不含 INK_FG_PROBE,无交叉。
+- **P2 部分**: cov/probe-evidence 对齐以 harness 日志行实现(`[fg-probe] evidence: matched/unmatched/collisions/gate` 与 verdict 同输出),dropfile 已在 ingest 前(note 无法改,ingest 已完成——但腿命令行不变,harness 修复自动生效)。**P2-1 rollback 调用计数断言未做**: 需要 mock backend 计数面 + serve 侧部分接受计数导出,超出 harness-python 范围;留下次 engine 窗口,已在本节记录。P2-2/P2-4 为知情项,按 Planck 建议不动。
+- 合成数据自测 5/5 PASS(跨请求异 plen 阻撞 / 同 plen 歧义丢弃 / 干净 join 命中 / 小样本门 / 足量样本出 verdict);py_compile 通过;mock 回归 82/82 PASS 确认 engine 未受影响。

@@ -122,26 +122,39 @@ def analyze(verrow_path):
         except Exception:
             continue
         order.append(r)
-    # stream-order join: for each probe, scan forward for chain row same slot+pos
-    matched, unmatched = [], 0
+    # stream-order join: probe -> actual token at the probed position. P1-1 fixed.
+    # Key (slot, pos, plen). Correctness argument: within ONE generation, the stream reaches
+    # each chain position exactly once, so the FIRST chain hit after the probe belongs to the
+    # probe's own generation whenever provenance is clean. A second hit with the same full key
+    # means two generations shared (slot, pos, plen) — same-length prompts on a reused slot —
+    # making provenance ambiguous. probes k=1/k=2 never alias each other because their pos
+    # differs, and probes vs chain rows are disjoint by the probe field; so the first hit is
+    # always the own-generation one and later hits only signal ambiguity of the FIRST hit.
+    # Ambiguous matches are discarded (never fabricated), counted in 'collisions'.
+    # A hit with different plen is a cross-request contaminant by definition and is skipped
+    # without colliding (plen disambiguates different-length prompts exactly).
+    matched, unmatched, collisions = [], 0, 0
     for pi, r in enumerate(order):
         if r.get('probe') != 1:
             continue
-        want = (r['slot'], r['pos'])
-        hit = None
+        want = (r['slot'], r['pos'], r.get('plen'))
+        hits = []
         for q in order[pi + 1:]:
-            if 'i' in q and 'probe' not in q and (q['slot'], q['pos']) == want:
-                hit = q['tok']
-                break
-        if hit is None:
+            if 'i' in q and 'probe' not in q and (q['slot'], q['pos'], q.get('plen')) == want:
+                hits.append(q['tok'])
+                if len(hits) >= 2:
+                    break
+        if not hits:
             unmatched += 1
+        elif len(hits) > 1:
+            collisions += 1   # ambiguous provenance: discard, never fabricate a match
         else:
-            matched.append({'k': r['k'], 'ok': 1 if r['argmax'] == hit else 0,
+            matched.append({'k': r['k'], 'ok': 1 if r['argmax'] == hits[0] else 0,
                             'nd': r.get('nd'), 'pos': r['pos'], 'plen': r.get('plen')})
     by_k = {}
     for m in matched:
         by_k.setdefault(m['k'], []).append(m['ok'])
-    res = {'matched': len(matched), 'unmatched': unmatched}
+    res = {'matched': len(matched), 'unmatched': unmatched, 'collisions': collisions}
     for k, v in sorted(by_k.items()):
         res['h%d' % k] = round(sum(v) / len(v), 4)
         res['h%d_n' % k] = len(v)
@@ -152,8 +165,16 @@ def analyze(verrow_path):
         res['dspark_pos1_n'] = len(off)
     # death-line verdict against 60% of dspark-pos1-basis 0.60 frozen threshold
     h1 = res.get('h1')
+    # P1-2 minimum-evidence gate: 100 requests x gen256 yield thousands of probe rows when
+    # merged verify actually runs; matched < 200 means the verify/probe pipeline barely
+    # fired (config regression, starvation, or vacuous traffic) and no verdict may be drawn
+    # from it — small samples must not produce ACTIVE/CLOSED either way.
+    MIN_MATCHED = 200
+    res['min_matched_gate'] = MIN_MATCHED
     if h1 is None:
         res['verdict'] = 'INCONCLUSIVE (no matched probes)'
+    elif res['matched'] < MIN_MATCHED:
+        res['verdict'] = 'INCONCLUSIVE (matched %d < min %d: insufficient probe evidence)' % (res['matched'], MIN_MATCHED)
     elif h1 < 0.36:
         res['verdict'] = 'CLOSED'
     elif h1 < 0.60:
@@ -187,7 +208,12 @@ def main():
     res['verrow'] = verrow
     with open(args.out, 'w') as f:
         json.dump(res, f, indent=2)
-    print('[fg-probe] h1 verdict:', json.dumps(res), flush=True)
+    print('[fg-probe] h1 verdict: %s' % json.dumps(res), flush=True)
+    # P2 witness-evidence alignment: the completion witness (DONE count) does not cover
+    # probe evidence quality; surface it in the same log so a coverage-passed but
+    # evidence-starved leg is visibly distinguishable from a real verdict.
+    print('[fg-probe] evidence: matched=%s unmatched=%s collisions=%s gate=%s'
+          % (res.get('matched'), res.get('unmatched'), res.get('collisions'), res.get('min_matched_gate')), flush=True)
 
 
 if __name__ == '__main__':
