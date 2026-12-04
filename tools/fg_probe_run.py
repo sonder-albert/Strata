@@ -102,20 +102,21 @@ def serve_probe(prompts, out_verrow, nd1=False, gen=256, parallel=4, timecap=540
         done = 0
         stats = []
         t_start = time.time()
-        for idx, prompt in enumerate(prompts):
+        # 2026-12-04 evidence-channel fix: merged verify (the probe rows' ride) only
+        # composes when n_active > 1 — the serial dispatch loop kept exactly one
+        # request in flight, so the probe could NEVER produce verrow rows no matter
+        # how long it ran. Dispatch is now pipelined: up to `parallel` requests in
+        # flight, new ones admitted as DONEs arrive. DONE lines carry no request id
+        # in solo mode, so we track counts only — the verrow rows themselves carry
+        # (slot,pos,plen) provenance, which is what the offline join consumes.
+        def encode_ids(prompt):
             ids = tok.apply_chat_template([{'role': 'user', 'content': prompt}], add_generation_prompt=True)
-            # 2026-12-04 root cause of the fg-probe silent wedge: transformers'
-            # apply_chat_template returns a BatchEncoding of Encoding objects in
-            # current versions, NOT a plain list of ints. str() of an Encoding is
-            # 'Encoding(num_tokens=17, ...)' — the GEN line then violates the serve
-            # protocol, the engine answers ERR, and the reader loop swallowed every
-            # non-DONE line forever. Coerce to real ints and VERIFY they are ints.
+            # BatchEncoding/Encoding coercion (see below at first use for the full note)
             if hasattr(ids, 'input_ids'):
                 ids = ids.input_ids
             if ids and isinstance(ids[0], list):
                 ids = ids[0]
             if ids and not isinstance(ids[0], int):
-                # tokenizers.Encoding or nested structure — peel until ints
                 while ids and not isinstance(ids[0], int) and hasattr(ids[0], 'ids'):
                     ids = ids[0].ids
                 if ids and isinstance(ids[0], list):
@@ -123,35 +124,40 @@ def serve_probe(prompts, out_verrow, nd1=False, gen=256, parallel=4, timecap=540
             if ids and isinstance(ids[0], list):
                 ids = ids[0]
             if not ids or not isinstance(ids[0], int):
-                raise RuntimeError('chat template produced non-int ids (type=%s) — refusing '
-                                   'to emit a malformed GEN line' % (type(ids),))
-            p.stdin.write(('GEN %d %s\n' % (gen, ','.join(map(str, ids)))).encode())
-            p.stdin.flush()
-            tq = time.time()
-            if idx % 10 == 0:
-                print('[fg-probe] req %d/%d dispatched (%.0fs elapsed)' % (idx, len(prompts), time.time() - t_start), flush=True)
-            noise = 0
-            while True:
-                line = read_line(300 - (time.time() - tq), 'req %d DONE wait' % idx)
-                if line is None:
-                    stats.append({'idx': idx, 'timeout': True,
-                                  'note': 'no DONE in 300s — engine stall or dropped stdin'})
-                    break
-                if line.startswith('DONE '):
-                    parts = line.split()
-                    stats.append({'idx': idx, 'done': line.strip()})
-                    done += 1
-                    break
-                # non-DONE lines (T rows, ERR, QUEUED) must not vanish silently —
-                # an ERR means our protocol is wrong and the wait is hopeless.
-                if line.startswith(('ERR', 'err')):
-                    raise RuntimeError('engine rejected the request: %s' % line.strip())
-                noise += 1
-                if noise <= 2 and not line.startswith('T '):
-                    print('[fg-probe] noise: %s' % line.strip()[:120], flush=True)
-                if time.time() - t_start > timecap:
-                    break
+                raise RuntimeError('chat template produced non-int ids (type=%s)' % (type(ids),))
+            return ids
+        encoded = [encode_ids(pr) for pr in prompts]
+        next_dispatch = 0
+        inflight = 0
+        last_progress = time.time()
+        noise_budget = 6
+        while done < len(prompts):
+            while next_dispatch < len(prompts) and inflight < parallel:
+                ids = encoded[next_dispatch]
+                p.stdin.write(('GEN %d %s\n' % (gen, ','.join(map(str, ids)))).encode())
+                p.stdin.flush()
+                next_dispatch += 1
+                inflight += 1
+                if next_dispatch % 10 == 0:
+                    print('[fg-probe] %d/%d dispatched, %d done (%.0fs)' % (next_dispatch, len(prompts), done, time.time() - t_start), flush=True)
+            line = read_line(300, 'pipelined DONE wait (done=%d inflight=%d)' % (done, inflight))
+            if line is None:
+                print('[fg-probe] STALL: no output in 300s with %d in flight — engine wedged, aborting' % inflight, flush=True)
+                break
+            last_progress = time.time()
+            if line.startswith('DONE '):
+                done += 1
+                inflight -= 1
+                stats.append({'idx': done, 'done': line.strip()})
+                if done % 10 == 0:
+                    print('[fg-probe] %d/%d DONE (%.0fs)' % (done, len(prompts), time.time() - t_start), flush=True)
+            elif line.startswith(('ERR', 'err')):
+                raise RuntimeError('engine rejected the request: %s' % line.strip())
+            elif noise_budget > 0 and not line.startswith('T '):
+                noise_budget -= 1
+                print('[fg-probe] noise: %s' % line.strip()[:120], flush=True)
             if time.time() - t_start > timecap:
+                print('[fg-probe] timecap hit at %d/%d DONE' % (done, len(prompts)), flush=True)
                 break
         p.stdin.write(b'QUIT\n')
         p.stdin.flush()
