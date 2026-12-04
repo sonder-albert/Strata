@@ -8224,3 +8224,11 @@ Mill 交付:新文件 `ink_timeline.h`(frame 模型,tl_run_graph 包装器自动
 事实纠正:global 层是物理层 5/11/17/23 共 4 层(loop 内 11/17),不是"层 11 一层";loop core 12 层中 10 层 SWA。收益结构:prefill 是 pass-count 游戏但**不是** decode 的 DRAM-bound 模型(§4 防照搬);(b) 独有收益 KV 内存 192→96KB/token 减半,GLM-5.4 750B 生产同构背书。
 
 **实验序(预注册)**:P1 零训练对照(pass1-KV-memcpy vs zero-KV vs baseline,gsm8k+NIAH,一次 queue)→ passskip bias 训练改 (b) 语义(手术"写零"改"memcpy",<50 行)→ 引擎别名化拿内存 → (c) 只在架构冻结议程重开。**自杀条款:若 zero-KV 下 gsm8k/长文档本来就不退化,适配训练线失去存在理由,直接跳纯内存工程。**P1 的 memcpy 臂引擎实现已派工(Peirce,`INK_PREFILL_KV_MODE`,env-gated);遗留风险前五条登记(长 prompt 退化分布/SWA 逐出/head 专精撕裂/conv 尾窗/fp8 口径)。
+
+## 2026-12-05 08:40 — pass1-KV-memcpy 引擎臂落地(cd6086242)+ P1 对照四腿入队 + depthkv kernel 装配完毕(leader 日志)
+
+**memcpy 臂(Peirce)**:`INK_PREFILL_KV_MODE=memcpy` 配合 `INK_PREFILL_PASSES`,把 pass-1 prefill 的 KV+全部 4 个 ShortConv history 槽(sc_hist_k/v/attn/mlp,compact per-slot)复制进 pass-2/3 槽——复制发生在 slot 第一个 decode 步,dtype 无关纯字节拷贝(fp16/fp8 同构)。三树 ninja 零错误,mock **97/97**(新增 PrefillKVMode×5:memcpy vs zero 流必须不同(反 vacuity)、unset 与显式 zero 逐位一致、pass 槽内容一致性、静态 wiring 断言)。关键决策:dsp KV **不复制**(drafter context pass-independent,verify 是 decode 工作读的是 decode 主 KV);LoopBridge 冲突检测(未适配 fold 重分配,加载时 loud fatal)。遗留:SWA 逐出语义 >1024 未测、fp8 数值面未验、mixed-step 简化(多轮 KV 复用不在 P1 范围)。
+
+**P1 四腿入队 dropfile 54**:gsm8k n150 seed42 双臂(zero/memcpy)+ NIAH 双臂。**判决树:memcpy ≥ zero ⇒ GLM 配方免训练成立,(b) 锁定主线;两者无差 ⇒ 注意力对 prompt-KV 内容不敏感,zero 就够,自杀条款触发跳纯内存工程;长 prompt(NIAH)才是真正的判别场,gsm8k 短 prompt 不能外推。**
+
+**depthkv kernel 装配完毕**(kaggle-depthkv/,31KB kernel.py 语法验证):D0 探针 + C 臂训练合一(probe check=False 刻意——失败不阻塞 C 臂,288 标量本身就是证据);排队序 dspark-v2 → engram → depthkv;手动点火命令和死亡点检查写入 QUEUE-NOTES.md。ckptbig 上传 84% 是 raw-nvfp4 挂载的前置。
