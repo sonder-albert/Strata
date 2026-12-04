@@ -7699,3 +7699,39 @@ logits 臂 verify_ms[1..7]=[53.7, 68.3, 82.3, 94.7, 106.3, 119.1, 110.0];amax �
 - **判读**:免训练 mask 行的 argmax 对未来位置几乎无预测力——门 B 的 deep-KV 高一致(0.9537,对当前位)与 mask 行跨步提取之间的鸿沟是本质性的,与 Ouro 未训练 deep-cache agreement 随深度反降(88%→33%)互为印证。LoRA 需要买到 5 倍提升才能打平已存在的训后 drafter,而训后 drafter 本身还在修复链上——Floodgates 对 Inkling 的比较优势不存在。
 - **分支执行**:Floodgates/LoopD 同族关闭,写入死刑名单;deep-KV 高一致率的归宿按设计文档 §4 重解释为「跨 pass 状态复用的训练方向证据」(ctrlgate kv-remap 线),不再作为投机解码资产。nd1 变体腿(GRAY 区加测件)按分支条款杀除,机时让给主流 bench 与 run12 验收。
 - **harness 遗产**(本次事故的正面产出):fg_probe_run.py 现在是队列里协议最健壮的 harness——raw-fd select 超时、ERR 响亮失败、GENERATE 并发准入、BatchEncoding 强校验。这套模式应回填到其他 harness(dflash2 probe 已回填)。
+
+## 2026-12-04 wave57 — 文献侦察:user 情报两条原文核实(Floodgates 训练经济学 + GLM-5.4 官方架构图)
+
+文献-only,零 GPU/引擎/eval 动作。证据等级标注:[P]=论文原文逐表格核实,[C]=官方 repo 源码,[O]=Z.ai 官方 blog/架构图,[S]=二手转述,[X]=推断。触发:user 转述「Floodgates 浅 loop 并行猜 7-9 token / 7.5× 无损 / batch 1.9×」与「GLM-5.4 是 loop 的」。前一条数字基本属实但口径必须钉死;后一条已升级为官方架构图级确认。
+
+### 1. Floodgates(arXiv 2611.33896):数字属实,但 7.5× 与 Inkling 无关,且论文不存在「untrained mask 行」对照
+
+**用户情报核实(逐条[P])**:
+- 「并行猜对后面 7-9 个 token」:基本属实——Ouro 2.6B E=0 训后 τ(tokens/step,含 bonus)GSM8K 8.2 / MATH-500 9.0,Ouro 1.4B 7.5/7.0;但 k=12 个 mask slot,τ≠逐位命中。
+- 「最高 7.5× 无损」:**口径错配的高发数字**——7.5× 级只在 32-loop 模型 + elastic drafting E=24(24 个额外 pretrained-loop pass)出现,Table 8 greedy 实测:Rec. TinyLlama HumanEval+ 8.20×/MATH-500 7.79×/GSM8K 6.73×、Rec. Llama MATH-500 6.97×;4-loop Ouro 全系 E=0 单 pass 最优,E=1 无例外变慢。把 7.5× 当「一个浅 loop」的收益是两次转述的叠加失真。
+- 「batch serving 1.9×」:方向属实数字不准——Table 13 峰值吞吐 vs plain:Ouro 1.4B 2.14× / Ouro 2.6B 2.82× / Rec. Llama 1.65× / Ouro 1.4B-Thinking 3.22×;**1.9× 这个具体值是对最强 baseline(DAS)的近似比**(Thinking bs12:1705/890=1.92×),A100-80GB continuous batching。bs=1 时 1/32-loop 起草近免费,Inkling R=3 起草成本 33%/step,两个口径都不适用。
+
+**训练配方(Table 7 + §A.2[P],[C] repo 351b77a 复核一致)**:rank-64 LoRA 挂 shared block 全部 attn(q/k/v/o)+FFN(gate/up/down)+input projection;adapter 与 mask embedding 均零初始化(训练起点=无 drafting,lossless 由构造保证);31-121M 可训参数(Ouro 1.4B 60.6M);数据=target 模型 greedy 自生成 21,973 序列(GSM8K 7473 + MATH 7500 + CodeSearchNet 3000 + FineWeb-Edu 4000;thinking 变体 9505);每序列 64 均匀锚点 × k slot,slot j 预测 t+j、w_j∝e^{-(j-1)/4};AdamW lr 4e-4→4e-5,32K steps(thinking 16K),batch 8;**成本 3.8-14.7h 单卡**(Ouro 1.4B 6.3h@H200 / 2.6B 9.2h@B300 / Huginn 14.7h@B300)。Table 15 ablation(Ouro 1.4B,8K steps):k=16 τ 7.69→8.26;Markov head(借 DSpark 的 rank-128 logit bias)τ→8.00/吞吐 482 tok/s 最高;k=8、rank=32、16 锚点、mask 换噪声全部下降——可学习 mask embedding 本身是必要容量。
+
+**判决问题正面回答——LoRA 能把 0.12 推到多少?论文无法回答,且证据方向不利**:
+- **论文没有 training-free mask 行的直接对照**。唯一免训练测量(Figure 4)是 untrained loop 的**当前位 next-token agreement**(非跨位外推):32-loop 模型 deep cache 86-88%→93-94%;Ouro 1.4B first-loop 88% 但 deep cache 暴跌 33%(Ouro 综合征)。这与我们 h1=0.115 测的是不同量——论文体系里根本不存在「免训练跨位命中率」的基线,所以「0.12→多少」无官方曲线。
+- 最接近的间接证据是 Figure 3 的**非 loop 模型 LoRA 对照**(同配方):Llama 3.2 1B 第一层 LoRA drafter 只有 1.6-1.8× 加速,LayerSkip early-depth 监督版 1.9×,上 4 层也才 3.5-4.0×;而 Recurrent Llama 单 loop(7% 深度)5.8×。论文自己归因两条:all-depth supervision 逼浅层状态编码未来 token,loop 共享全参数+读 deep cache。**注意 Inkling 其实已满足后两条(参数共享天然成立,门 B deep-KV 一致率 0.9537 比论文任何模型都好)——缺的有且仅有第一条**。门 A 已实测跨位线性通道死亡(ridge cos 0.24-0.35 << persistence 0.68-0.74):deep cache 可读 + 浅层参数共享的前提下跨位提取仍然死亡,说明 LoRA 在 Inkling 上要替代的是 all-depth supervision 本身,这是论文从未验证过的替换(rank-64 LoRA 能否替代全深度预训练压力,零证据)。
+- **量级推断[X]**:即便 LoRA 把 h1 从 0.115 推到论文训后量级(论文未直接给训后 pos1 逐位命中率,只有 τ 7-9),端到端收益仍是接受率杠杆不是字节杠杆——而我方 verify 行成本 13-15ms/行(costscan 实测)紧贴盈亏线,DFlash2 系在同流量 pos1=0.6115 已存在且 nano mean_step 4.64(每 verify cycle 接受 token 数口径)参照在先。论文自己(Table 3)Floodgates 胜 DFlash 5.48 vs 4.32 的前提是 Ouro(all-depth-trained)且 DFlash drafter 278M 参数从头学;**我方情况相反:成熟 drafter 已在手,Floodgates 要从零构建跨位动力学**。wave54/17:15 的 CLOSED 判决不因论文细节动摇——相反,论文的成本结构(起草=25-33% step @R=4)解释了为什么这条路对 R=3 的 Inkling 从来不成立,唯一翻盘点 merged-verify row 成本已被 h1=0.115 封死。
+
+### 2. GLM-5.4:无正式技术报告,但官方 blog 架构图给出全部机制细节(user 情报成立)
+
+**来源定级**:截至 12-04 无 GLM-5.4 专属 arXiv 技术报告;arXiv 2602.15763 是 GLM-5 foundation(早于 loop 架构,不覆盖)。一手来源 = Z.ai 官方 blog(2026-11-23,《Toward Generalized Coding with Our First Loop Transformer》,JS bundle 原文 + 官方架构图已取回)+ 开发文档[O]。28L×2、per-token gates、hybrid KV、index 复用四条全部官方确认——wave11 的记录成立,且本次补到方程级细节。
+
+**(a) per-token gates 具体形式——官方架构图给出方程[O]**:每个 pass 一个「Damp Gate」:`x₁ = x₀ + β₁(h₁ − x₀)` / `x₂ = x₁ + β₂(h₂ − x₁)`,β 由 `RMSNorm(x) → Linear + σ(sigmoid)` 产生,per-token、per-pass。训后分工(官方文字):pass-1 小 β 保守写入建全局上下文,pass-2 大开写入精修;难 token 在 pass-1 就提前 aggressive。**与我们的关系**:这是 block 级 residual-write gate,与 LoopMessageGate(forget/message logits)同族不同位——GLM 门控的是「该 pass 的更新写回 residual stream 的比例」,解决的是跨迭代 activation norm 爆炸(直接覆写 hidden 会 scale blow-up,官方明述动机);ctrlgate 的 per-pass additive bias 是同一表面上的轻量适配。新增设计含义:若 loopgate 走向 per-token 动态化,GLM 形态 = 标量阻尼门(输入是当 pass 入口 hidden 的 RMSNorm),不是向量 forget/message 对。
+
+**(b) hybrid KV 细节——不是 TALA 类 base+stage[O]**:官方架构图标注 pass-2 attention 为 **Two-Bank Sparse MLA,single softmax over sparse prefix + local window**:bank 1 = pass-1 prefix 的 KV latent + top-k sparse 选择,bank 2 = pass-2 自己新生的 128-token sliding window KV;两路可重叠同位置,单个 softmax 统一归一。这是**双路异源 KV 拼接**结构,与 TALA 的「embedding 投影 base latent + 逐层 stage latent 相加」完全不同族——TALA 是压缩维度的 base+stage 加法,GLM 是来源维度的 global-sparse+local-window 拼接。**对 Inkling 的含义**:128-token 这个数字是官方图注(此前 wave43 转述一致),比我们 SWA 窗小一个量级;它证明的是「第二 pass 只需要很短的本地新鲜窗,远程全部吃第一 pass 的选择」这一分工在 750B 旗舰成立。
+
+**(c) sparse-index 跨 pass 复用机制与消融数字[O,消融强度:弱]**:pass-1 内每 4 层一个 indexer(IndexShare,下层复用 top-k),pass-2 **28 层全部无 indexer**(架构图明示 "No indexer in Pass 2"),直接复用 pass-1 的 top-k(k=2048,图注 per-layer cache)。官方消融只有一句话:「performs nearly identically to recomputing indices on every pass」——**无公开数字、无逐任务表格,证据等级=官方声明级**。但注意复用的是 IndexShare 已经摊薄过的索引(4 层一算),pass-2 再省一遍:全 forward 的 indexer 计算从 2×7 次降到 7 次,省 50%;在 1M 上下文这才是大钱,在我们 4K ctx 不是——维持「4K-DSA 无速度动机」判决,先例价值在**机制可行性**不在当下 ROI。与 IndexCache v3(wave52 §8a)的训练版共享互为上下限:GLM-5.4 证明 inference-time 复用不掉点(声明),IndexCache 证明 trained sharing 还能反超 0.4 点。
+
+**(d) 官方推理速度/吞吐数据[O,服务口径非硬件基准]**:只有 API 服务级数字——off-peak 最高 200 tokens/s、峰值 70-80 tokens/s,无硬件/并发/上下文口径,不可与本地 decode 数字互比。官方归因链值得抄:KV/index 设计省 memory+retrieval,**kernel fusion 消灭 loop 放大的中间读写碎片开销**——与 nanoattention megakernel 经验和我们 D1/D2 行成本攻坚同向。iso-parameter 消融(30B,+10% 训练算力,200K SFT,thinking on,官方表格图):AIME25 19.17→30.42(+11.3,长度 -2%)、GPQA-Diamond 47.58→56.26(+8.7,-11.7%)、AA-LCR 40.33→47.67(+7.3,-9.7%)、MMLU-Pro 71.65→75.05(+3.4,-14.9%)、IFBench 50.20→53.47(+3.3,-13.0%)。**元模式:loop 把显式 thinking token 换成隐式深度**——输出短 2-15% 同时分数更高,这对 Inkling run 系的「思考变短是否掉质量」审计是直接的外部队标。
+
+**对我们的具体意义(汇总)**:
+1. **Floodgates 文献线归档完成**:论文细节全部入库,训练配方可抄性高(repo Apache-2.0 完整),但 CLOSED 判决不变——缺的从来不是配方是前提(all-depth supervision)。若未来 checkpoint 变为 all-depth-trained 或 pass-count-aware 训练成功,本文档 §1 配方表即复活手册,重开成本 15-30h A800。
+2. **ctrlgate/loopgate 方向获旗舰级机制对齐**:GLM 的 damp-gate 分工(pass-1 保守/pass-2 aggressive)与我方实测 ctrlgate bias 方向第二次独立收敛;下一次 ctrlgate 迭代可显式 targeting「保守→激进」分工形状而非平坦修正(wave52 READOUT 探针仍欠账)。
+3. **swa→dsa 设计形状定稿级输入**:pass-2 = pass-1 sparse 全局 ∪ 128-token 本地窗、单 softmax、零 indexer——这是可照抄的形状;但执行优先级仍排在行成本攻坚之后,4K ctx indexer 开销不是瓶颈的判决不变。
+4. **acceptance 经济学的跨文献收敛**:Floodgates(起草近免费时接受率是唯一杠杆)+ SpecMoE 定理(dedup 非免费)+ costscan(行边际 13-15ms)三者同指——Inkling decode 攻坚的正确轴是**行成本削减**,acceptance 修复是第二轴;文献侦察不再有改变这个排序的候选。
