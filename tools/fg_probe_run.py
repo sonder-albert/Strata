@@ -134,7 +134,11 @@ def serve_probe(prompts, out_verrow, nd1=False, gen=256, parallel=4, timecap=540
         while done < len(prompts):
             while next_dispatch < len(prompts) and inflight < parallel:
                 ids = encoded[next_dispatch]
-                p.stdin.write(('GEN %d %s\n' % (gen, ','.join(map(str, ids)))).encode())
+                # solo GEN hard-pins slot 0 — concurrent solo GENs collide with
+                # 'ERR BGEN: slot 0 is busy' (the 16:48 evidence-channel retry massacre).
+                # GENERATE <rid> admits across all slots, which is the only way n_active > 1
+                # and merged verify (the probe rows' ride) ever composes.
+                p.stdin.write(('GENERATE r%d %d temperature=0 %s\n' % (next_dispatch, gen, ','.join(map(str, ids)))).encode())
                 p.stdin.flush()
                 next_dispatch += 1
                 inflight += 1
