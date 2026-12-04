@@ -29,15 +29,42 @@ D = 2304
 ROW_BYTES = 8 + 4 * D * 4
 
 
+def pos_of(rows: np.ndarray) -> np.ndarray:
+    """Position values with the slot tag stripped (bits 24-31 carry slot since 2026-12-05)."""
+    return rows[:, 0:4].view(np.int32)[:, 0] & 0xFFFFFF
+
+
+def slot_of(rows: np.ndarray) -> np.ndarray:
+    return (rows[:, 0:4].view(np.int32)[:, 0] >> 24) & 0xFF
+
+
 def split_sequences(rows: np.ndarray) -> list:
-    """Split row stream at backward pos jumps. Returns list of per-seq blocks."""
-    pos = rows[:, 0:4].view(np.int32)[:, 0]
+    """Slot-aware split (2026-12-05 fix): parallel slots interleave rows in one stream,
+    so the pos-rewind invariant only holds PER SLOT. Rows written after the slot-tagging
+    engine patch carry slot in bits 24-31; untagged legacy streams decode as slot 0.
+    Group by slot (stable order preservation), then rewind-split within each slot."""
+    slots = slot_of(rows)
+    if len(slots) == 0:
+        return []
+    order = np.argsort(slots, kind="stable")
+    seqs = []
+    sorted_slots = slots[order]
     bounds = [0]
-    for i in range(1, len(pos)):
-        if pos[i] < pos[i - 1]:
+    for i in range(1, len(sorted_slots)):
+        if sorted_slots[i] != sorted_slots[i - 1]:
             bounds.append(i)
-    bounds.append(len(pos))
-    return [rows[bounds[i]:bounds[i + 1]] for i in range(len(bounds) - 1)]
+    bounds.append(len(sorted_slots))
+    for gi in range(len(bounds) - 1):
+        grp = rows[order[bounds[gi]:bounds[gi + 1]]]
+        pos = pos_of(grp)
+        rb = [0]
+        for i in range(1, len(pos)):
+            if pos[i] < pos[i - 1]:
+                rb.append(i)
+        rb.append(len(pos))
+        for ri in range(len(rb) - 1):
+            seqs.append(grp[rb[ri]:rb[ri + 1]])
+    return seqs
 
 
 def prompt_len_of(pos: np.ndarray) -> int:
@@ -54,7 +81,7 @@ def to_windows(seqs, prompt_lens, window=77, stride=37, min_gen=8):
     taps_l, toks_l, pos_l, gen_l, src_l = [], [], [], [], []
     skipped_short = 0
     for si, (blk, plen) in enumerate(zip(seqs, prompt_lens)):
-        pos = blk[:, 0:4].view(np.int32)[:, 0]
+        pos = pos_of(blk)
         tokv = blk[:, 4:8].view(np.int32)[:, 0]
         taps = blk[:, 8:].view(np.float32).reshape(-1, 4, D)
         n = len(pos)
@@ -119,8 +146,8 @@ def main():
     rows = data.reshape(-1, ROW_BYTES)
     print(f"[tapdump] {len(rows)} rows", file=sys.stderr)
     seqs = split_sequences(rows)
-    print(f"[tapdump] {len(seqs)} sequences by pos-rewind split", file=sys.stderr)
-    plens = [prompt_len_of(s[:, 0:4].view(np.int32)[:, 0]) for s in seqs]
+    print(f"[tapdump] {len(seqs)} sequences by slot+pos-rewind split", file=sys.stderr)
+    plens = [prompt_len_of(pos_of(s)) for s in seqs]
     w, skipped = to_windows(seqs, plens, args.window, args.stride, args.min_gen)
     np.savez_compressed(args.out, **w)
     frac = float(w["is_generated"].mean()) if w["is_generated"].size else 0.0

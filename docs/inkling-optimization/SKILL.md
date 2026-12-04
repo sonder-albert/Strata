@@ -8182,3 +8182,15 @@ arch 适配(engram 冷启动 → ctrlgate/loopgate A/B → latentmoe)> infra(D-c
 Mill 交付:新文件 `ink_timeline.h`(frame 模型,tl_run_graph 包装器自动覆盖 EE/	init 全路径),runner +71/−17,mock +13,**ink_serve.h 零改动**。ninja 双树零错误,mock 92/92,mock witness 行数与 forward 结构吻合。env 语义:裸值 `1` 保持 legacy stderr profiler 逐位不变;路径形态值启用 JSONL 并抑制 legacy 重构(否则测量扰动被测对象)。OFF 开销 = 一次 static getenv。审计层面关键结论:统一内存下无显式 readback 同步,全部气泡来自 commit→wait 串行往返;单 chain draft+verify 一轮 ≈ 3 个往返(draft+verify+commit_tree),beam-tree 路径内部还有 host tree-planner 纯 CPU 气泡(GPU 空转);旧 draft_tree 路径 1+N 次往返气泡最重。回收上限分解 = enc + syncslack + host + gap。真机采集已入队 dropfile 52(产物是 /tmp/tl_collect*.jsonl,裁决 nanoattention 的 8-13ms/28ms 估计,single-sync 移植决策前置)。
 
 **今日 infra 线小结**:cut-4 prefix cache(cf5c41fb6,dropfile 51)+ timeline(030d356d6,dropfile 52)+ packed repair(bcfe81e08,dropfile 49)三件 host 侧全部落地,等 GPU 队列出分;backend/kernel 零改动,全程 mock 92/92。
+
+## 2026-12-05 06:10 — tapdump 插槽标记修复 + harvest 事故处置(leader 日志)
+
+**事故**:traj-harvest 两腿(gsm8k 已完成 152918 行、math500 进行中)的 tapdump **不可用于蒸馏**——parallel=4 的 slot 交错写入同一流,而 tapdump 行不带 slot 标签,pos-rewind 不变量只在单 slot 内成立。实证:converter 产出 65971 个幻影碎片、0 windows。**教训:不变量审计必须在采集前,不是采集后。**
+
+**修复(已落地+ninja 链接+push 准备)**:
+1. `ink_metal_runner.h` tapdump 行 pos 字段 bits 24-31 编码 slot(pos 上限 2^24=16.7M 远大于 8K ctx,行字节布局不变,旧单 slot 流解码为 slot 0 完全兼容)。
+2. `tapdump_to_windows.py` slot 感知分组(stable argsort 保序)+ 组内 rewind 分段 + pos 高位剥离。验证:自带 selftest PASS + 新增交错压力测试(逐行最坏交错 2 slot × 3 序列,片段数/plen 检测全部精确)+ legacy 无标签流兼容 PASS。
+
+**处置**:被污染的 10.6GB tapdump 移入 `distill-windows-out/quarantine/`;math500 腿直接杀死(再跑 90min 只产垃圾);队列手术(唯一授权姿势:改持久化快照+重启 orchestrator):毒腿移除,带标记重采腿(`53-harvest-tagged`)插到位置 1-2 紧随当前腿,prio 39。代价:run12-gsm8k 腿重启损失 ~1min。**注意:bench 质量验收不受影响——污染只伤 tapdump 数据产品,traj log/gsm8k 分数都还有效;但蒸馏 v3 的数据源现在是 tagged 重采腿。**
+
+**运行中引擎进程无重载**:tagged 腿启动时 servepool 重新 spawn,自然用新二进制。

@@ -4166,7 +4166,13 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         }
         if (tapdump_fp) {
             for (int row=0; row<M; ++row) {
-                const int pos=step.pos[row];
+                // slot tagging (2026-12-05): parallel slots interleave rows in one stream,
+                // and untagged rows made sequence reconstruction impossible (the pos-rewind
+                // invariant only holds PER SLOT — harvest gsm8k_n300/math500_n200 proved it:
+                // 65971 phantom fragments, 0 windows). Encode slot in bits 24-31 of the
+                // pos field: positions stay under 2^24 (16.7M >> 8K ctx), row byte layout
+                // unchanged, old single-slot streams decode as slot 0 identically.
+                const int pos=(step.pos[row] & 0xFFFFFF) | ((step.slot_ids[row] & 0xFF) << 24);
                 const int32_t tok = step.tok_ids[row];
                 std::fwrite(&pos, sizeof(int), 1, tapdump_fp);
                 std::fwrite(&tok, sizeof(int32_t), 1, tapdump_fp);
