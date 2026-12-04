@@ -343,7 +343,7 @@ def main():
         for root in roots:
             try:
                 out = _sp.run(['grep', '-rhoE', r'(INK|STRATA_INK)_[A-Z0-9_]+', root],
-                              capture_output=True, text=True, timeout=30, cwd=HOME).stdout
+                              capture_output=True, text=True, timeout=30, cwd=f'{HOME}/strata-fork').stdout
                 names.update(x for x in out.split() if len(x) > 4)
             except Exception:
                 pass
