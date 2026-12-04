@@ -8143,3 +8143,13 @@ arch 适配(engram 冷启动 → ctrlgate/loopgate A/B → latentmoe)> infra(D-c
 - **arXiv 2611.44305 KV Replay 判 A-**:跨迭代复用 KV 而非每 pass 重算,与 LoomKV 压缩不同机制。正确性条件(迭代间 hidden 变化使旧 KV 失效?)待精读核实。
 - **GLM-5.4 权重仍未开源**(z.ai 官方 safety hardening 口径),但架构细节有料:三明治拓扑(26+28×2+24 非均匀)、loop-2 SWA+attention residual、**loop-1 的 sparse expert indices 被 loop-2 复用**——跨 pass 路由复用与我们 expert traffic 线直接同构,不需要等权重开源,作为迁移假设检验的候选设计输入登记(改语义需质量门,排队实验)。
 - B 级:LoopSpec(2607.15966,系统层对照基线)、RKV(无损压缩)、BasinKV(prefetch 调度思想)、UniSpec。Metal 社区无新突破;Tokspur 标志 DFlash2 生态进第三个引擎。
+
+## 2026-12-05 04:55 — MoLT-R depth-KV 适配设计完成(Fermat)——三个前提纠正改变账目(leader 日志)
+
+详版 `research/molt-r-depthkv-design.md`(210 行,含因果性手写证明与实现 monkey-patch 方案)。关键修正,全部影响后续决策:
+
+1. **Inkling 是 3 passes 不是 2**(HF config num_passes=3,strata "core [6,18) x 3 passes";loop core = 物理层 6..17 的 12 层)。MoLT 论文全部实验 N=2,我们是更 hard 的 setting——诊断价值更大但也更无现成证据。此前会话中所有"2-pass"表述以此为准更正。
+2. **论文的 ×N KV 代价对 Inkling 不成立**:Inkling baseline 本就每 pass 独立 KV cache;depth-KV 只读同 token 位置、属瞬态对象,持久增量仅 ~147KB/token ring,净增 decode 成本 <1-2%。**真正的成本是 Metal 工程量,不是内存**——这把 MoLT-R 从"内存代价换质量"重新定性为"几乎零推理成本的质量实验"。
+3. **"零新增参数"≠零训练参数**:论文无冻结 backbone 冷启动证据,这正是实验要产出的新知识。
+
+技术要点:Inkling 无 RoPE(学习式相对偏置,distance-0 天然兼容,比 RoPE 更顺);depth 键必须在 conv+norm 之后取;因果安全有手写证明+强制截断校验(位置 T 后对随机化,T 处 logits 必须位级一致,先于一切训练)。路线:D0 零成本 plug-in 探针(0.5h)→ C 臂 288 个 depth 偏置标量+冻结 backbone(6M tokens,单 rollout,吞吐 2× ctrlgate)→ 条件 D 臂解冻 qkv o 用 Muon(AdamW 管标量、Muon 管矩阵)。**验收门:gsm8k strict ≥ ctrlgate +2pp;平手即保留 ctrlgate 轻量路线;全失败判稀释假说不成立、反向强化补丁派**——三种结局都有明确后续,不是开放式烧钱。
