@@ -40,13 +40,13 @@
 - **后果**：训练时 draft attention 的 ctx 里总有最相关的一行(anchor 位置，SWA 层还是 rope 距离最近的 key);生产时该行**确定性缺失**。每个 decode 草稿都在训练分布外运行，且缺失的恰好是条件信息最强的一行。[推断：pos1 崩塌的可信主贡献者之一]
 - **修法(零引擎改动)**:`Cs = [a_+1]` → `Cs = [a_]`,ctx 只取 `taps[w_, :a_]`,ctx rope 位置同步截断。引擎侧无需也无法"补上"anchor 行。
 
-### 2.2 [BLOCKER] f_rnn 取错行：生产喂的是"链尾草稿行"的 f_rnn，而非 anchor 行
+### 2.2 [BLOCKER] f_rnn 行选择三方全错位：vendor 语义 = apos-1(最后已提交行),我方引擎写链尾草稿行,v1 训练用 anchor 行
 
-- **vendor**:`rows = hidden_states[(ends - 1)]`,`ends` = 最后 valid 行 = anchor(inkling2/speculator.py:57)——f_rnn 取 anchor 行的 mix(row3)。[原文]
-- **训练**:anchor_taps = `tt4[bi, Cs[bi]-1]`,Cs-1 = a_ = anchor 行——一致。[原文]
-- **我方引擎**:`run_graph` 尾部 `if (step.capture_taps && use_dspark && !is_tree)` 对**所有 M 行**循环覆写 `dsp_frnn_slot`(ink_metal_runner.h:4228-4233)。verify 批的行序是 row0=anchor、row1..7=链上草稿 token,**最后写入的是 row M-1(链尾草稿行)的 f_rnn**。下一周期草稿读到的 f_rnn 因此是"上一个草稿链尾 token"的上下文——该 token 多数时候已被拒绝、从未成为真实序列的一部分。[原文+推断]
-- **注意注释自我泄露**:`dsp_frnn_slot // latest committed f_rnn (for pos = apos - 1)`(ink_metal_runner.h:263)——设计意图是 committed 位置，实现却写入了未 commit 的草稿行。这是意图/实现不符的 bug，不是设计选择。
-- **修法(引擎小改，bitwise 影响面=草稿链，verify 语义不变)**:frnn 更新只取 row0(anchor)或在 accept 解析后按 committed 前缀末行回放写入(`dsp_frnn_tmp` 每行都在，行索引已知)。列入 wave53 P1 修复项，需 leader 决策是否进 binswap 序列。
+勘误(2026-12-04 v2 管线编写时复核):本节初版把 vendor 语义误述为"anchor 行"。严格推演 `prepare_context_anchor`(inkling2/speculator.py:52-58)后正确结论是：
+- **vendor**:`ends = query_start_loc[i+1] - num_rejected`,`rows = hidden_states[ends - 1]`——最后 valid **输入行** = anchor 输入行 + 被接受草稿行中的最后一行 = **最后已提交 token(apos-1)** 的特征。引擎 buffer 注释 "for pos = apos - 1"(ink_metal_runner.h:263)与之一致，是同一契约。[原文]
+- **我方引擎**:`run_graph` 尾部 `if (step.capture_taps && use_dspark && !is_tree)` 对**所有 M 行**循环覆写 `dsp_frnn_slot`(ink_metal_runner.h:4228-4233)。verify 批的行序是 row0=anchor、row1..7=链上草稿 token,**最后写入的是 row M-1(链尾草稿行)的 f_rnn**——只在全接受时恰好等于正确行；部分接受时是未 commit 的拒绝行，纯粹错误。[原文+推断]
+- **v1 训练**:anchor_taps = `tt4[bi, Cs[bi]-1]`,v1 Cs-1 = a_ = **anchor 行(apos)**——比正确值(apos-1)偏 +1,是数据侧第四个错位(初版漏报，v2 管线已修:gather 行 clens-1 = a_-1)。
+- **修法**：引擎侧 accept 解析后按 committed 前缀末行(row index = n_accepted,row0 为 anchor 输入行)回放写入 `dsp_frnn_slot`(`dsp_frnn_tmp` 每行都在,行索引已知);训练侧已随 v2 修复。引擎改动列入 wave53 P1，需 leader 决策是否进 binswap 序列。
 
 ### 2.3 [HIGH] 训练 ctx 变长无 attention mask：尾部 zero-tap 行以满分注意力权重参与
 
@@ -110,7 +110,7 @@ sq10.strata manifest `mtp_config.target_layer_ids = [5,23,41,48]`(直读 section
 ## 5. 修复建议(按杠杆排序，全部留给 leader 决策)
 
 1. **重训数据管线修复(零引擎改动，纯 payload)**:ctx 去 anchor 行(Cs=a_)+ 变长 padding mask + 训练稳定化(batch≥16 或梯度累积、lr warmup/衰减、loss 监控早停)。这是 acceptance 修复的第一杠杆——现有 mtp_ft 是在三个结构性错误上训练的，继续迭代它是浪费 Kaggle 配额。
-2. **f_rnn 行选择修复(引擎小改)**:verify 后按 committed 前缀末行写 dsp_frnn_slot(行索引在 accept 解析后已知)。bitwise 影响面限于草稿链，verify/输出流不变。进 binswap 序列需 leader 排期。
+2. **f_rnn 行选择修复(引擎小改)**:verify 后按 committed 前缀末行(row index = n_accepted)写 dsp_frnn_slot。bitwise 影响面限于草稿链，verify/输出流不变。进 binswap 序列需 leader 排期。训练侧对应错位已随 dspark_distill_v2 修复(见 §2.2 勘误)。
 3. **rope 对齐决策(引擎小改，P0 前置)**:draft query rope 从 apos+b 改 (apos+1)+b 以匹配 vendor——改动后我方自训权重需同步重训(训练 harness 同改),或保持 apos 但 P0 实验必须双臂对照。**不应静默改，需 leader 裁决。**
 4. 量化面(meff/unembed)暂不动作——2% 量级二阶项，等前三项落地后复测再定。
 
