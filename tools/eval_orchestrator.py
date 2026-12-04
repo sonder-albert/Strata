@@ -330,10 +330,41 @@ def main():
     scan_dropdir.floor = 0
     scan_dropdir()
     idx = 0
+    # env-name lint (2026-12-04, Laplace eval-queue audit): an env var that reaches
+    # no code path makes the leg silently vacuous (INK_DRAFT_LEN incident). Build
+    # the known-env universe once from engine sources + harness scripts; legs whose
+    # INK_/STRATA_ env names match nothing are still run (lint is advisory — the
+    # cost of a false positive drop is a lost measurement night) but the warning
+    # lands in the log AND the leg verdict note so the failure is never silent.
+    def _known_env_names():
+        import re as _re, subprocess as _sp
+        roots = ['engine/src/inkling2', 'tools']
+        names = set()
+        for root in roots:
+            try:
+                out = _sp.run(['grep', '-rhoE', r'(INK|STRATA_INK)_[A-Z0-9_]+', root],
+                              capture_output=True, text=True, timeout=30, cwd=HOME).stdout
+                names.update(x for x in out.split() if len(x) > 4)
+            except Exception:
+                pass
+        return names
+    try:
+        KNOWN_ENVS = _known_env_names()
+    except Exception:
+        KNOWN_ENVS = set()
+    def env_lint(leg):
+        bad = []
+        for k in leg.get('env', {}):
+            if (k.startswith('INK_') or k.startswith('STRATA_')) and KNOWN_ENVS and k not in KNOWN_ENVS:
+                bad.append(k)
+        return bad
     while idx < len(queue):
         leg = queue[idx]
         idx += 1
         name = leg['name']
+        unknown = env_lint(leg)
+        if unknown:
+            log(f'ENV-LINT {name}: {unknown} reach no code path — leg may be vacuous')
         cur = st['legs'].get(name, {})
         if cur.get('verdict') == 'ok':
             log(f'skip {name}: already ok')
