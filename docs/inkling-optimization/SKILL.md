@@ -8060,3 +8060,24 @@ margin 探针两轮空转(solo+p4 均 0 行)根因:**verrow 只在 merged verify
 
 ### 交叉核对后的方向优先级(不变,证据加强)
 arch 适配(engram 冷启动 → ctrlgate/loopgate A/B → latentmoe)> infra(D-cut → single-sync 气泡量化 → verify MMA)> draft 对齐(dspark-distill v2 先行,Floodgates 关闭)。训练统一 muon 系的长期目标不变;Tinker Prime 复刻(AdamW)是独立 productize 线。
+
+## 2026-12-05 02:35 — wave61 综述入库:LoomKV 关闭、HeadStart/LOON 进 mechanism-read、varloop 因果链确认(leader 日志)
+
+### LoomKV(2611.32954)— 评级 C,无行动项(用户点名的 KV 压缩思路已回答)
+- 纯**序列方向** per-(层×头) 3-bit 高字节压缩,零深度方向利用——与我们的跨-pass 冗余严格正交但互不占用收益。对 fp8 只有 0.85-0.87×(1.15-1.18× 边际),而我们 fp8 KV 已落地;M1 统一内存无 tier 场景;decode 是 weight-bound,KV 流量占比个位数百分比。**不投**。用户提到的 "1.4× tiers" 是外存层级 serving 场景的 goodput,不适用于单机 decode。
+
+### HeadStart(2612.06227)— 评级 A,DFlash2-v2 design input 候选
+- verifier 中间表示 probe 预测首个拒绝位置+纠正 token,frozen drafter 在 verify 结束前沿多种 outcome 并行准备 continuation,DSpark +44pp/DFlash +54pp(H200,lossless)。**这就是我们 parallel-spec 审计里 draft-verify 串行化问题的另一半的直接证据**。已派 mechanism-read(Peirce),重点:batch=1 收益是否保持、与 INK_SPEC_DEFER_REPAIR 的冲突/互补、merged chain verify 映射。
+
+### LOON(2612.05572)— 评级 A-,同 batch mechanism-read
+- training-free loop self-spec(NPU)1.31-3.94×。StepPack(step-oriented batching 共享投影权重块)与 M1 Max 小块 GEMM weight-streaming 同构;TileCheck(输出投影空闲行内嵌提前校验)对 repair forward 串行化有直接启发。**注意检验点:其 training-free self-spec 的 draft 来源是否依赖 varloop/all-depth-trained 模型——若是,与我们 fg-probe h1=0.115 CLOSED 判决不矛盾(不同模型前提),移植时只取工程机制不取 self-spec 前提。**
+
+### varloop KV 共享因果链(三篇引文核实完毕,判决不变)
+- Huginn(2502.05171) zero-shot KV sharing 是 varloop 收敛的 emergent property;Rethinking-at-Fixed-Points(2610.06833) 诊断 fixed-depth 训练打破共享;BeNice!(2610.31633) post-training 修复(+31.4% hit rate)。**Inkling fixed-3-pass 不可零训练共享 KV,vllm 拒绝 fixed-loop checkpoint 正确,我们 LCS/BeNice 式 post-training 路线判决不变**。跨-pass KV 冗余集中 global-K 的既有测量与该因果链自洽。
+
+### 其他入库要点
+- LoopD(2612.03418):diffusion drafter for looped LM,记为 DFlash2-v2 备选,无动作(Floodgates 已 CLOSED,LoopD 共享其浅 loop 前提,优先级更低)。
+- SealKV(2612.02036):trellis-coded KV 量化 offset-subtraction 技巧,待 SRFT 落地后评估叠加。
+- harness-hub pi adapter:Terminal-Bench +12.7pp 的公开 Inkling coding-agent GRPO adapter,agent 线现成 baseline(UltraTerminal 数据集 + TRL async-grpo 配方),当前训练线聚焦数学推理,agent 线排队在后。
+- Draftfit(jayyun98):自定义 workload DFlash2 draft 训练工具链,与 dflash2-distill-v2 的 Budget-Drafter 校准需求互补,repo 已登记。
+- GLM-5.4:权重未开源,PreTrainBench 的 glm-5.4-seed 是从零训练的 1.85B bench 模型非复现——线索关闭,等正式开源。
