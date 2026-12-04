@@ -8194,3 +8194,13 @@ Mill 交付:新文件 `ink_timeline.h`(frame 模型,tl_run_graph 包装器自动
 **处置**:被污染的 10.6GB tapdump 移入 `distill-windows-out/quarantine/`;math500 腿直接杀死(再跑 90min 只产垃圾);队列手术(唯一授权姿势:改持久化快照+重启 orchestrator):毒腿移除,带标记重采腿(`53-harvest-tagged`)插到位置 1-2 紧随当前腿,prio 39。代价:run12-gsm8k 腿重启损失 ~1min。**注意:bench 质量验收不受影响——污染只伤 tapdump 数据产品,traj log/gsm8k 分数都还有效;但蒸馏 v3 的数据源现在是 tagged 重采腿。**
 
 **运行中引擎进程无重载**:tagged 腿启动时 servepool 重新 spawn,自然用新二进制。
+
+## 2026-12-05 07:00 — GLM-5.4 一手核查:技术报告未发布但官方博客改写三个判断(Copernicus,leader 日志)
+
+详版 `research/glm54-techreport-audit.md`(arXiv 无 GLM-5.4 报告;网传编号 2511.14230 是阿拉伯语 GEC 论文,alphaXiv 脏数据;一手 = z.ai 2026-11-23 官方技术博客 + arXiv 2602.15763 GLM-5 基座报告)。三个判断被改写:
+
+1. **"attention residual"在 GLM 一手来源中不存在**——是 Inkling 术语跨模型误植,从情报库降级为噪声。GLM 实际的迭代交接是 **Gated Progressive Updates**:per-token/per-iteration 独立门控按比例写回残差流,pass-1 保守小写、pass-2 全开,**难 token 第一遍写得更激进**(emergent,与 LoopCD 难度感知同向)。**这直接改变 ctrlgate 论证格局: ctrlgate 路线从此有了 750B 生产级先例背书(极简门控解决跨迭代稳定性),不再是"补丁派 vs MoLA 接口替换派"的无援一方**——审计建议 attn_res/ctrlgate 实验矩阵加一臂"极简 per-token 门控"对照。
+2. **index 复用最终定性:复用的是 DSA indexer 的 top-k attention 索引**(零开销、官方称几乎无损)。昨日"对 Inkling 先天不适用"**过于悲观**——准确说法是 Inkling 还没有 indexer,**SWA→DSA 一旦落地该优化免费获得**。GLM-5 报告支撑:dense→DSA 仅 20B tokens 适应成本、算力降 1.5-2×(注意 Inkling 是 GQA 非 MLA 基座,数字不可直接搬)。
+3. **yoco-prefill 获最强一手背书**:GLM-5.4 混合 KV cache(loop-2 复用 loop-1 稀疏 KV + 自留滑窗新 KV,允许同位置重叠)与 yoco 式跨 pass 共享同构,已在 1M ctx/750B 生产部署。两个可直接移植的设计点:重叠容忍(模型自己学怎么用,不需复杂去重)、滑窗作为新信息通道(额外 loop 的 KV 代价 ≈ 一个滑窗而非全量——**我们 3-pass KV 预算应按此重估**)。
+
+情报纪律更新:GLM-5.4 权重/报告未发布前,一切架构细节以 z.ai 官方一手为准;"三明治 26+28×2+24"数字自相矛盾判为未证实存疑。权重开源后闭环清单:三明治切分、滑窗大小、门控参数化。
