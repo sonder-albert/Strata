@@ -7808,3 +7808,30 @@ kaggle-seq screen 压轨 distill-v2 第一推(selftest 全绿、数据集挂载�
 ### math500 run10-step12: 92.8%(464/500, 61min, 38 tok/s)
 - L1 43/43、L2 90/90、L3 103/105、L4 115/128、L5 113/134——难度梯度健康,无格式崩塌。
 - 参照系注记:math500-full base(12-03 出分)是 gen4096/temp0 口径,本次 temp0.6+chat0.9 口径,跨口径不可直接对比;report_table_fill 的表内同口径才可比。
+
+
+## 2026-12-04 19:45 — byteident 门未过 + math500 run11 L5 回归 + wave58 入库(leader 日志)
+
+### byteident-spec-onoff-fixedengine:FAIL(5/8 请求发散)
+- 修复后引擎(06e1cc1b2,二进制 18:22 重建)spec-on vs spec-off 同权重(sq10.strata)贪婪流:**byte_identity=false**,发散点 first_diff 116-414 深度,非浅层立即发散。
+- 发散深度模式符合"偶发 argmax near-tie 或残存 rollback 破坏"两类假设。区分用二分腿:**35-byteident-solo.json(parallel=1)已投放**——若单槽字节一致,病灶在 merged multi-slot 组合索引(m_star/ring 跨槽捕获);若单槽也发散,病灶在单槽 verify/rollback 路径本身。
+- 重要含义:并行主流 bench(mmlu/ifeval/gsm8k 系,parallel=4 混合流量)受 spec 路径数值影响,**ENGINE-FAULTY 关闭前的主流 bench 分数带条件性有效**(spec 无损语义下质量数仍有效,但若 rollback 破坏实锤则需复测)。
+
+### math500 run11-step16:79.6% vs run10-step12:92.8%(同口径 temp0.6+chat0.9)
+- run11 L5 68/134 vs run10 113/134——最难档塌方是缺口主体;L1 43/43 相同。
+- 注意:两条腿都用**修复前引擎**(spec-on 参与 eval)+ byteident 失败背景下数字解读需谨慎;先不判 run11 死刑,修复验收后重测一轮 math500 才能定 run12 换不换发布候选。
+- 时间对比:run11 1612s vs run10 3656s——run11 思考显著变短(与 GLM-5.4 "loop 换隐式深度"趋势同向),但 L5 是否因思考缩短而失分需 case 级检查(排队延后)。
+
+### wave58(Copernicus)入库要点
+- GLM damp-gate 无训练配方公开(β init/正则/MuonClip 均无);**ctrlgate payload 不要移植 GLM residual-write damping(Form B)**,Inkling MessageGate 在 hidden/message mixing 表面;若未来动态化走 Form A(现有 rank-64 gate MLP 上加 per-(loop,pass,gate) channel gain,0-37k 参数)。当前顺序:修 dead supervision → wave52 READOUT 探针 → 再谈动态化。
+- p1-weight 0.25(1:3)在 U-MoLT loop-forcing 趋势带内但无最优证明;**当前 ctrlgate surface 上此权重无有效梯度路径,调参为空操作**——12-05 quota reset 后在 grad-witnessed surface 跑 {0, 0.25, 0.5} MVE-0。
+- 新文献入口(12-02→12-03):Final-Loop Mixtures 2612.04683(末 loop 双跑+learned gate 混合,ctrlgate 家族);DLA 2612.02990(跨 loop mean+contrast codes,resident memory -23.5%,pass-skip/KV);Bi-Grained self-spec 2612.05672 + Budget-Drafter 2612.04869(dflash2-distill-v2 校准入口)。
+- 详细版:~/dageno-modelbench/research/wave58-training-side-2026-12-04.md。
+
+### Kaggle 产物管道修复
+- `kaggle kernels output` CLI 下载在代理下反复 IncompleteRead(480/636MB 卡死两轮);改 REST 直签 URL+Range 断点续传(/tmp/kf_fetch.py,screen kffetch),mtp_ft.safetensors(635.8MB)拉取中。
+- kernel 日志确认训练真实完成:3000 步,loss 2-4 波动收敛,`[done] wrote mtp_ft.safetensors`——after-eval(dspark_accept_eval.py --mtp mtp_ft)在下载完成后本地 CPU 跑,对照 before acc/pos [0.42,0.33,0.24,...](n=600)。
+
+### 魔搭实例:API 确认三实例全 Stopped(用户手动启动未生效或又掉线)
+- 用新鲜解密 cookie 直查 `/api/v1/notebooks/all?Channel=dsw&Paged=true`:V100 实例 dsw-hqr153qa28muwrr447 Status=Stopped,IsActive=false,RemainingTime=0。
+- 结论:用户点击"启动"没有成功拉起,或拉起后又被平台回收。启动按钮有验证码,vigil 无法自动。**人工阻塞保持**:需要在 web console 确认实例真状态;若平台频繁回收,考虑改用 CLI/SDK 建 Pipeline 任务绕开 notebook 保活问题。

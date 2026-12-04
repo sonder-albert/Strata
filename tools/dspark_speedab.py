@@ -117,6 +117,7 @@ def main():
     ap.add_argument('--b-env', default='', help='comma-separated KEY=VAL pairs for leg B')
     ap.add_argument('--a-draft', default='on', help='draft mode for leg A (on/off)')
     ap.add_argument('--b-draft', default='on', help='draft mode for leg B (on/off)')
+    ap.add_argument('--parallel', type=int, default=4, help='serve slots per leg (1 isolates merged-verify composition)')
     args = ap.parse_args()
     def parse_env(s):
         out = {}
@@ -132,7 +133,7 @@ def main():
         # transient startup contention (parallel queue legs racing the same GPU) can
         # cost the first READY window; one retry after a settle beats a vacuous INVALID.
         for attempt in range(2):
-            r = run_pack(model, prompts, extra_env=env_kv, draft=draft)
+            r = run_pack(model, prompts, parallel=args.parallel, extra_env=env_kv, draft=draft)
             if r:
                 return r
             print(f'{label} no-ready attempt {attempt + 1}; settling 45s before retry', flush=True)
