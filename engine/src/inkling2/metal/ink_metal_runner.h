@@ -181,6 +181,18 @@ struct InkMetalRunner {
     mtl::Pipeline p_lb_gemv_a, p_lb_gate_delta, p_lb_pre_a, p_lb_pre_b;
 
     mtl::Pipeline p_dsp_mix, p_dsp_ctx_kv, p_dsp_ctx_kv_tree, p_dsp_ctx_kv_tree_commit, p_dsp_init_bf16, p_dsp_init_q8;
+    // INK_DSPARK_ROPE_PLUS1=1 (research/dspark-rope-alignment-design.md): shift the draft-block
+    // q/k rope base position by +1, matching the vendor fill-in/anchor-first convention
+    // ([apos+1..apos+8] output-side numbering vs our [apos..apos+7] input-side). Official mtp
+    // weights are only valid in the vendor convention; distilled weights in ours. Default OFF:
+    // bias 0 keeps every path bitwise-identical to pre-switch behavior (merge gate: mock 82/82).
+    // Host-side bias is exactly equivalent to a kernel change — dspark_qk_norm_rope only reads
+    // one scalar apos. Attention dispatches keep the raw anchor_pos: theirs is window-index
+    // semantics, not rope. CPU/CUDA get the same switch for cross-backend consistency.
+    static inline int dsp_rope_bias() {
+        static const int b = std::getenv("INK_DSPARK_ROPE_PLUS1") ? 1 : 0;
+        return b;
+    }
     mtl::Pipeline p_dsp_qk_rope, p_dsp_attn, p_dsp_swiglu;
     mtl::Pipeline p_dsp_mjoint_bf16, p_dsp_mjoint_q8, p_dsp_mjoint_tree_bf16, p_dsp_mjoint_tree_q8, p_dsp_mrnn, p_dsp_mrnn_tree, p_dsp_add_bias;
     mtl::Pipeline p_dsp_comb_s1, p_dsp_comb_s2;
@@ -4384,11 +4396,11 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 int nh = 24, nkv = 8;
                 mtl::Dispatch dq; dq.p = &p_dsp_qk_rope; dq.grid[0] = 8; dq.grid[1] = 24; dq.tg[0] = 128;
                 dq.args = {mtl::Arg::B(bd_q), mod->dw(lp + ".self_attn.q_norm.weight"),
-                           mtl::Arg::V(nh), mtl::Arg::V(anchor_pos), mtl::Arg::V(c.dspark_rope_theta)};
+                           mtl::Arg::V(nh), mtl::Arg::V(anchor_pos + dsp_rope_bias()), mtl::Arg::V(c.dspark_rope_theta)};
                 ds.push_back(std::move(dq));
                 mtl::Dispatch dk; dk.barrier = false; dk.p = &p_dsp_qk_rope; dk.grid[0] = 8; dk.grid[1] = 8; dk.tg[0] = 128;
                 dk.args = {mtl::Arg::B(bd_k), mod->dw(lp + ".self_attn.k_norm.weight"),
-                           mtl::Arg::V(nkv), mtl::Arg::V(anchor_pos), mtl::Arg::V(c.dspark_rope_theta)};
+                           mtl::Arg::V(nkv), mtl::Arg::V(anchor_pos + dsp_rope_bias()), mtl::Arg::V(c.dspark_rope_theta)};
                 ds.push_back(std::move(dk));
             }
             {
@@ -4702,11 +4714,11 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 int nh = 24, nkv = 8;
                 mtl::Dispatch dq; dq.p = &p_dsp_qk_rope; dq.grid[0] = 8; dq.grid[1] = 24; dq.tg[0] = 128;
                 dq.args = {mtl::Arg::B(bd_q), mod->dw(lp + ".self_attn.q_norm.weight"),
-                           mtl::Arg::V(nh), mtl::Arg::V(anchor_pos), mtl::Arg::V(c.dspark_rope_theta)};
+                           mtl::Arg::V(nh), mtl::Arg::V(anchor_pos + dsp_rope_bias()), mtl::Arg::V(c.dspark_rope_theta)};
                 ds.push_back(std::move(dq));
                 mtl::Dispatch dk; dk.barrier = false; dk.p = &p_dsp_qk_rope; dk.grid[0] = 8; dk.grid[1] = 8; dk.tg[0] = 128;
                 dk.args = {mtl::Arg::B(bd_k), mod->dw(lp + ".self_attn.k_norm.weight"),
-                           mtl::Arg::V(nkv), mtl::Arg::V(anchor_pos), mtl::Arg::V(c.dspark_rope_theta)};
+                           mtl::Arg::V(nkv), mtl::Arg::V(anchor_pos + dsp_rope_bias()), mtl::Arg::V(c.dspark_rope_theta)};
                 ds.push_back(std::move(dk));
             }
             {
@@ -5078,11 +5090,11 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 int nh = 24, nkv = 8;
                 mtl::Dispatch dq; dq.p = &p_dsp_qk_rope; dq.grid[0] = 8; dq.grid[1] = 24; dq.tg[0] = 128;
                 dq.args = {mtl::Arg::B(bd_q), mod->dw(lp + ".self_attn.q_norm.weight"),
-                           mtl::Arg::V(nh), mtl::Arg::V(anchor_pos), mtl::Arg::V(c.dspark_rope_theta)};
+                           mtl::Arg::V(nh), mtl::Arg::V(anchor_pos + dsp_rope_bias()), mtl::Arg::V(c.dspark_rope_theta)};
                 ds.push_back(std::move(dq));
                 mtl::Dispatch dk; dk.barrier = false; dk.p = &p_dsp_qk_rope; dk.grid[0] = 8; dk.grid[1] = 8; dk.tg[0] = 128;
                 dk.args = {mtl::Arg::B(bd_k), mod->dw(lp + ".self_attn.k_norm.weight"),
-                           mtl::Arg::V(nkv), mtl::Arg::V(anchor_pos), mtl::Arg::V(c.dspark_rope_theta)};
+                           mtl::Arg::V(nkv), mtl::Arg::V(anchor_pos + dsp_rope_bias()), mtl::Arg::V(c.dspark_rope_theta)};
                 ds.push_back(std::move(dk));
             }
             {

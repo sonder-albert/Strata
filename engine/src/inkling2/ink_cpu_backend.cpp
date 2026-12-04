@@ -1102,8 +1102,10 @@ public:
             for (int i = 0; i < B; ++i) {
                 for (int hh = 0; hh < H; ++hh) rms_norm_f32(q.data() + (i * H + hh) * hd, qnw, q.data() + (i * H + hh) * hd, hd, dspark_cfg_.rms_eps);
                 for (int kh = 0; kh < KV; ++kh) rms_norm_f32(kd.data() + (i * KV + kh) * hd, knw, kd.data() + (i * KV + kh) * hd, hd, dspark_cfg_.rms_eps);
-                apply_half_rope_vec(q.data() + i * q_dim, H, hd, anchor_pos + i, dspark_cfg_.rope_theta);
-                apply_half_rope_vec(kd.data() + i * kv_dim, KV, hd, anchor_pos + i, dspark_cfg_.rope_theta);
+                // INK_DSPARK_ROPE_PLUS1: same experiment switch as the Metal runner (vendor convention).
+                static const int dsp_bias = std::getenv("INK_DSPARK_ROPE_PLUS1") ? 1 : 0;
+                apply_half_rope_vec(q.data() + i * q_dim, H, hd, anchor_pos + dsp_bias + i, dspark_cfg_.rope_theta);
+                apply_half_rope_vec(kd.data() + i * kv_dim, KV, hd, anchor_pos + dsp_bias + i, dspark_cfg_.rope_theta);
             }
 
             const int c0 = dspark_cfg_.is_swa[il] ? std::max(0, anchor_pos - dspark_cfg_.swa_win + 1) : 0;
