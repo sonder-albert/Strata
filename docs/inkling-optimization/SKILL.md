@@ -8204,3 +8204,7 @@ Mill 交付:新文件 `ink_timeline.h`(frame 模型,tl_run_graph 包装器自动
 3. **yoco-prefill 获最强一手背书**:GLM-5.4 混合 KV cache(loop-2 复用 loop-1 稀疏 KV + 自留滑窗新 KV,允许同位置重叠)与 yoco 式跨 pass 共享同构,已在 1M ctx/750B 生产部署。两个可直接移植的设计点:重叠容忍(模型自己学怎么用,不需复杂去重)、滑窗作为新信息通道(额外 loop 的 KV 代价 ≈ 一个滑窗而非全量——**我们 3-pass KV 预算应按此重估**)。
 
 情报纪律更新:GLM-5.4 权重/报告未发布前,一切架构细节以 z.ai 官方一手为准;"三明治 26+28×2+24"数字自相矛盾判为未证实存疑。权重开源后闭环清单:三明治切分、滑窗大小、门控参数化。
+
+## 2026-12-05 07:15 — run12-gsm8k 首腿出分: strict 94.0% cov 1.00(leader 日志)
+
+`run12-constraints-step16` gsm8k(n150, cov=1.00):**strict 94.0% / number 95.3%**,36.8 tok/s。对照:run11-step16 strict 94.7%、run10-step12 93.3%(同 protocol)。run12 在 gsm8k 上守住 run11 水平(差 0.7pp 在 n150 噪声内),**发布裁决等 ifeval/loopstress 两腿**——ifeval 才是 run11→run12 的判别场(termination pathology 修复目标)。prime-prod-step30 验收腿在队列位置 13 后。
