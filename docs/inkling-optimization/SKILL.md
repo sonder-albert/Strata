@@ -7752,3 +7752,32 @@ kaggle-seq screen 压轨 distill-v2 第一推(selftest 全绿、数据集挂载�
 
 ### 4. wave57 侦察入库(Rawls):Floodgates CLOSED 判决强化
 论文无 training-free mask 行对照(其免训练测量是当前位 agreement 非跨位外推);成功依赖 all-depth supervision——Inkling fixed-3-pass 结构上不存在,rank-64 LoRA 能否替代预训练压力零证据。7.5× 只在 32-loop+E=24 口径(24 个额外 pass),对 R=3 Inkling 结构不可达。GLM-5.4 Damp Gate 方程拿到(标量阻尼门 x₁=x₀+β(h₁−x₀)),loopgate 若动态化,旗舰验证形态是标量阻尼而非向量 forget/message 对。
+
+## 2026-12-04 18:20 — ENGINE-FAULTY 根因修复落地(Hume)+CI lint 修复+磁盘画像(leader 日志)
+
+### 引擎修复(06e1cc1b2,已推送;mock 84/84;真机二进制已重建)
+- **破口定性修正**:真正的 ENGINE-FAULTY 不是 f_rnn 错行本身,而是 rollback 机制——`forward_batch_argmax`(greedy 生产默认)与 `forward_batch_cand` 主 serve 路径**从不记录 verify ring/ver_rows**。P0 三臂全是 greedy T0 → 每次 partial-accept 的 rollback 要么读陈旧 ver_rows_(置位后从不复位)的脏 token 重放,要么落到 pre-verify 快照丢光已接受 token 的 conv 贡献。committed-prefix 纯函数被破坏 → byte_identity 35/58/163 分叉 + trunk 轨迹污染 → tap 特征劣化 → acceptance 双崩塌。**统一解释两类证据**。
+- **f_rnn 语义裁决(vendor hidden_states[ends-1]=apos-1)**:row i 输入=draft_ids[i-1];partial-accept committed 行=accepted-1(=ring-hit m_star);full-accept 尾行 nd 恰好正确——L4239 overwrite 是 decode/prefill/repair/full-accept 的唯一 commit 通道,保留。leader 早先的 M-2 推断错误已撤回,Hume 的 vendor 语义论证成立。
+- **修复形态**:`capture_verify_ring()` helper 三路径统一调用;rollback replay fallback 改 capture_taps=true(replay 行正是 committed 输入,顺带修 dsp_ctx);无新接口,serve 契约零变化。
+- **验收腿已投放**:`dflash2-p0-fixedengine-3arm`(prio 37,D0+O1 两臂)。判读框架:mean_step≥3.2 → ENGINE-CLEAN(draft 质量回归训练问题,切回 distill-v2 线);<2.6 → 引擎仍有病灶继续挖。**修复前 byte 发散应在修复后消失——这是 committed-prefix 契约的第一验收点**。
+- 残留风险(记录在案):32 行 ring 上限(生产 cap 16 不触发);CUDA/HIP merged verify 未审计(另立项)。
+
+### CI lint 四连修(0e939154c + d03afdcde,回应用户 PR-fail 邮件)
+- 邮件时间戳 12:07-13:28 与 11-29 commit 精确吻合——是旧推送突发的通知,非当日新失败。fork CI 自 11-30 起完全停发 run(API 无解,疑 Actions 配额/审批),上游 PR #7458 mergeable_state=unstable 同源(head 零 check runs),均非代码问题。
+- 修复:(1)metal shader 7处 `bgp[64+(j>>3)]` 编译器不可寻址下标 → 先构成指针再索引,MSL 编译验证;(2)wave55 文档行首 `[实测,...]:中文` 被 markdown 解析为引用定义 → 括号内联化;(3)settings register 8 个新 env 变量补 status/owner;(4)**dot_x4_bench MSVC C2872——上游自带移植性 bug**(`type_info` 与 vcruntime 同名类歧义),命名空间限定修复。
+- 上游观察:Niko1221/Strata 现行 CI 绝大多数 run 状态 `action_required`(首贡献者审批制)——社区 PR 的 CI 证据在 reviewer 端也需要人工放行,提交 PR 时应在 body 预置本地验证证据(我们已这么做)。
+
+### Aquinas 单同步设计裁决(降级,文档已入库)
+- 1.41× 主件=verify MMA+group-tile MoE+draft Q8(v0.3.2/0.3.3),single-sync 本身仅 +1.6%(149.8→152.2)。teardown 归因错误已纠正。
+- 我方每 cycle 真正贵的串行化=**dsp_ctx repair forward**(M=1 trunk forward,摊薄 10-17% cycle)——架构税,只能由 INK_SPEC_DEFER_REPAIR/DFlash2 hidden-injection 复训治。
+- 排期:T4-P0 → D1/D2 kernel 几何 → T4-P1 double-buffer → 单同步最后(2-3天 bitwise 切片作 go/no-go,<+0.5% 即关闭方向)。
+
+### 磁盘画像(用户 20GB 告急的背景)
+- 根因不是 System Data:**dageno-modelbench = 423GB**,其中 .strata 文件 227GB(22 个)。系统卷数据面 836/926GB 95%。
+- hf-orig 19GB 是唯一天花板级必须保留(HF 官方源)。hf-unbound/hf-noloop-v2/hf-noloop-v2exact(各19GB)家族已判负/已转换,inksplash-weights 17GB 疑似冗余——候选清理 ~74GB,待用户确认(unbound 系"以后都用"的决策与 hf-unbound 原始权重去留是两条线:repack 后的 strata 才是生产资料)。
+- 待办:CompanyProjects 30GB(用户授权的 Aura 清理范围)未执行;微信/QQ 记录清理未执行(不可逆,需最后确认)。
+
+### Kaggle 点火链状态(Feynman 完成 payload 落地)
+- v2/engram/loopgate/ctrlgate 四个 payload 全部修补:npz 分片 cat 拼接、dataset 挂载优先、bf16 转换链删除(loopgate/ctrlgate;transformers 5.25.1 内置解量化直读)。selftest S1-S4 全 PASS 含真权重字节级验证。
+- 上传管道:dsparkcore ETA ~18:40(2.49GB,v2 关键路径)→ ckptbig 19.5GB ~23:40 → tables 31.7GB ~07:30。上行钉死 1.1MB/s。
+- 明早 08:00 人工步骤:ignite-0800.sh step0/1 → push 后 10min fetch 日志过死亡点(v2 看 [weights] load OK+step 20;engram 看 hit-rate gate+loss<7.3)。
