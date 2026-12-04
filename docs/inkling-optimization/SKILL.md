@@ -8212,3 +8212,15 @@ Mill 交付:新文件 `ink_timeline.h`(frame 模型,tl_run_graph 包装器自动
 ## 2026-12-05 07:45 — Sparrow 优化器核查:对 D 臂无意义,Muon 维持(Kuhn,leader 日志)
 
 详版 `research/sparrow-optimizer-audit.md`。判决:**depth-KV D 臂 qkvo 解冻继续用 Muon,不需要对照实验**——Sparrow(arXiv 2611.31513)对注意力 W_Q/K/V/O 的更新规则与 Muon **逐位相同**(只有谱约束),差异只在 SwiGLU W_g/W_v(行+谱双约束)和门控 W_a。换 Sparrow = 给同一算法换 import 名。实证规模仅 nanoGPT 字符级(4 层 d=128),仓库 10 天 0 star 无 license。落地要点更新:D 臂 Muon 实现必须带 Moonlight(2502.16982,5.7T tokens 级验证)的两件事——weight decay + update scale 校准;极分解求解器用 Polar Express。**重新开案时机**:engram/latentmoe 动 MLP(SwiGLU)解冻时、或社区独立复现出现时——届时单文件 drop-in 成本极低。engram/latentmoe 训练设计届时必须先读这份审计。
+
+## 2026-12-05 08:05 — yoco-prefill 设计定稿:pass-1 KV 复用+浅 pass prefill 是主线(Chandrasekhar,leader 日志)
+
+详版 `research/yoco-prefill-design.md`(153 行)。判决:**可落地形态 = "pass-1 KV 复用 + 浅 pass prefill"(候选 b),拓扑改造(c)不为 prefill 目标支付($5-15K/数周只买 decode 端 KV/长上下文议程)**。三条硬依据:
+
+1. **零训练下限已实测**:wave20 `INK_PREFILL_PASSES=1` gsm8k 74.7% vs 68.7% 不崩,2913-token TTFT 10.9s→7.4s(1.47×)——比所有论文外推都硬。
+2. **DeepSeek V4.1-Flash CED 机制扒清**(arXiv 2603.26313 一手):1.6-1.75× prefill 加速**不是 cross-attention 快,而是 SWA Bounded Replay 让 decoder prefill 合法跳过**;Inkling 对应物在深度维(pass-1 = encoder,pass-2/3 prompt 位置省略)。
+3. pass-2/3 在 prompt 位置的唯一必要产出是 KV——final hidden 直接浪费,消息通道 position-local 在 decode 前向内完整重算零贡献,**浅 prefill 不破坏 ctrlgate 门控对象本身**。
+
+事实纠正:global 层是物理层 5/11/17/23 共 4 层(loop 内 11/17),不是"层 11 一层";loop core 12 层中 10 层 SWA。收益结构:prefill 是 pass-count 游戏但**不是** decode 的 DRAM-bound 模型(§4 防照搬);(b) 独有收益 KV 内存 192→96KB/token 减半,GLM-5.4 750B 生产同构背书。
+
+**实验序(预注册)**:P1 零训练对照(pass1-KV-memcpy vs zero-KV vs baseline,gsm8k+NIAH,一次 queue)→ passskip bias 训练改 (b) 语义(手术"写零"改"memcpy",<50 行)→ 引擎别名化拿内存 → (c) 只在架构冻结议程重开。**自杀条款:若 zero-KV 下 gsm8k/长文档本来就不退化,适配训练线失去存在理由,直接跳纯内存工程。**P1 的 memcpy 臂引擎实现已派工(Peirce,`INK_PREFILL_KV_MODE`,env-gated);遗留风险前五条登记(长 prompt 退化分布/SWA 逐出/head 专精撕裂/conv 尾窗/fp8 口径)。
