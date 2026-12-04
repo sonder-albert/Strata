@@ -7617,3 +7617,25 @@ probe_results3.summary.json（12-02 落地，n_texts=6 留出集，engram_step11
 
 ### 4. run11 收割链自动化（Laplace，tinker-run8/run11_pipeline.py，selftest PASS）
 hidden-gate 判决是唯一质量门（trailing reward 退出选择）；候选集数据驱动不写死；内存门串行化；dropfile 原子化。**leader 决策已下**：(1) hidden-gate 全灭 → 写 `/tmp/run11_needs_human` 报警（采纳）；(2) 多 checkpoint 过门 → 只验收最后一个过门者（GPU 纪律）；(3) `--state-from` 12 不改（run11 保持预注册原样，run12 再改 4）。
+
+## 2026-12-04 14:30 — run11/run12 训练链收官 + MMA 死刑 + acceptance-gap 归因(leader 日志)
+
+### 1. MMA(INK_MOE_MMA)方向死刑,证据链闭合
+speedab 已暗示 0.8426(fuseon 更慢),质量腿今日收官坐实三线全输:strict 60.0% vs base33 65.3%(-5.3pp)、acc 73.3% vs 94.0%、tok/s 25.2 vs 40.0。**byte-identity 前提不成立,MMA adopt 死刑**;sparse 系 A/B(队列 #3-4)的判别价值不受影响(独立实现平面,门是配置内 byte-identity)。教训沉淀:速度 A/B 的"更快"或"更慢"都不足以证明质量无损——只有质量腿能戳破"提速假设无损"的幻觉。
+
+### 2. run11-step16 canonical 验收三件套出齐(发布候选 v1)
+gsm8k strict 94.7%(首次越过 93.67% 硬门)/ lenient 96% / ifeval strict 32.35%(vs run10-step12 32.0% 持平,H1 +8pp 未兑现,按证伪树归因合成约束多样性不足)/ loopstress 0/24、思考中位 token 441→256(-42%,无 brevity reward)。**参照系纪律**:run 系是 unbound-v3 谱系,与官方 sq10(gsm8k strict 65.3%)不可直接对比;ifeval 双毒格局(官方 26.2% vs unbound 18%)已被 run11 的 32.35% 打破——全线最强。
+
+### 3. run12 同链第二轮点火+收官(leader 裁决 base=run11-step16,单变量析因)
+预注册:H1 = ifeval strict ≥40.35%;+4~6pp → 第三轮任务模板扩充不判死;H4 过 H1 <+2pp → 数据路线关闭走架构分支,无第四轮数据扩充。Tinker free 通道(peft:65536:free)零成本,16/16 步约 90 分钟收官。hidden-gate 全程:step4 PASS(58/64, csat 99.4%)/ step8 FAIL(55)/ step12 FAIL(56)中段噪声 / **step16 PASS 全程最强(60/64 strict 不降反升 2 题, csat 97.8%)**——"release candidate = LAST passing checkpoint"协议发挥设计作用。收割链全自动闭环(下载→merge→pack→repack 10.38GB,零人工),验收三腿入队 prio-44。
+
+### 4. DSpark acceptance 差距归因(Turing,research/dspark-acceptance-gap-analysis.md)——infra 线路标重写
+- **拓扑不是差距来源**:vllm DSpark 与我方同族(block 并行+sequential Markov,chain N=7),2.088 vs 3.58 在同架构族内部。
+- **第一分流器排序**:draft 权重/tap provenance 未对齐(pos1=0.5 硬墙,nanoattention 同官方权重 4.64 vs 我方蒸馏 2.088)> trunk 动力学错位(ctrlgate 已实证 +23.8pp)> 量化错配。
+- **反直觉主结论:M1 Max 上行成本削减的收益兑现乘数大于 acceptance 修复**——边际行 15ms 紧贴 plain 26-38ms/token 盈亏线,acceptance 修到 3.52 也只值 1.3-1.7x;行成本降到 3-5ms(apple7 D1/D2 方向)则 2.5-3x 稳定 ROI。两条腿并行无先后。
+- ctrlgate +24pp 只换 +2% 的正确读法:gsm8k 腿是 draft-off 质量对照,不能当 verify 成本证据;solo-chain 成本曲线缺口与 draft-on 收益缺口是同一个(=costscan 两腿,已在队列)。
+
+### 5. 队列纪律事故与修正(leader 自审)
+- hybrid 三腿切除:ifeval-hybrid 22% < sq10 base 26.25% << run11-step16 32.35%,quality-per-GB 前提被 run11 全面取代,省 7h 机时。代价 timeline-probe 3 分钟腿重启(可忽略)。
+- dropfile 优先级必须对着方向决策链排序:主流 bench 一度被 prio-0 误插到 fg-probe 之前,已修正为 prio-39(costscan 后、诊断尾巴前);run12 验收腿落地时被 watcher 拦截降 prio-44——**验收不插队于方向探针,除非它本身就是发布门禁**。
+- eval 队列编辑的唯一安全窗口仍是腿边界,且 watcher 竞态检测窗口是秒级的——qfix3 watcher 输给竞态后由 leader 手动执行,风控流程(备份+下一腿存在性 pre-check)以后照此办理。
