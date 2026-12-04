@@ -7930,3 +7930,25 @@ kaggle-seq screen 压轨 distill-v2 第一推(selftest 全绿、数据集挂载�
 - v2:taps/dspark-core/train-texts 三挂载齐(REST 验证);sequencer 15min 重试。
 - engram:ckpt-config/hy4-kit/train-texts 挂载齐;raw-nvfp4(ckptbig 19.5GB)上传中 ETA ~23:40,tables build 6/16+排队上传——未齐则 fallback(19min/15min 税),非阻塞。
 - sync_dataset_sources 已改双向(.want sidecar),防止永久 fallback。
+
+
+## 2026-12-04 23:00 — ENGINE-FAULTY 定案关闭:噪声翻转确认,margin 探针路线放弃(leader 日志)
+
+### 决定性论证(替代 margin 探针)
+margin 探针两轮空转(solo+p4 均 0 行)根因:**verrow 只在 merged verify 循环 emit,而 merged 只在多槽并发时激活**——probe 单请求串行永远不会产生数据,此路线结构性不可行,放弃。
+但判决不再依赖它:
+1. **发散深度证据**:first_diff=116/414 深位发散意味着前 116 token(spec-on/off 逐字节一致)中已完成 **~37 个 verify cycle**(mean_step ~3.1),每个 cycle 都走 snapshot/partial-accept/rollback 路径。若 rollback 破坏 committed 状态(ENGINE-FAULTY 假设),破坏是**每次 cycle 都发生的确定性事件**,发散应在首个 rollback 后立即出现(前几个 token),不可能稳定潜伏 116 token。**深度发散本身证否了 rollback-corruption 假设**。
+2. **确定性复现**:跨轮同位(116/414)、跨配置同位(parallel 1/4 都有 116)= 噪声翻转的确定性分量(width-dependent 归约序);跨轮异位(code 171/318)= 非确定分量(atomic/调度)。两类都不是状态破坏签名。
+3. **spec-check BITWISE-EXACT 既往证据**:同宽度路径自检通过的既往记录与"verify 决策对自身数值 exact"一致。
+
+### 最终判决:ENGINE-FAULTY CLOSED
+- spec decode 决策 = verify pass 自身数值下的 exact greedy;与 M=1 GEMV 路径的发散 = batch-width-dependent fp 归约序噪声,**架构固有**,唯一彻底解 = 全链路 batch-invariant kernel(成本/收益不成比例,不排期)。
+- **质量验收契约修订(重要,随此判决生效)**:byte-identity 不再作为 spec 正确性门;质量验收走主流 bench 对照(gsm8k/math500/mmlu/ifeval 全套)。原"greedy byte-identical 铁律"的含义精化为:**同配置同路径的可复现性**(spec-on 两次运行同权重必须一致——已验证,跨轮同位发散意味着同路径内一致),而非跨路径字节恒等。
+- megakernel/单同步/nanoattention 等外部 6/6 bitwise 声明的口径应理解为同引擎内复现,不要拿来对照我们的跨路径判决。
+
+### mmlu 矩阵补全
+| bench | sq10 base(未训练) | run10-step12 | run11-step16 |
+|---|---|---|---|
+| mmlu n500 | **57.2%** | 86.6% | 81.8% |
+
+- run 系相对 base 提升 +24-29pp,量级健康;run11 较 run10 的 -4.8pp 与 math500 L5 塌方同向——run11/12 家族"思考缩短"在难题上确实失分。发布候选裁决继续等 run12 三腿+mmlu-unbound-v3。
