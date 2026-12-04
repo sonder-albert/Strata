@@ -20,7 +20,7 @@ EXE = '/Users/sonder/dageno-modelbench/strata-fork/engine/build/inkling-mac/src/
 TOKD = '/Users/sonder/dageno-modelbench/hf-orig'
 
 
-def serve_once(model, ids, gen, draft, verrow=None, timeout=600):
+def serve_once(model, ids, gen, draft, verrow=None, timeout=600, parallel=1):
     env = dict(os.environ)
     env['STRATA_METAL_KEEPALIVE_MS'] = '0'
     errname = tempfile.mktemp(prefix='bmp_err_', suffix='.log')
@@ -29,7 +29,7 @@ def serve_once(model, ids, gen, draft, verrow=None, timeout=600):
         env['INK_VERROW_DUMP'] = verrow
         env['STRATA_INK_NO_AMAX'] = '1'
     p = subprocess.Popen([EXE, '--serve', '--native', model, '--draft', draft,
-                          '--parallel', '1', '--max-context', '4096'],
+                          '--parallel', str(parallel), '--max-context', '4096'],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=err, text=True, env=env)
     t0 = time.time()
@@ -67,6 +67,7 @@ def main():
     ap.add_argument('--model', default='/Users/sonder/dageno-modelbench/sq10.strata')
     ap.add_argument('--out', required=True)
     ap.add_argument('--gen', type=int, default=400)
+    ap.add_argument('--parallel', type=int, default=1)
     args = ap.parse_args()
 
     sys.path.insert(0, '/opt/anaconda3/envs/pytorch_venv/lib/python3.11/site-packages')
@@ -77,8 +78,8 @@ def main():
     verrow = args.out + '.verrow.jsonl'
     if os.path.exists(verrow):
         os.unlink(verrow)
-    on_toks, _ = serve_once(args.model, ids, args.gen, 'on', verrow=verrow)
-    off_toks, _ = serve_once(args.model, ids, args.gen, 'off')
+    on_toks, _ = serve_once(args.model, ids, args.gen, 'on', verrow=verrow, parallel=args.parallel)
+    off_toks, _ = serve_once(args.model, ids, args.gen, 'off', parallel=args.parallel)
 
     n = min(len(on_toks), len(off_toks))
     first_diff = next((i for i in range(n) if on_toks[i] != off_toks[i]), None)

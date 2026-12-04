@@ -7878,3 +7878,18 @@ kaggle-seq screen 压轨 distill-v2 第一推(selftest 全绿、数据集挂载�
 - **vllm 69028 已 merged(11-21):仅记录,战场关闭确认**。loop_share_cache 仅限 TML-d24-varloop 研究 ckpt,固定 3-pass 直接拒绝加载;官方固定 pass 架构 = 每 pass 独立 KV/conv cache。"社区已解决"判决获官方背书;vllm mean acceptance 3.58(GB200) vs 我方修复后 3.08(M1 Max)缺口 = distill-v2 线目标。
 - **12-04 唯一 actionable:LoopRes(2611.31094v3)**——cross-loop attention+可训练 loop-aware identity key,ctrlgate/GLM damp-gate 之外的第三跨 pass 通道形态,首个 pass-skip 训练侧正例机制。排 wave60 mechanism-read,不进训练队列。
 - CurveK(2612.05252)零训练动态 k:仅记录;costscan harness 加 per-position acceptance 直方图(成本近零)先行。
+
+
+## 2026-12-04 20:50 — dsparkdistill 回归定案(v1 无效)+ margin 探针空转根因(leader 日志)
+
+### dsparkdistill A/B:引擎实测回归,定案 v1 checkpoint 无效
+- sq10-dsparkdistill.strata acc_rate 0.359 vs stock 0.634,tok/s 9.4 vs 10.7——**明确回归**。
+- 根因链(audit bf1b079a0 + v2 docstring 证实):**v1 训练从未收敛**——batch=2+Muon lr 1e-3 无 warmup,3000 步 loss 在 0.64-7.59 全程振荡,final ckpt 是振荡的随机点;另有 ctx anchor off-by-one、zero-padding 全权重稀释两个确定性数据错位。
+- CPU after-eval 的"提升"解读修正:v1 acc/pos0 0.42→0.498 的绝对水平(0.5)远低于引擎实测口径 pos1 0.76,harness 系统性失准;且振荡带 0.07-0.79 内 0.498 毫无信息量。**v1 产物不激活,保留为 v2 对照物**。
+- 正面结论:v2 配方已备好(F1-F4 修复+warmup+spike guard+预注册验收门 live pos0>=0.357/mean_step>2.088),Kaggle quota reset 后点火。vllm 3.58 vs 我方 3.08 的缺口维持为 v2 目标。
+- EXL3/QAT 输入(distill-v2 配方参考):conv kernel projection 必须保 BF16(NVFP4 掉 -0.0539 tok/rnd);QAT `0.7KL+0.3CE` 位置衰减+L_cal 可保 NVFP4 drafter 3.79 tok/rnd。
+
+### margin 探针空转根因(不是引擎问题,是覆盖盲区)
+- byteident-margin-probe verrow_rows=0:parallel=1 单槽走 **fused single-slot verify 路径**,不经过 merged-verify 的 serve 循环——INK_VERROW_DUMP 只在 merged 循环里 emit。**verrow 对 solo 场景结构性失明**,这正是错误信息最少的路径。
+- 推论:byteident 三类观测需要重新归位:(a)solo 发散(fused 路径,width 数值);(b)parallel 同位发散(merged 路径,可 verrow);(c)parallel 跨轮异位发散(非确定分量)。margin 判别实验必须在 parallel=4 重跑才有 verrow 数据。修正版探针已排队。
+- 状态汇总:主流 bench(mmlu 系)在跑;run12 验收三腿排队;Kaggle 上传管道继续;12-05 08:00 点火链 v2→engram→loopgate→ctrlgate。
