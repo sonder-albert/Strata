@@ -116,9 +116,15 @@ def score_rows(rows, outs, tok, elapsed, args, registry):
     print('ifeval strict prompt-level: %.4f (%d/%d); instruction-level: %.4f (%d/%d); elapsed %.0fs' % (
         acc, strict_pass, total, inst_acc, inst_pass, inst_total, elapsed))
     with open(args.out, 'w') as f:
+        # 'coverage' is written explicitly because details is truncated to 100 rows
+        # and the orchestrator's row-counting coverage under-reports -> vacuous
+        # infinite retry (same bug class as mmlu-sf4 2026-12-03, recurrence
+        # measured on run10-format-step12-ifeval 2026-12-04: full 541-row output
+        # scored cov=0.18 and re-queued).
         json.dump({'bench': 'ifeval', 'n': total, 'strict_acc': acc, 'inst_acc': inst_acc,
                    'strict_pass': strict_pass, 'model': MODEL, 'gen': args.gen,
                    'elapsed': elapsed, 'partial': total < len(rows),
+                   'coverage': total / max(1, len(rows)),
                    'planned_rows': len(rows), 'details': details[:100]}, f, indent=1)
     print('written:', args.out)
 

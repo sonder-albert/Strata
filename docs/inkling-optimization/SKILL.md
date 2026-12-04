@@ -7572,3 +7572,9 @@ wave33b 排队至今的最大单项 DRAM 杠杆（unembed 358MB/token，理论�
 - **注意**：train_engram_cloud 优化器已经是 Sparrow（spectral）+AdamW 混合（mat_params→Sparrow, vec_params→AdamW），与 wave5 调研建议一致，无需再改。
 
 **quota**：每周 30 GPU-hours 已耗尽（CLI push 报错实证），reset = UTC 周五 00:00（台北 12-05 08:00）。`screen engramrepush` 值守脚本已武装（20min cadence，CLI push，非 quota 错误即停报），届时自动重推。stop flag: `touch /tmp/engram_repush_stop`。
+
+## 2026-12-04 08:35 — 编排器运维：ifeval 僵尸腿根因修复 + 腿边界安全合并协议
+
+**根因**：`ifeval_eval.py` 输出 details 截断 100 行且无 coverage 键——编排器行数法把 541/541 完整输出算成 cov 0.18（<0.5 门），低覆盖无限重试。与 mmlu-sf4 vacuous-retry 同族（coverage 协议与 harness 输出格式失配）。step12-ifeval 因此面临 83min 重复烧 GPU 风险。
+**修复**：(1) ifeval_eval.py 写入显式 `coverage: total/planned_rows`（tools 层，覆盖率语义唯一权威在 harness）；(2) step12-ifeval state 标 ok + 快照删腿；(3) **腿边界安全合并协议**落地为 `/tmp/orch_boundary_fix.sh`（screen orchfix）：等在跑腿退出 → 等 verdict 落 state（≤60s）→ 杀编排器（在跑腿是 screen 进程组兄弟，不受影响）→ 快照合并（drop-by-name + 终态 ok 过滤 + 覆盖完整文件过滤 + 去重）→ 重启。弥补了"杀编排器必须先杀进程再改文件"规则与"在跑腿不能被牺牲"的冲突——编排器只在腿边界写快照，是唯一安全编辑窗口。
+**附带收益**：同一合并逻辑把"输出已完整但 state 缺失"的腿（含低优先级的 backlog）自动识别跳过，防疫后再发。
