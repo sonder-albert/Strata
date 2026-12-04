@@ -7689,3 +7689,13 @@ logits 臂 verify_ms[1..7]=[53.7, 68.3, 82.3, 94.7, 106.3, 119.1, 110.0];amax �
 - Kaggle:配额归零,明早 08:00 重置;dspark-distill-v2(7h)第一顺位,engram 重启先 dataset 化 fp16 tables 省每次 35min 转换税;ctrlgate 不在 Kaggle 重开(百度通道更成熟)。
 - **魔搭规格纠偏:API 实测是 V100-16G 不是 24GB,19.5GB 权重都装不下,全尺寸训练物理不可行——停止投资**。
 - 百度滑块一次点击是全部云端动作中单位人工收益最高的解锁(A800 最强卡 + ctrlgate v2 自动链全就绪)。
+
+## 2026-12-04 17:15 — Floodgates/LoopD 死刑宣判(冻结门,证据闭合)
+
+**判决: CLOSED。** full-r3 完整流量(100/100 请求 DONE,gen256,parallel4 并发 merged verify):
+- **h1 = 0.115**(n=8331 匹配探针行),**h2 = 0.0769**(n=6803)——死刑线 0.36 的三分之一都不到
+- 同流量对照 **dspark pos1 acceptance = 0.6115**(n=1045)——训后 drafter 在完全相同的 traffic 上是免训练 mask 行的 5.3 倍
+- 证据质量:matched 15134 / unmatched 2423 / collisions 6193(同长度提示在同槽位的归属歧义,按设计丢弃不捏造),远超 200 证据门
+- **判读**:免训练 mask 行的 argmax 对未来位置几乎无预测力——门 B 的 deep-KV 高一致(0.9537,对当前位)与 mask 行跨步提取之间的鸿沟是本质性的,与 Ouro 未训练 deep-cache agreement 随深度反降(88%→33%)互为印证。LoRA 需要买到 5 倍提升才能打平已存在的训后 drafter,而训后 drafter 本身还在修复链上——Floodgates 对 Inkling 的比较优势不存在。
+- **分支执行**:Floodgates/LoopD 同族关闭,写入死刑名单;deep-KV 高一致率的归宿按设计文档 §4 重解释为「跨 pass 状态复用的训练方向证据」(ctrlgate kv-remap 线),不再作为投机解码资产。nd1 变体腿(GRAY 区加测件)按分支条款杀除,机时让给主流 bench 与 run12 验收。
+- **harness 遗产**(本次事故的正面产出):fg_probe_run.py 现在是队列里协议最健壮的 harness——raw-fd select 超时、ERR 响亮失败、GENERATE 并发准入、BatchEncoding 强校验。这套模式应回填到其他 harness(dflash2 probe 已回填)。
