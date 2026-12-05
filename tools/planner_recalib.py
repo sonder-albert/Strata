@@ -89,6 +89,47 @@ def depth_stats(wins):
             'reach': reach, 'p_acc': pacc, 'drafted_rows': dict(have)}
 
 
+def pos_stats(rows, n_buckets=8):
+    """CurveK input (wave59): per absolute-position acceptance histogram over
+    drafted rows, plus split-half dynamic-k potential. Answers whether
+    acceptance decays along the generation, which is the premise of any
+    position-aware k selection. Buckets are linear in absolute pos."""
+    drafted = [r for r in rows if r.get('draft', -1) >= 0]
+    if not drafted:
+        return None
+    posmax = max(r['pos'] for r in drafted) or 1
+    width = max(posmax / n_buckets, 1)
+    have = defaultdict(int)
+    acc = defaultdict(int)
+    for r in drafted:
+        b = min(int(r['pos'] / width), n_buckets - 1)
+        have[b] += 1
+        if r['ok']:
+            acc[b] += 1
+    hist = []
+    for b in range(n_buckets):
+        if have[b]:
+            hist.append({'bucket': b, 'pos_lo': int(b * width),
+                         'n': have[b], 'p_acc': round(acc[b] / have[b], 4)})
+    # split-half: does optimal-m differ between first and second half of positions?
+    def half_stats(lo, hi):
+        sub = [r for r in drafted if lo <= r['pos'] < hi]
+        h = defaultdict(int)
+        a = defaultdict(int)
+        for r in sub:
+            h[r['i']] += 1
+            if r['ok']:
+                a[r['i']] += 1
+        if not h:
+            return None
+        maxd = max(h)
+        return {i: round(a[i] / h[i], 3) for i in sorted(h) if h[i] >= 20}
+    mid = posmax / 2
+    return {'pos_max': posmax, 'histogram': hist,
+            'p_acc_first_half_by_depth': half_stats(0, mid),
+            'p_acc_second_half_by_depth': half_stats(mid, posmax + 1)}
+
+
 def simulate(stats, tver_base, tver_marg, tdraft, max_m=12):
     """Expected tokens per verify cycle of length m over the observed
     distribution: sum_{i<m} reach[i]*p_acc[i] + 1 (the guaranteed non-draft row).
@@ -121,6 +162,9 @@ def main():
     args = ap.parse_args()
 
     rows = load_rows(args.verrow)
+    # mixed-schema files (costscan/dcut add vf witness lines) — keep only
+    # verify-row schema rows.
+    rows = [r for r in rows if all(k in r for k in ('slot', 'pos', 'i'))]
     if not rows:
         print('no verrow rows parsed', file=sys.stderr)
         sys.exit(2)
@@ -137,6 +181,19 @@ def main():
                                  'p_acc': round(stats['p_acc'][i], 3)}
                         for i in range(len(stats['reach']) - 1) if stats['reach'][i] > 0},
               'simulations': {}}
+    ps = pos_stats(rows)
+    if ps:
+        report['pos_acceptance'] = ps
+        # position-dependent acceptance is the CurveK premise: if the halves
+        # disagree on useful depth, a position-aware k beats any fixed m.
+        fh, sh = ps['p_acc_first_half_by_depth'], ps['p_acc_second_half_by_depth']
+        if fh and sh:
+            def useful_depth(d):
+                return max((i for i, p in d.items() if p >= 0.30), default=0)
+            report['pos_acceptance']['curvek_note'] = {
+                'useful_depth_first_half': useful_depth(fh),
+                'useful_depth_second_half': useful_depth(sh),
+            }
 
     configs = {
         'shipped_M6_calib': (25.0, 12.0, 9.0),
