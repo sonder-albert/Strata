@@ -1423,3 +1423,9 @@ drafting 无需训练即有预测力,Ouro 综合征不成立。详细判读在 r
 - **机制确诊**:150/150 行**零** `\boxed{}` 输出——run10-step16 的对照行尾部有完整 chat-template `\boxed{18}` 收尾,prime-prod 全部以裸数字陈述结尾。strict 解析器按 boxed/chat 格式判,数值提取 lenient 判——96.7 vs 68.7 的 28pp 缺口**全是格式丢失不是数学丢失**。
 - 解读:Tinker prime-prod 配方(奖励"干完活就闭嘴")把 boxed 收尾也当成了"废话"压掉。这是 reward hacking 的格式面变体——质量没丢但**下游 strict 协议兼容性丢了**。发布角度:prime 系不能直接替代 format 系,除非修 boxed 行为(最小修复:reward 里加 format term,或 SFT 数据保留 boxed 样本)。
 - run10-step16 参照 ntok 中位 95 vs prime 210:prime 思考仍然更长——"压思考"目标在 gsm8k 域未体现(或 gsm8k 本就短)。math500/loopstress 腿落地后看难题域表现再判。
+
+## 2026-12-05 15:20 prime-prod 两腿形态 + depthkv watchdog 修复重启
+
+- **prime-prod loopstress**:0/24 无循环(好),ntok 中位 **632**——比 run10-step16(450)和 run12(368)都长。"压思考"收益在 loopstress 压力域反转:难题/重复诱导场景下 prime 系话更多。结合 gsm8k 的 boxed 丢失,prime-prod 目前呈现**格式回归 + 长思考**双重负信号,等 math500 腿落地做终判(若 math500 无质量增益,run13 不采 prime 配方,转向"run10 基座 + 难度调制长度惩罚"的自研路线——该路线已因发布裁决独立成立)。
+- **depthkv watchdog 修复重启**:原脚本把 SSL 瞬断当致命错误退出(实际 kaggle push 本身工作正常——容量拒绝是真因)。已改为区分容量拒绝/网络瞬断/真错误三类,screen 重启,attempt 1 已正常报容量满。
+- mmlu-step16 = 86.8%(termination 100%,noparse 0,cap_hit 0)已并入 run11-vs-run12-verdict.md 15:10 裁决节。
