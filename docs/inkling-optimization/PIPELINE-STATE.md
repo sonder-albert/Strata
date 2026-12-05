@@ -1448,3 +1448,10 @@ drafting 无需训练即有预测力,Ouro 综合征不成立。详细判读在 r
 - 报告 `docs/inkling-optimization/research/loom-attention-audit.md`(全文深读,代码已开源 github.com/Caiyun-AI/LoomFormer)。
 - **判决(对照用户"小规模训练提升性能"假设)**:有条件成立但不服务本项目主线——① "3×"是训练算力效率不是推理加速,论文 GPU 上推理吞吐反而 84.6-92.3%,对 M1 Max DRAM-bound decode 方向为负;② 忠实 LoomMHA 无法嫁接成品 checkpoint(端口投影/M 状态/FFN_M 写通道/V-from-M 在 Inkling attention 无对应物),唯一现实路径是 zero-init 矩阵记忆 sidecar + 小规模续训,与 LoRA 严格同族——那它就必须和 ctrlgate/depthkv 竞争同一份训练预算,而后两者已有正向证据;③ looped 架构是论文零覆盖区,M 跨深度累积语义在 3-pass 共享权重下未定义。
 - **裁决**:推理线关闭(不移植 kernel);训练线不进当前 adopt 队列,归档为"若 ctrlgate/depthkv 双双失败后的备选 sidecar 方向"。不做任何实验投入。
+
+## 2026-12-05 16:45 fp-solve kernel 点火前拦截:仍是死亡加载路径,先修再排
+
+- 核查发现:`fpsolve/dist/kernel.py` 仍是 **bitsandbytes NF4 + AutoModel 直载**路线(inkling-depthkv v2 的同款死法——transformers 三条加载路径全灭的那套)。12-05 上午 Parfit 修复的 native 流式加载器只移植到了 depthkv/ctrlgate/loopgate 三个 kernel,fp-solve 未修。若按原 watchdog 推送只会浪费一次点火。
+- **额外复杂性**:fp-solve 设计本身就是"NF4 加载但控制面保持全精度"——加载路径要按 tensor 名分流(nvfp4 expert blob 原生 memmap + 控制面高精度解量化),比 ctrlgate 的纯加载修复更复杂。ports 工作量估计 2-3h。
+- **裁决**:fp-solve 排在 depthkv + ctrlgate/loopgate 之后(depthkv 已在 watchdog 排队第一顺位)。若 depthkv/ctrlgate 的 adapt 线产出正结果,fp-solve 的"pass 修复"问题可能被同族覆盖甚至取代;若它们失败,fp-solve 成为 pass 算术的最后手段,届时再投资 port。不重复点火。
+- 顺带实锤:Kaggle 周 quota 已 reset(现在推 depthkv 报的是"batch session count"不是"weekly quota"),engram+dspark-v2 仍占满两槽。
