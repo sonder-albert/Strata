@@ -8796,3 +8796,17 @@ train_run13.py(tinker-tools/ + tinker-run13/ 双份)全部补丁 process-local:
    覆盖。含义:本路径上 stall 项初始近似无梯度,它的作用面是 (a) 训练中若 RL 把
    思考推向空转方向立即定价(预防),(b) loop-mix 行(think_only,temp 0.6)的尾部
    退化。验收 H1 判读时须按预注册原文执行,不因训练内暴露低而重新解释。
+
+### run13 boot2 事故与最终点火(06:54-07:05)
+
+**boot1 进程泄漏事故**:screen quit 只杀终端壳,训练 python 进程存活——boot2 点火后
+两个 train_run13 进程并发写同一批 train/gate/trajectory 文件,step 序列交织
+(step 3 先于 step 0/1 出现),step-4 checkpoint 与 hidden-gate 归因不可信。
+处置:双杀(66662/70401)→ 全部 artifact 隔离进 logs/boot2_interleaved_quarantine/ →
+干净重启(boot3)。**教训入库:screen -X quit 不是进程终止,杀训练必须 kill 子进程
+或验证 ps 无存活**。free-tier 配额损失约 6 步采样。
+
+**boot3(最终)状态**:07:55 前启动,单写者验证通过(step 序列单调、trajectory dump
+think_ids/reward_extras 完整,thinking-off 组无 think_ids 是预期);gate base 复测
+58/64 与 boot1 一致(resume state 确定性 greedy,交叉验证通过)。screen run13train +
+run13pipe 均健康。
