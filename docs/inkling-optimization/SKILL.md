@@ -8511,3 +8511,36 @@ timeline-collect 重切(tl_collect.jsonl, 1931 帧):
 ### 现场
 
 - combo 三腿:math500 腿已落 **93.4% (467/500), ntok 中位 251**(对照 run10-step16 mainstream 94.4%/217)——回归 1.0pp 在 ±噪声边缘,按预注册纪律**单腿不判决**,等 mmlu(在跑)+loopstress 两腿。
+
+## 2026-12-06 00:50 — Loom stage-1 重大升级: head 级变体落地(headcar/headattn/headattn-topn),用户两个新机制已入库
+
+### 用户设计输入(2026-12-06)
+
+1. **"head 之间为什么不能做 attention 或类似操作"** — 完全自由的 loom attention(实体级跨 head softmax attention,无矩阵记忆压缩)
+2. **"loom 还没有 topn 概念"** — DSA 式稀疏:per-token hard top-N 实体选择(straight-through 梯度)
+
+### 落地的 arm 体系(train_loomsidecar_cloud.py,全部 CPU smoke 通过)
+
+| arm | 机制 | 回答的问题 |
+|---|---|---|
+| base | 无 patch | loss 锚点 |
+| lora | 参数匹配 LoRA(q/k/v) | 关键对照:增益是不是纯参数量 |
+| sidecar | 层边界矩阵记忆(原设计) | Loom 机制的 layer 级弱化版 |
+| headcar | per-head 压缩记忆+读写口 | 论文机制的忠实小型化:写入=每 head attention 输出,读取=每 head 动态+静态查询,注入 pre-o_proj |
+| headattn | **实体级跨 head attention** | 用户机制 1:上游每个 (layer,pass,head) 输出是实体,softmax 垂直注意力;跨 pass 可见(pass-3 读 pass-1/2) |
+| headattn-topn | 同上+hard top-16 实体 | 用户机制 2:深度轴的 DSA 类比——稀疏垂直路由是否打败稠密混合 |
+
+### 实现要点与 smoke 实证
+
+- 注入点:o_proj 包装,per-head attn_output 切片,原 attention 几何零触碰;zero-init 精确 invariance 全部 0.0
+- **第二次对称零初始化陷阱被 smoke 抓住**:headcar 读门全零+静态查询零 → 注入无物可注;修复=读门小正初始化(0.1)+静态锚非零+裸标量门(不用 sigmoid,sigmoid(0)=0.5 反而破坏 invariance;负门还可表达抑制——与 ctrlgate 同教训)
+- headattn 注册表跨 pass 共享、per-step reset;实体 key/value detach(否则 36 pass-layer 反向图爆炸)——stage-1 接受随机写键作为 routing 机制的随机特征对照,写键训练是 stage-2
+- headattn-topn 用 straight-through:forward hard-sparse softmax,backward dense 梯度
+- smoke 9/9 PASS(invariance/perturbation/grad × 4 变体 + 原 sidecar 5 项)
+
+### 运行编排
+
+- 单 kernel 顺序跑全臂(base→lora→sidecar→headcar→headattn→headattn-topn),同一 rng 种子序列,loss 曲线逐帧可比;STEPS 默认 500(stage-1 排序信号,scale-up 属 stage-2)
+- selftest 准入闸逐臂先行,FAIL 即退码不烧 GPU
+- kernel 已重建(23KB),push 因 GPU 槽满(2/2)被拒——**push watchdog screen `loompush` 已启动**,10min 重试直至槽位释放(depthkv 同款模式,depthkv 本人在 20:42 已 push 成功、应该正在占用一个槽)
+- 判决协议不变:head 变体 > lora 显著 → 机制迁移成立,scale up;≈ lora → 参数量解释,整条线 DROP

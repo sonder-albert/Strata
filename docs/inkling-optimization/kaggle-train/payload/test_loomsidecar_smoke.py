@@ -104,5 +104,98 @@ def main():
     print('ALL SMOKE CHECKS PASS')
 
 
+
+
+# ---------- headcar / headattn smoke (toy attention with o_proj interface) ----------
+
+NH = 4   # toy head count; patches take bank n_heads from the bank, so we size banks to NH
+HD = 16  # toy head dim; NH*HD must equal D (=64) so shapes line up
+
+
+class ToyOProj(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.linear = nn.Linear(D, D)
+
+    def forward(self, attn_output, hidden_states):
+        return self.linear(attn_output)
+
+
+class ToyAttn(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.o_proj = ToyOProj()
+        self.mix = nn.Linear(D, D)
+
+    def forward(self, hidden_states):
+        ao = self.mix(hidden_states)  # stand-in for per-head attention output (B,T,D)
+        return self.o_proj(ao, hidden_states)
+
+
+class ToyAttnLayer(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.self_attn = ToyAttn()
+
+    def forward(self, hidden_states, **kw):
+        return hidden_states + self.self_attn(hidden_states)
+
+
+class ToyAttnText(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.layers = nn.ModuleList([ToyAttnLayer() for _ in range(P.N_LAYERS)])
+
+
+def smoke_head_variant(name, make_bank_patch):
+    torch.manual_seed(0)
+    text = ToyAttnText()
+    x = torch.randn(2, 10, D)
+    base = run_stack(text, x).clone()
+
+    bank, patch = make_bank_patch(text)
+    out = run_stack(text, x)
+    diff = (out - base).abs().max().item()
+    assert diff == 0.0, f'{name}: zero-init diff {diff} — invariance BROKEN'
+    print(f'[{name} 1] zero-init invariance == 0.0: PASS')
+
+    gate = getattr(bank, 'gate_inject')
+    with torch.no_grad():
+        gate += 0.5
+    patch.reset()
+    out2 = run_stack(text, x)
+    with torch.no_grad():
+        gate -= 0.5
+    d2 = (out2 - base).abs().max().item()
+    assert d2 > 0, f'{name}: gate perturbation invisible — dead code'
+    print(f'[{name} 2] perturbation diff={d2:.3e} > 0: PASS')
+
+    patch.reset()
+    for p in text.parameters():
+        p.requires_grad_(False)
+    out3 = run_stack(text, x)
+    out3.sum().backward()
+    g = bank.gate_inject.grad
+    gm = g.abs().max().item() if g is not None else 0.0
+    assert gm > 0, f'{name}: gate_inject grad zero — escape dead'
+    print(f'[{name} 3] gate_inject grad max={gm:.3e} > 0: PASS')
+    patch.close()
+    return True
+
+
+def main2():
+    nh, hd = NH, HD
+    smoke_head_variant('headcar', lambda text: (
+        (lambda bank: (bank, P.LoomHeadcarPatch(text, bank, pass_policy='shared')))(
+            P.HeadcarBank(d_k=8, wrank=16, d_r=16, d_hid=D, n_heads=nh, head_dim=hd))))
+    smoke_head_variant('headattn', lambda text: (
+        (lambda bank: (bank, P.LoomHeadAttnPatch(text, bank, topn=0)))(
+            P.HeadAttnBank(d_r=16, d_hid=D, n_heads=nh, head_dim=hd, key_dim=8))))
+    smoke_head_variant('headattn-topn', lambda text: (
+        (lambda bank: (bank, P.LoomHeadAttnPatch(text, bank, topn=4)))(
+            P.HeadAttnBank(d_r=16, d_hid=D, n_heads=nh, head_dim=hd, key_dim=8))))
+    print('ALL HEAD-VARIANT SMOKE CHECKS PASS')
+
 if __name__ == '__main__':
     main()
+    main2()
