@@ -1460,3 +1460,8 @@ drafting 无需训练即有预测力,Ouro 综合征不成立。详细判读在 r
 
 - `canhun2026/inkling-sq10-distill-taps` 新版本创建成功(11 parts × 2GB,8135 windows,gsm8k+math500 tagged harvest,slot-verified)。尺寸显示 0 是 Kaggle 后台处理延迟,不影响消费。
 - v3 蒸馏配方决策点(等 dspark-distill-v2 结果落地后设计):v2 的 500 步 EMA 4.96→4.15 缓降未收敛,数据量从原 8.5GB 升到 22GB(8135w vs ~3000w)且跨域——若 v2 live 验收通过,v3 的问题转为"更多数据+更长训练能否推过 mean_step 3.0";若 v2 live 失败,v3 必须先解决 teacher-forcing gap(DAgger 式 rollout 数据)而不是堆数据。
+
+## 2026-12-05 17:10 pass 间几何测量落地:LoopDrive 前提证伪,varloop 方向死刑加固
+
+- 报告 `docs/inkling-optimization/research/pass-transition-geometry.md`。gsm8k/math500 两域一致:cos(pass1,pass2)=0.35、δ23(1.02)>δ12(0.97)——pass 间是大角度功能分工不是迭代收敛。**varloop/选择性 pass/early-exit 对 Inkling 无免费午餐的最终静态证据**,与 LoopCD/fg-probe/floodgates 死刑链同向闭环。
+- 推论:浅层草稿必须从头训练是结构性必然(pass1 与 pass3 表示近乎正交);wave64 LoopDrive 条目的最小实验不需要再跑。
