@@ -8292,3 +8292,11 @@ Mill 交付:新文件 `ink_timeline.h`(frame 模型,tl_run_graph 包装器自动
 **outcome-probe 埋点开工(Faraday)**:INK_DRAFT_TOP8_DUMP + tap sweep,按 pre-registered spec;HeadStart cheapest-gate 实验的引擎前置。
 
 **Kaggle 收尾自动化**:kernel_transitions watcher 自愈(重推清旧 marker)+ completion chain(kchain)自动 fetch 产物——v2/engram/depthkv 完成即落地验收材料,零人工。
+
+## 2026-12-05 11:25 — ctrlgate × RL-termination 组合实验启动(零训练成本)
+
+iso-termination 重估(见 run11-vs-run12-verdict.md 11:00 节)的直接后续:ctrlgate bias 是推理期开关,
+可零训练叠加到 run10-step16 上,测试"88.7% iso-acc × 100% termination"理论组合是否正交成立。
+三腿(mmlu/math500/loopstress,prio 54)已入队,预注册判决树在 research/ctrlgate-x-termination-combo.md:
+不回归 → stacked 配置可直接发布;负交互 → ctrlgate×termination 联合训练(ctrlgate-v3 配方)立项;
+增益消失 → bias 需在 RL 后分布上重训。注意:实验用 step16,不是 92.8% 的 step12(本地无此 checkpoint)。
