@@ -8810,3 +8810,28 @@ train_run13.py(tinker-tools/ + tinker-run13/ 双份)全部补丁 process-local:
 think_ids/reward_extras 完整,thinking-off 组无 think_ids 是预期);gate base 复测
 58/64 与 boot1 一致(resume state 确定性 greedy,交叉验证通过)。screen run13train +
 run13pipe 均健康。
+
+## 2026-12-06 07:00 — Loom 六臂推理成本分析(GPU 空窗产物,判决解读者手册)
+
+loomsidecar kernel 排队期间的静态分析。stage-1 只看 loss 曲线排名;**如果任何 arm 赢了进 stage-2,推理成本决定它在 Metal 上的可行性**——提前记账防止"训练胜利、部署死刑"的事后惊诧。
+
+### 各臂推理成本结构(12 loop layers × 3 passes,24 heads×128,实体预算)
+
+| arm | 训练期成本 | 推理期新增状态 | Metal 部署成本 |
+|---|---|---|---|
+| base/lora | 对照(lora foldable 零成本) | 无(折叠) | 零 |
+| sidecar | M [B,T,16,2304] fp32 | **矩阵记忆:M 随 T 增长,SWA 窗口外不可丢弃** | **高**:第二记忆轴,KV/SC slot 分配器要重做 |
+| headcar | 同 sidecar 但 value 在 head 空间 | M [B,T,16,24×128] + per-head 门 | 同上+per-head 索引 |
+| headattn | 实体注册表 E≤12×24/pass(无 T 增长,E 有界!) | **注册表大小与 T 无关**——Loom 唯一推理友好变体 | 中:加性 inj 到 attn_output pre-o_proj,实体 scan 可 top-N 稀疏 |
+| headattn-topn | 同上前向 top-16/24 | 同上,scan 成本固定 O(16) 而非 O(E) | **最低的非零成本**:硬稀疏+实体有界,Metal kernel 可写 |
+
+### 关键非对称性(判决权重调整依据)
+
+1. **sidecar/headcar 的 M ∝ T 是隐性 KV 二号**:训练时 T=512 不显,生产 T=4096+ 时 [T,16,2304] fp32/bf16 是每 token 150KB 级新增读写流量——在 DRAM-bound 的 M1 Max 上这条 arm 即使训练赢了,推理也大概率还不起利息。**sidecar 赢 → 必须追问"矩阵容量增量 vs 字节税"**;打平 LoRA 反而支持 DROP 判决(与预注册一致)。
+2. **headattn 的实体注册表是 O(深度) 不是 O(T)**:E ≤ 12 layers × 24 heads × 3 passes = 864 实体上限,每实体 kd+hd ~192 维——**全部实体状态 ~130KB/序列,与上下文长度无关**。这是 loom 家族里唯一"推理期免费午餐候选"。稠密 softmax over 864 实体的 FLOPs (~2%)可忍,但 scan 仍然每 token 全量——**top-N 稀疏化不是优化是部署前置**。
+3. topn 臂的 straight-through 训练语义意味着:**如果 topn 与 dense headattn 打平,部署应直接选 topn**(推理可省 99% scan);如果 dense 显著赢 topn,说明被裁掉的长尾实体携带真信息——那时才值得谈 scan 优化。
+4. **判决时的反 LoRA 陷阱修正**:LoRA 折叠后推理零成本,headattn 系列有非零成本。所以"显著赢"的门槛应该包含推理税——预注册的"显著超过 LoRA"在 headattn 系应解读为**收益必须大于 zero-cost LoRA 收益 + 部署税的等效换算**。具体量化等 stage-1 曲线出来再定,先记录在案防遗忘。
+
+### 既有事实呼应
+
+Inkling 的 block_states 已经是向量级深度记忆(12-05 18:50 核查)——sidecar 若赢,证据强度天然存疑("第二条向量记忆的平凡解释");**headattn 系的实体级跨 head 路由才是 block_states 没有的自由度**——这是用户 12-06 两次 steer(head 级重布线/自由 attention+topn)在机制上的精确命中,arm 设计没有偏题。
