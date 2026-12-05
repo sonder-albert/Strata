@@ -2075,6 +2075,25 @@ class PackRepair(unittest.TestCase):
         self.assertLess(dense_m1_on, dense_m1_off,
                         f"packed mode did not reduce dense M=1 forwards ({dense_m1_on} vs {dense_m1_off})")
 
+    def test_env_zero_value_disables(self):
+        """Regression for the 2026-12-05 vacuous packrepair-merged-ab leg: the engine
+        read boolean envs as presence-only, so INK_SPEC_PACK_REPAIR=0 still enabled
+        packing (A/B compared ON vs ON). ink_env_on now gives value semantics:
+        "0"/"false"/"no"/"off"/"" must behave exactly like the variable being unset —
+        no startup witness, no packed rows, dense-M1 count at baseline level."""
+        _, _, e_zero = self._drive({"INK_SPEC_PACK_REPAIR": "0", "INK_PACK_REPAIR_TRACE": "1"})
+        _, _, e_unset = self._drive({"INK_PACK_REPAIR_TRACE": "1"})
+        _, _, e_false = self._drive({"INK_SPEC_PACK_REPAIR": "off", "INK_PACK_REPAIR_TRACE": "1"})
+        self.assertNotIn("[pack-repair] witness", e_zero)
+        self.assertNotIn("[pack-repair] witness", e_false)
+        self.assertEqual(len(_re_lines(e_zero, r"\[pack-repair\] rows=")), 0)
+        self.assertEqual(len(_re_lines(e_unset, r"\[pack-repair\] rows=")), 0)
+        dense_m1_zero = len(_re_lines(e_zero, r"\[trace\] fwd m=1 "))
+        dense_m1_unset = len(_re_lines(e_unset, r"\[trace\] fwd m=1 "))
+        self.assertGreater(dense_m1_zero, 0, "anti-vacuity: no dense M=1 repair forwards in =0 leg")
+        self.assertEqual(dense_m1_zero, dense_m1_unset,
+                         f"INK_SPEC_PACK_REPAIR=0 forward pattern differs from unset ({dense_m1_zero} vs {dense_m1_unset})")
+
     def test_rollback_precedes_repair_no_interleave(self):
         """Ordering gate: in packed mode all rollbacks of a round complete before the packed
         repair forward — observable as two consecutive rb trace lines (no forward between

@@ -21,6 +21,7 @@
 #include <mutex>
 #include <numeric>
 #include <random>
+#include <strings.h>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -36,6 +37,18 @@ namespace ink2 {
 
 inline double now_s() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Boolean env flags: presence alone is NOT enablement. A/B harnesses pass "=0" to
+// disable a feature explicitly, and getenv()!=nullptr treated that as ON — the
+// 2026-12-05 packrepair-merged-ab leg compared ON vs ON because of exactly this
+// (both stderr witnesses present, speedup 1.0006, vacuous comparison). Value
+// semantics: unset / "" / "0" / "false" / "no" / "off" => false, anything else true.
+inline bool ink_env_on(const char* name) {
+    const char* v = std::getenv(name);
+    if (!v || !*v) return false;
+    if (!strcmp(v, "0") || !strcasecmp(v, "false") || !strcasecmp(v, "no") || !strcasecmp(v, "off")) return false;
+    return true;
 }
 
 // nanoattention dflash2.zig default_verify_ratios: per-depth verify cost as a fraction of the
@@ -1624,7 +1637,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
     // that remain — defer wins when both are set (there is no repair left to pack), and the two
     // experiments must never be A/B-compared as alternatives to each other: packing's baseline is
     // the serial repair, defer's baseline is the same serial repair.
-    const bool pack_repair = std::getenv("INK_SPEC_PACK_REPAIR") != nullptr;
+    const bool pack_repair = ink_env_on("INK_SPEC_PACK_REPAIR");
     if (pack_repair) {
         fprintf(stderr, "[pack-repair] witness: INK_SPEC_PACK_REPAIR enabled (multi-row argmax repair packing)\n");
     }
@@ -1709,8 +1722,8 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         const char* e = std::getenv("INK_VERIFY_ROW_CAP");
         return e ? std::max(0, std::atoi(e)) : 16;
     }();
-    static const bool rowbudget_log = std::getenv("INK_ROWBUDGET_LOG") != nullptr;
-    static const bool vmerge_deduct = std::getenv("INK_VMERGE_DEDUCT") != nullptr;
+    static const bool rowbudget_log = ink_env_on("INK_ROWBUDGET_LOG");
+    static const bool vmerge_deduct = ink_env_on("INK_VMERGE_DEDUCT");
     // INK_SPEC_EMAK=1 (wave30): acceptance-EMA adaptive chain depth, the Bergach 2611.29092 §IV.D
     // mechanism ported to the chain-verify scheduler. On Inkling-2-Mini, fixed k=7 speeds up code
     // but REGRESSES prose (25.78 -> 22.90 tok/s); adapting k in {2,3,5,7} by the running acceptance
@@ -1886,7 +1899,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         const char* e = std::getenv("INK_SPEC_DCUT");
         return e && e[0] != '0';
     }();
-    static const bool dcut_const = std::getenv("INK_SPEC_DCUT_CONST") != nullptr;
+    static const bool dcut_const = ink_env_on("INK_SPEC_DCUT_CONST");
     // Offline per-position acceptance means, verrow-base replay (canonical-evidence.md 2026-12-01):
     // p(0..3) measured; positions 4+ extrapolate the rising tail at 0.75 (scheme C fallback only).
     static const float dcut_const_confs[8] = {0.624f, 0.585f, 0.655f, 0.681f, 0.75f, 0.75f, 0.75f, 0.75f};
@@ -2163,7 +2176,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
             bool handled = false;  // processed (packed or dense, success or not): never re-run
             bool packable;     // rq.s.greedy() && !rq.s.penalties()
         };
-        static const bool pack_repair_trace = std::getenv("INK_PACK_REPAIR_TRACE") != nullptr;
+        static const bool pack_repair_trace = ink_env_on("INK_PACK_REPAIR_TRACE");
         auto run_repair_rows = [&](std::vector<RepairRow>& rows) {
             if (rows.empty()) return;
             const int n = (int)rows.size();
@@ -2437,7 +2450,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
             if (nd > 0) {
                 backend.snapshot_slot(rq.slot);
                 batch.clear();
-                static const bool no_taps = std::getenv("STRATA_INK_NO_VER_TAPS") != nullptr;
+                static const bool no_taps = ink_env_on("STRATA_INK_NO_VER_TAPS");
                 batch.capture_taps = !no_taps;
                 batch.push(rq.slot, rq.cur_pos, rq.next_tok, true);
                 for (int i = 0; i < nd; ++i) {
@@ -2450,7 +2463,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 // accept/reject marginal over the residual distribution; implement it on the cand row before enabling there.
                 // Greedy goes one step further than candidate rows: the fused unembed+argmax never
                 // materializes logits at all - one weight pass, 4 bytes back per row.
-                static const bool amax_off = std::getenv("STRATA_INK_NO_AMAX") != nullptr;
+                static const bool amax_off = ink_env_on("STRATA_INK_NO_AMAX");
                 bool use_amax = !amax_off && backend.supports_greedy_argmax() && rq.s.greedy() && !rq.s.penalties();
                 bool use_cand = !use_amax && cand_ok && backend.supports_candidates() && rq.s.greedy() && !rq.s.penalties();
                 std::string ferr;
@@ -2609,7 +2622,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                         // break), so the deferred branch has no work at all. The measured cost: the next
                         // cycle's chain is drafted BEFORE the tap repair lands, so the drafter reads one
                         // position of poisoned tap state - the A/B question.
-                        static const bool defer_repair = std::getenv("INK_SPEC_DEFER_REPAIR") != nullptr;
+                        static const bool defer_repair = ink_env_on("INK_SPEC_DEFER_REPAIR");
                         if (defer_repair && accepted >= 1 && accepted <= nd) {
                             static bool witness_once = false;
                             if (!witness_once) {
@@ -2690,8 +2703,8 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         std::vector<int> vmerge_fed;           // prefill rows fed by the vmerge fill
         // hoisted to loop scope: composition reads them for the gate/yield, execution
         // reads them for the alternation credit — same env, read once per process as before.
-        static const bool spec_batch_prefill = std::getenv("INK_SPEC_BATCH_PREFILL") != nullptr;
-        static const bool verify_merge_prefill = std::getenv("INK_VERIFY_MERGE_PREFILL") != nullptr;
+        static const bool spec_batch_prefill = ink_env_on("INK_SPEC_BATCH_PREFILL");
+        static const bool verify_merge_prefill = ink_env_on("INK_VERIFY_MERGE_PREFILL");
 
         // Composited-pass descriptor: what the unified compose step hands to dispatch.
         // Rows themselves already live in the shared `batch` (the pre-existing
@@ -2955,7 +2968,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                         if (nd_all[s] <= 0) continue;
                         if (!reqs[s].s.greedy() || reqs[s].s.penalties()) { all_greedy = false; break; }
                     }
-                    static const bool amax_off = std::getenv("STRATA_INK_NO_AMAX") != nullptr;
+                    static const bool amax_off = ink_env_on("STRATA_INK_NO_AMAX");
                     bool use_amax = !amax_off && all_greedy && backend.supports_greedy_argmax();
                     bool use_cand = !use_amax && cand_ok && all_greedy && backend.supports_candidates();
                     std::string ferr;
@@ -3160,7 +3173,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                     // Consumption-phase reads (logits/amax rows) are host-side copies of already-computed
                     // results, so deferring rollback/rollback ordering cannot skew acceptance resolution.
                     std::vector<RepairRow> rep_rows;
-                    static const bool defer_repair = std::getenv("INK_SPEC_DEFER_REPAIR") != nullptr;
+                    static const bool defer_repair = ink_env_on("INK_SPEC_DEFER_REPAIR");
                     for (int s = 0; s < P; ++s) {
                         if (nd_all[s] <= 0) continue;
                         auto& rq = reqs[s];
@@ -3364,7 +3377,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                     fprintf(stderr, "\n");
                 }
             }
-        } smp_prof{std::getenv("STRATA_INK_PROF") != nullptr, now_s(), step_ms, n_want, &backend};
+        } smp_prof{ink_env_on("STRATA_INK_PROF"), now_s(), step_ms, n_want, &backend};
 
         // Sample next token for every slot that produced logits in this batch!
         for (int wi = 0; wi < n_want; ++wi) {
