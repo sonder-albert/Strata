@@ -8345,3 +8345,9 @@ iso-termination 重估(见 run11-vs-run12-verdict.md 11:00 节)的直接后续:c
 2. **重大架构事实:Inkling 已经内建一条深度累积记忆流**——`block_states` 沿深度 torch.cat 累积 block residual,经 `Inkling2LoopBlockAttentionResidual` 同时喂给 attention 输入和 MLP 输入;且 attention 的 Q/K/V 三路与 MLP 输入都有跨 pass message gate(ctrlgate 改的就是它)。**即 Loom 想解决的"垂直方向信息 impoverished"问题,Inkling 已经用向量流+门控的方式部分解决了**。这把 sidecar 实验的对照门槛抬高了:矩阵记忆 M 不是给一个没有深度记忆的模型加记忆,而是给已有向量流深度记忆的模型再加第二条(矩阵)流——边际收益预期应下调,判决时 sidecar vs LoRA 的差异必须超过"第二条向量记忆"的平凡解释才有意义。
 3. 反向利好:机制家族与该架构兼容性已被 block_states 证明——如果矩阵流赢了,不是"loop 架构排斥深度记忆"而是"矩阵容量确实增量"。
 4. 廉价的平行实验(备选):不挂新模块,直接微调现有 BlockAttentionResidual + message gate(它们本来就是干这个的)。如果这也追平 sidecar,matrix-memory 叙事整体关闭。此备选记在案,不占当前队列。
+
+## 2026-12-05 19:35 — noloopv2exact math500 = 89.8%(community-fork 参照系第一块硬数字)
+
+`noloopv2exact-sq10repack.strata` math500(n500 full coverage,temp 0.6,seed 42,gen 4096,parallel 4):**acc 89.8%(449/500),40.8 tok/s**,by-level L1 97.7/L2 98.9/L3 95.2/L4 93.0/L5 73.9。参照系:base 78.0 / prime-prod 89.6(ntok 中位 393.5,+81% 长思考)/ run10-step16 **94.4** / run12 86.6 / run11 79.6。
+
+解读口径:unbound 系的价值主张是"砍思考废话"(termination 与 ntok 中位数),math500 正确率只是守门员指标——89.8 已显著高于 base,但比 run10-step16 低 4.6pp,**是否值得用取决于 ntok 成本对比(detail 在 /tmp/math500_noloopv2exact.json,等待中的 unbound-v3-math500 对照腿落地后一并算 ntok 分布)**。L5 73.9% 是主要失分区(run10-step16 对照待查)。raspy135 noloop 的 zero-tight-loop 收益在 loopstress 验收腿上才有区分度(math500 不考这个)。
