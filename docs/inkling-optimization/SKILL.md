@@ -8384,3 +8384,7 @@ math500 detail 实算(run10-step16,n500):**失败回答的 ntok 中位数是同�
 3. 备选路径记在案:A800/魔搭车道如果起来,tables 走那边的大盘上送,绕开 Kaggle 20GB 限制。
 
 **配额观察记录**:12-05 多次 push 曾报 "weekly GPU quota of 30.00 hours reached",08:19/09:53 又 push 成功——quota 窗口是滚动/记账式的,不是固定日历重置;后续编排以 push 报错为唯一可靠信号,不再做日历假设。
+
+### 21:45 补充:kaggle-loomsidecar kernel 已装配(待点火)
+
+`~/dageno-modelbench/kaggle-loomsidecar/`(depthkv 同款组装):selftest 准入闸先行(FAIL 即退出码 4,不烧训练时间)→ sidecar 训练。对照臂通过 ARM env 分批点火(base/lora/sidecar/sidecar-static 各自独立 kernel invocation,loss 曲线可直接横向比较)。blob 装配 roundtrip 验证通过。排队位次:depthkv 之后——Kaggle 当前 depthkv 排队中(10h+,P100 需求侧),loomsidecar 不抢位,等槽位自然轮转或用户指示插队。
