@@ -1411,3 +1411,8 @@ drafting 无需训练即有预测力,Ouro 综合征不成立。详细判读在 r
 - 判决:与 Metal 引擎高度同构,mmap→NoCopy、单 CB 融合派发、fused MoE、SWA ring 等 Strata 已实现对应物,**不重复立项**。prefetcht0/hugepage/SMP/VRAM 范式不适用统一内存。
 - **ADOPT 项 #1 已现场核销**:`.strata` pack 格式 64B 对齐 + tensor span 紧凑(pack_index.py align=64 实锤)——llm.asm 的 .asmbin 对齐心法我们已持有。
 - 剩余待查项(未核销):① dequant→requant 冗余转换扫描 ② KV 分页池化 ③ dispatch 网格均衡 ④ INK_EARLY_FLUSH 对照。②③④ 依赖 timeline-collect 腿(在队)落地后立项,① 可纯静态做。
+
+## 2026-12-05 13:55 dequant 冗余扫描落地(Hume):默认热路径干净,kv_fp8 tree-commit 有一处双重量化
+
+- 报告 `docs/inkling-optimization/research/dequant-redundancy-scan.md`。llm.asm top-5 待查项 ① 核销:**默认 M=1 decode 热路径无 dequant→requant 冗余**——SF4/NVFP4/Q8 全部 kernel 内联解码,activation 全程 fp32,expert 权重内联消费压缩字节。
+- 唯一实质发现(opt-in,非默认):kv_fp8 模式下 `ink_kv_store_tree_f16` 无条件存 fp16 + `ink_kv_tree_commit_f16` fp16→fp32→fp8 二次量化(ink_metal_ops.metal:2262/2291,代码注释自认)。修复方向明确(scratch 直存 fp8,预折 scale 进 kfac/vfac)。**排队但不急**:kv_fp8 在 parallel≥16 serving 才触发,当前 parallel 4-8 用不到;fp8 KV 本身被 Exact-on-Paper 重分类为有损(flip 3.36%),部署裁决未做。记入 backlog,等 CB server 宽并行立项时一并修。
