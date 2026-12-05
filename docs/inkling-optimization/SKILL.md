@@ -8675,3 +8675,23 @@ per token ≈ 36 × 24 × E × (key_dim+head_dim) ≈ 864 × 864 × 160 ≈ **11
 2. **对 strata CB server v2 的直接输入**：我们设计文档里 merged verify 已有 per-row (slot,pos,tok,want_logits)，缺的正是 tree 拓扑（draft 块作为分支挂进 verify row 空间）。LoopD 证明"drafting 不占 sequential step"在无新算子前提下可行——排进 CB server v2 设计修订，优先级在 dflash2 重训线落地后。
 3. **口径警示**:5.76× 是相对 Ouro-1.4B 自回归基线（all-depth-supervised 模型族）。Inkling 的 shallow readout 可行性闸门（pass-convergence-probe）未过之前，这只是设计弹药不是可迁移承诺——与 Floodgates defer 判决同口径。
 4. 生态位速记：LoopSpec（免训练 pipeline) < Floodgates(LoRA block draft) < LoopD(+ diffusion draft + tree 调度重叠）。我们的 dflash2 已覆盖 Floodgates 生态位，LoopD 的 tree 调度是下一个增量。
+
+## 2026-12-06 05:50 — noloopv2exact 三门验收收割完毕:rebase 判决正式落地【不 rebase,且 v2 差于 v1】
+
+`/tmp/ifeval_noloopv2exact.json`(n541 full coverage,gen4096,129min):**strict 28.3% / inst 42.7%**;ntok median 730 mean 962 p90 1860,**0/541 撞 cap**。三门齐(gsm8k/ifeval 本批+既有 math500):
+
+| 指标 | v1 生产(run5-noloopv2) | v2exact(社区 refinement) | run10-step16(发布主线) |
+|---|---|---|---|
+| gsm8k strict | **95.3%**(n150 canonical) | 85.3% | 93.3-93.7% 系 |
+| gsm8k ntok median | 82 | (未单列) | ~200 系 |
+| math500 acc | — | 89.8 / ntok392 | **94.4 / ntok217** |
+| ifeval strict | — | 28.3% / ntok730 | **31.8% / ntok339** |
+| loopstress | 0/24 tight 0 spiral(注:跑在 v1 上) | 未跑 | — |
+
+**判决链**:
+1. **v2exact vs v1 = 全面倒退不是 refinement**——gsm8k 整整 -10pp(95.3→85.3),而 v2 的全部"改进"编辑(156 attention tensors 的 wr_du/attn_sink L6-L23)没有在任何已测指标上兑现收益。卡面声明的 refinement 不可信,v1 adapter 平移路径**废弃**。
+2. **run12 rebase 正式否决**(预注册协议:v2 三门须胜 v1 才谈 rebase——v2 连 v1 都赢不了,更不用说 run10-step16 在 math500+ifeval+ntok 三线全胜 v2)。unbound 系全部分支(权重编辑+社区 fork)在标准 bench 上的死刑判决完成闭环。
+3. **遗留澄清**:v1 生产包(run5-noloopv2)在 gsm8k canonical 上是 unbound 系唯一亮点(95.3 strict / ntok82)——但这是"未修 ifeval 地板 26.2%"和"无审查行为"的价值,不改变 run10-step16 发布主线(math500+ifeval+ntok 三优)。loopstress 的 0/24 死锁免疫是 v1 已测资产;v2exact loopstress 腿**不值得排队**——赢不了 v1 的 checkpoint 不需要区分度测量。
+4. 若未来 loopstress 在 run10-step16 上复现死锁(当前 0/24 无漂移),才重新考虑 v1 的 attention 编辑 diff-extract 移植——这是 unbound 系唯一还开着的窄门,且不紧急。
+
+**成本备注**:ifeval 腿 129.4min GPU 换来了"不再碰 unbound 系"的终局确定性,是验收预算的标准用法。traj-math500-harvest(蒸馏弹药采集)已自动接上。
