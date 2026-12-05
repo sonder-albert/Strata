@@ -8324,3 +8324,15 @@ iso-termination 重估(见 run11-vs-run12-verdict.md 11:00 节)的直接后续:c
 **修复**:`ink_env_on()` 值语义(unset/""/0/false/no/off=false)落地 ink_serve.h,13 处布尔 flag 读取全部转换;mock 新增 `test_env_zero_value_disables` 回归(=0 leg 无 witness、零 packed rows、dense-M1 计数与 unset 完全一致),98/98 PASS。commit 已 push。
 
 **后续**:修正腿 `55-packrepair-ab-fixed` 已入 dropdir(同一命令,现在是真 ON/OFF);pool 按 key 更换 respawn,自然吃到修复后二进制。**凡见到旧 leg 结果引用 packrepair-merged-ab 的一律按无效处理**。
+
+## 2026-12-05 18:35 — Loom sidecar stage-1 payload 落地(smoke 5/5,对称门控陷阱实证)
+
+用户指令"试试 Loom 动态布线"的执行进展。audit 判决(见 loom-attention-audit.md)不变:忠实嫁接不可能,唯一可辩护路径 = zero-init 矩阵记忆 sidecar + LoRA 参数对照。`train_loomsidecar_cloud.py` 已入库 push,设计关键点:
+
+1. **对称零初始化是死适配器(smoke 实证,不是理论推演)**:读/写两端都零门控时 M 恒为零 → 读出恒为零 → 读门梯度为零,同时读门为零又切断写路径下游梯度。任何参数都收不到梯度,adapter 永远锁死在零。修复 = LoRA 式不对称:写路径恒通(随机初始化投影充当 LoRA-A 角色)+ MNorm 防爆 + 仅读门零初始化。zero-init 位不变性保持(读门乘数为零),但 d loss/d gate_read = rd ≠ 0,逃逸通道存在。
+2. looped 语义开关 `--m-pass-policy shared/reset`(论文零覆盖,arm-D 自测);reset 在层 6 每 pass 首火清零 M。
+3. 对照臂 `--arm base/lora/sidecar/sidecar-static`,LoRA 参数匹配自动解 rank;预注册判决:sidecar 不显著优于 LoRA → 机制增益未迁移,整条线放弃。
+4. `--selftest` 准入闸:zero-init diff==0.0 exact + 扰动灵敏 + 梯度可达,实跑前必过。
+5. 已知整合风险(首次 CUDA 实跑要盯):Inkling 自定义 layer 的 forward 签名(hidden_states 是否第一位置参数/tape 是否 tuple)、fp32 M 的显存开销(B4×T512×16×2304×4B≈600MB+autograd 保存)、loop 三遍触发下 pass 计数相位。
+
+排队位置:depthkv/ctrlgate 之后(Kaggle 周配额今日触顶,槽位释放顺序见 depthkv_seq.log);10M token 级趋势实验,小机器可跑。
