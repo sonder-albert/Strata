@@ -8263,3 +8263,16 @@ Mill 交付:新文件 `ink_timeline.h`(frame 模型,tl_run_graph 包装器自动
    - **注意**:第一个死亡错误文本 "Some modules are dispatched on the CPU or the disk... llm_int8_enable_fp32_cpu_offload" 是**误导性表象**——真因是上面的 merge conflict,bnb 根本没生效。
 
 **死亡点检查纪律**(重申):`kaggle kernels output` 在 RUNNING 中通常为空,只能靠 ERROR 后回读或死亡 watcher 定时探针;点火后 10/20 分钟必须手动 fetch 一次,**kernel 秒死不会自己告诉你**。
+
+## 2026-12-05 10:30 — wave60/61 裁决 + kaggle 修复第二波(leader 日志)
+
+**重要修正(覆盖 09:xx 条目)**:depthkv 的 nvfp4 config rewrite 修复方向**错误且有害**——transformers 的 NVFP4 quantizer 显式抛 `Loading pre-quantized NVFP4 checkpoints is not supported yet`(它只支持量化导出,不支持加载预量化 ckpt),rewrite 把静默可用变成显式报错;而 Inkling2LoopConfig 只注册在 ImageTextToText 下,fallback AutoModelForCausalLM 必死。**结论:transformers AutoModel 全系路径对此 ckpt 不可行,唯一活路是 engram 的手工流式加载**(meta-init Inkling2LoopForCausalLM + 流式 rename + native-quant expert blob 驻留 + triton JIT dequant,train_engram_cloud.py L585-653,bit-equal 于 transformers Inkling2LoopDequantizeExperts)。所有后续 cloud kernel(loopgate/ctrlgate/depthkv)的 loader 必须以此为唯一模板。[实测]
+
+**dspark-distill-v2 死亡点**:训练完整跑完 500 步(97min,数据 204000 anchors,F1/F2/F3/F4 修复全部生效,loss EMA 4.96→4.15 缓降但 acc/7pos 振荡 0.14-0.57 未收敛),死在导出:`l.q_norm` 是 nn.Parameter 不是 Module,AttributeError 毁全场。修复:export 修正 + 每 250 步非致命周期导出。version 2 已重推(10:17)。**教训入库:kernel 收尾 export 函数必须在 payload 合并前对真实模型类跑一次 dry-run**——这类"训练完美、导出即死"是最高浪费率的 bug 形态。
+
+**wave60 LoopRes/FLM 裁决(Anscombe,详版 research/wave60-loopres-mechanism.md)**:
+- ctrlgate <+5pp 时的下一手 = **LoopRes 元素最小适配**(MessageAttentionResidual 加 per-pass identity key,N(0,I) 初始化+零初始化 query,10-50M token)。硬证据:L≥4 content-only 崩溃、identity key Shapley 87-90%、含 MoE 受试者、MIT 开源。
+- **FLM 不做**(8B+ token、无 finetune 证据、未开源、M1 Max unembed 双读净负)。
+- **pass-skip 重估下调**:LoopRes 实测自由跳过=深度塌缩 0.05%,W=1 window 禁跳反全胜——"attend 全部早期 loop 就能跳中间 loop"的正例不成立。窄缝只剩浅 pass 独立交付的 loop-forcing 路线。这直接影响 yoco-prefill 的 P2 passskip 训练预期。
+
+**wave61 新增(详版 research/wave61-survey-2026-12-05.md)**:hustvl/MoLT 官方释出 mola_triton kernel(跨深度 depth-slots merge 参考实现);TALA 仓库为真实现;KV 4-bit channel-offset 诊断工具已落地 `tools/kv_channel_offset_analysis.py`(配 INK_KV_DUMP 用,fp8 OFF 采集);CurveK 位置直方图已进 `tools/planner_recalib.py`(dcut 数据验证管线正确)。nanoattention 152 tok/s 折算 M1 Max 水位 ~76 tok/s——我们 31-42 的引擎差距 1.8-2.4×,single-sync(P0 去假 barrier 由 Tesla 实施中)方向正确性再获独立证据。
