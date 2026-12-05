@@ -8282,3 +8282,13 @@ Mill 交付:新文件 `ink_timeline.h`(frame 模型,tl_run_graph 包装器自动
 **发布级发现**:constraints 家族(run11/12)math500 79.6% ≈ base 78%,而 run10-step12 92.8%。n=500 逐题配对:run10-only 72 题 vs run11-only 6 题——单向回归非噪声;集中 L5(47:2)、Intermediate Algebra(27:0)、Precalculus(15:1)。机制:run11 completion ntok 中位 97 vs run10 200——cap-hit 惩罚一刀切,L5 多步推理所需长链被提前终止。**含义**:run11/12 家族不能单独发布;"run10-step12+termination 最小修复"路线权重上升;下一代配方的长度惩罚必须按难度调制或对多步推理豁免。run12 math500 腿(prio 55)落地后最终裁决。
 
 **运维修复**:kaggle 终态 watcher 自愈化(RUNNING 时自动清旧 marker,版本重推不再失明);kterm 过期标记已清。kaggle REST `create_dataset_version` endpoint 修正(slug 必须在 URL,body 内 ownerSlug 导致 404 html)——distill v2 dataset 已成功建版本。
+
+## 2026-12-05 11:00 — T4-P0 假串行消除落地 + iso-termination 裁决链补全(leader 日志)
+
+**T4-P0(Tesla,commit 6e65f2485)**:4 对假 barrier 消除,全部 INK_NOFAKEBARRIER gated 默认 OFF,mock 97/97 双臂全绿。**设计文档两个候选直觉被逐对分析推翻**(splitk vs kv_store、kv_store vs sconv 实为 RAW 真依赖)——静态分析的防沉没机制按设计工作。判决腿 prio 57 入队(±2% 判平关闭方向预注册)。T4 里程碑:(a) buffer 内假 barrier 已处理;(b) verify cycle 级单同步编排是下一步,等 P0 判决 + INK_TIMELINE 数据。
+
+**iso-termination 定量(详版 research/run11-vs-run12-verdict.md)**:MMLU 增益 26/27.5pp 是终止行为非知识;**ctrlgate iso-acc 88.7% 全场最高**但 termination 49.8% 恶化——ctrlgate×termination 组合是训练侧最高杠杆(理论上限 88.7%+100% 超过一切现有候选);run10-step12 的真实硬增益收敛到 math500(+14.8pp,noparse 免疫)。
+
+**outcome-probe 埋点开工(Faraday)**:INK_DRAFT_TOP8_DUMP + tap sweep,按 pre-registered spec;HeadStart cheapest-gate 实验的引擎前置。
+
+**Kaggle 收尾自动化**:kernel_transitions watcher 自愈(重推清旧 marker)+ completion chain(kchain)自动 fetch 产物——v2/engram/depthkv 完成即落地验收材料,零人工。
