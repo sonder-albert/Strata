@@ -8316,3 +8316,11 @@ iso-termination 重估(见 run11-vs-run12-verdict.md 11:00 节)的直接后续:c
 
 ### 魔搭车道诊断(Huygens 报告)
 实例是真停了不是 API 陈旧:`GmtModifiedTime` 定格 12-02 23:50,用户今早点击未到达后端——大概率免费 GPU 池高峰 resourceTight 或滑块网络中断。vigil 已修(只认 GPU 行)。**唯一人工步骤:控制台点启动后停留确认卡片变"运行中";反复失败则深夜/清晨非高峰重试**。MS 线不携带 Kaggle NVFP4 加载 bug(走 bf16 NAS 产物链)。19.7h 免费额度仍在。
+
+## 2026-12-05 18:15 — 布尔 env presence 语义雷引爆实录:packrepair-merged-ab 无效,ink_env_on 修复落地
+
+**事故**:49 号 packrepair A/B( `--a-env INK_SPEC_PACK_REPAIR=0 --b-env INK_SPEC_PACK_REPAIR=1` )两腿 stderr 都带 pack-repair witness——引擎把布尔 env 当 presence 读(`getenv()!=nullptr`),`=0` 也是 ON。结果 speedup 1.0006、acceptance_gain 0.0、逐位一致是 trivially true(同一配置对同一配置)。**该腿所有数字作废,不构成 packed repair 的任何证据**(无论采纳还是否决)。这是 copy-prop vacuous-leg 之后第二个同类事故,共性教训:**A/B 两腿的"配置差异"必须用 stderr witness 的正/负双向证据验证,不能只看命令行**。
+
+**修复**:`ink_env_on()` 值语义(unset/""/0/false/no/off=false)落地 ink_serve.h,13 处布尔 flag 读取全部转换;mock 新增 `test_env_zero_value_disables` 回归(=0 leg 无 witness、零 packed rows、dense-M1 计数与 unset 完全一致),98/98 PASS。commit 已 push。
+
+**后续**:修正腿 `55-packrepair-ab-fixed` 已入 dropdir(同一命令,现在是真 ON/OFF);pool 按 key 更换 respawn,自然吃到修复后二进制。**凡见到旧 leg 结果引用 packrepair-merged-ab 的一律按无效处理**。
