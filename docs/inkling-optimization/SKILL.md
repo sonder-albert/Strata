@@ -8584,3 +8584,12 @@ v2 训练数据仅为 3000 窗旧切片(distill-taps dataset);本地 8135 窗 22
 - **速度差 +0.4% 在噪声内**(dec_ms 245.1 vs 244.3,单次运行无重复)——packing 对 decode 速度既无显著收益也无成本,**该特性的价值主张不成立为提速项**。
 - 正确性维度:byte-identical 4/8,4 个请求在 token 171-426 处分叉——packing ON/OFF **不是语义等价变换**(预期内,verify 合并改变 batch 组成从而影响数值路径;分叉点深在 100+ token 后,属于浮点噪声放大而非逻辑错误,acc_rate 几乎一致佐证)。
 - **决议:merged-verify packing 维持默认 ON**(不减速、接受率持平微升),但**不作为速度优化计入 CB server 收益预算**;其真实价值在 batch 吞吐场景(CB server v2),单流测量对此不敏感——原设计动机不变,速录结论为"免费但非收益"。
+
+## 2026-12-06 01:50 — neartie-margin 收割: NO-DECAY,proximity law 在 4K 内不约束;accuracy-margin 健康
+
+dcut_longctx_collect(STRATA_INK_NO_AMAX=1,512/1024 长度 ×2 深度,4 cases 完成,coverage 是 spec/harness 计数口径差异的又一小假阳性——verdict 字段完整):
+
+- verify 接受率:512-1024 桶 97.6%(n249),1024-1536 桶 99.2%(n250);深度桶 depth0 98.4%/depth1 100%
+- **margin_mean 28.5/23.1**(top1-top2 margin 桶均值,概率单位x100 口径)——即使完全去掉 amax 保护,候选路径 top1/top2 间距健康,**near-tie 翻转(prob<0.4 的 razor 边缘)不是现实风险源**:CB server v2 的 merged-verify 不需要为此加保守逻辑,cut0 关。
+- window vs deep 衰减 −1.6pp,"proximity law not binding inside 4K ctx"——与既往长上下文证据一致。
+- 对 nofakebarrier-ab(在跑)的意义:T4-P0 若判平,整条 sync 消除线关闭的证据链又多一环——天花板 10%(timeline-collect)+ margin 无风险,FAKE barrier 没有隐藏的正确性收益。
