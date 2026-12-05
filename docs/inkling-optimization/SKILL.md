@@ -8399,3 +8399,7 @@ math500 detail 实算(run10-step16,n500):**失败回答的 ntok 中位数是同�
 - T4 single-sync 设计文档 P0 ±2% 判平条款维持:10% 上限意味着 P0 即使满分也只有 ~10%,±2% 噪声带内判平即关闭的结论不变。
 
 **ENV-LINT 假阳性核销**:p1-prefillkv 腿报的 "INK_PREFILL_KV_MODE reach no code path" 是 orchestrator 的 KNOWN_ENVS 在启动时快照、不含今天新落地的 cd6086242(memcpy arm 在 ink_metal_runner.h,生产代码真实存在)。**p1 四腿不是 vacuous,继续跑**。orchestrator lint 机制本身需要每次腿启动时重扫或监听 git HEAD——低成本修复已记录待办,不影响当前测量。同类教训:lint 快照必须绑定引擎版本,否则新特性落地即误报。
+
+### 22:12 补充:unbound-v3 math500 对照落地——unbound 系两腿互相印证
+
+unbound-v3-sq10repack(n500 full coverage):**acc 88.2%,ntok 中位 395**(mean 637)——与 noloopv2exact(89.8/392)几乎重合。unbound 系两条腿在 math500 上的 token 成本口径一致(~390 中位),是 run10-step16(217)的 1.8 倍,正确率低 5-6pp。**"以后都用 unbound"的原始动机(快+不降智)在我们的标准 bench 上两条都不成立**;unbound 系剩余价值只剩:(a) 零死锁(loopstress 验收腿)、(b) 无审查行为(不在 bench 测量范围)。rebase 判决在 loopstress 落地前已可预判为"不 rebase"。
