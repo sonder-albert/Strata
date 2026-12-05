@@ -983,6 +983,10 @@ public:
         out.gpu_ms = runner_.last_draft_gpu_ms;
     }
 
+    void dspark_note_plen(int slot, int prompt_len) override {
+        if (slot >= 0 && slot < 64) runner_.draft_slot_plen[slot] = prompt_len;
+    }
+
     double last_forward_gpu_ms() const override { return runner_.last_gpu_ms; }
 
     int dspark_spec_step_greedy(

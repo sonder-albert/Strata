@@ -2402,6 +2402,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
             const int max_d = std::min(spec_nd_rows, rq.max_new - rq.generated - 1);
             const double gov_b0 = now_s();
             const double dcut_draft_t0 = now_s();
+            backend.dspark_note_plen(rq.slot, rq.prompt_len);
             int nd = backend.dspark_draft(rq.slot, rq.next_tok, rq.cur_pos, max_d, draft_ids, derr);
             // ---- D-cut insertion point (dcut-port-spec.md §3, solo chain only) ----
             // The draft kernel runs a fixed chain regardless (measured draft_ms already sunk),
@@ -2836,6 +2837,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                     const int max_d = std::min(slot_depth, rq.max_new - rq.generated - 1);
                     if (max_d < 1) continue;
                     std::string derr;
+                    backend.dspark_note_plen(rq.slot, rq.prompt_len);
                     int nd = backend.dspark_draft(rq.slot, rq.next_tok, rq.cur_pos, max_d, draft_ids_all[s], derr);
                     if (nd > 0) { nd_all[s] = nd; ++n_spec; backend.snapshot_slot(rq.slot); }
                 }

@@ -232,6 +232,9 @@ struct InkMetalRunner {
     mtl::Pipeline p_dsp_meff_top4_q8, p_dsp_beam4_init_s1, p_dsp_mjoint_beam4_bf16, p_dsp_mjoint_beam4_q8;
     mtl::Pipeline p_dsp_mrnn_beam4, p_dsp_meff_beam4_top2_q8, p_dsp_beam4_select;
     mtl::Pipeline p_vsl_remap;
+    // Outcome-probe instrumentation (INK_DRAFT_TOP8_DUMP): fused top-2-compatible
+    // chain scan + top-8 partials + softmax normalization, see ink_metal_dspark.metal §12c.
+    mtl::Pipeline p_dsp_meff_top8scan_q8, p_dsp_top8_reduce;
 
     // vocab-shortlist in-graph remap: ids[0..count-1] crop-row -> original token id, inserted right
     // after the argmax/top-k reduction that produced them so every downstream consumer (embed gather,
@@ -254,6 +257,25 @@ struct InkMetalRunner {
     }();
     float last_draft_margins[8] = {};
     double last_draft_gpu_ms = 0.0;
+
+    // ---- INK_DRAFT_TOP8_DUMP=<file> (outcome-probe-instrumentation-spec.md) ----
+    // Per draft chain step, dump the drafter chain head's exact top-8 candidate ids +
+    // softmax probabilities q_i(v) as JSONL rows joinable to INK_VERROW_DUMP rows on
+    // (slot, pos, i) + plen (the plen key guards the fg-probe P1-1 cross-request slot
+    // reuse false-match). Pure sidecar: when unset, zero added dispatches, zero host
+    // work, bitwise-identical chain. When set, the chain scan runs the top8scan kernel
+    // whose stride-2 partial writes are bit-identical to dspark_meff_argmax2_q8, so the
+    // chain tokens/margins are unchanged; the top-8/softmax outputs are additional
+    // side writes. Requires use_dspark_meff (the classic non-meff path is warned once
+    // and skipped). probs are softmax over cap*tanh(z/cap) transformed logits — the
+    // same softcap the verifier applies — normalized over the full cropped vocab.
+    bool use_draft_top8 = [] {
+        const char* e = std::getenv("INK_DRAFT_TOP8_DUMP");
+        return e && e[0];
+    }();
+    // plen of the request currently occupying each backend slot, fed by the serve
+    // layer through dspark_note_plen() before each draft (-1 = unknown/noted nowhere).
+    int draft_slot_plen[64] = {};
 
     // Limits & capacities
 int max_slots = 1;
@@ -394,6 +416,11 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
     mtl::Buffer bd_tok_chain, bd_part_val, bd_part_idx, bd_cand_val, bd_cand_idx;
     mtl::Buffer bd_dcut_margin;   // [8] floats, per-step top1-top2 margins (dcut only)
     mtl::Buffer bd_meff_sc, bd_meff_q;
+    // INK_DRAFT_TOP8_DUMP scratch: per-chain-step top-8 ids/values + softmax normalization.
+    // Layout: first the final per-step slices ([8 steps][8 entries]; t8sum per-step [Z, gmax]),
+    // then the scan-partial scratch areas at fixed offsets (nparts up to 16384 entries per
+    // partial, matching the bd_part_val/idx allocation ceiling).
+    mtl::Buffer bd_top8_v, bd_top8_i, bd_t8sum;
 
     // Metal 4 MPP workspace & optional concatenated FP16 trunk cache (on >= 24 GiB working-set Macs)
     mtl::Buffer b_mpp_x_f16, b_mpp_tmp_out, b_mpp_qh, b_mpp_rh;
@@ -647,6 +674,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         p_dsp_meff_argmax_q8 = cx->pipeline(lib_dspark, "dspark_meff_argmax_q8");
         p_dsp_meff_argmax2_q8 = cx->pipeline(lib_dspark, "dspark_meff_argmax2_q8");
         p_dsp_margin2_red    = cx->pipeline(lib_dspark, "dspark_margin2_reduce");
+        p_dsp_meff_top8scan_q8 = cx->pipeline(lib_dspark, "dspark_meff_top8scan_q8");
+        p_dsp_top8_reduce      = cx->pipeline(lib_dspark, "dspark_top8_reduce");
         p_dsp_meff_top3_q8  = cx->pipeline(lib_dspark, "dspark_meff_top3_q8");
         p_dsp_top3_red      = cx->pipeline(lib_dspark, "dspark_top3_reduce");
         p_dsp_meff_top4_q8  = cx->pipeline(lib_dspark, "dspark_meff_top4_q8");
@@ -992,7 +1021,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         bd_part_val = cx->alloc(16ul * 16384ul * 4);
         bd_part_idx = cx->alloc(16ul * 16384ul * 4);
         b_taps4     = cx->alloc(4 * MB * D * 4);
-        b_htap      = cx->alloc(8 * MB * D * 4);
+        b_htap      = cx->alloc(20 * MB * D * 4);   // slots 0-3 legacy visits, 4-6 pass exits, 8-19 INK_TAP_VISITS sweep
         // INK_QKV_TAP probe buffer: per-visit concatenated raw q/k/v projection outputs (M==1 only).
         // Row 0 suffices because the capture is gated to M==1 (no M_stride indexing).
         b_qkvtap    = cx->alloc((size_t)c.n_visits * ((size_t)c.n_head * c.head_dim + 2 * (size_t)c.n_kv * c.head_dim) * 4);
@@ -1051,6 +1080,15 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             bd_corr        = cx->alloc(D * 4);
             bd_tok_chain   = cx->alloc(8 * 4);
             bd_dcut_margin = cx->alloc(8 * 4);
+            if (use_draft_top8) {
+                // final slices first, then scan-partial scratch (see dispatch offsets):
+                //   v/i: [8 steps][8] finals at 0, partials at +8*8 entries, nparts*8 each
+                //   t8sum: [8 steps][2] finals at 0, partials at +8*2 entries, nparts*2 each
+                bd_top8_v = cx->alloc((8ul * 8 + 16384ul * 8) * 4);
+                bd_top8_i = cx->alloc((8ul * 8 + 16384ul * 8) * 4);
+                bd_t8sum  = cx->alloc((8ul * 2 + 16384ul * 2) * 4);
+                for (int si = 0; si < 64; ++si) draft_slot_plen[si] = -1;
+            }
             bd_cand_val    = cx->alloc(7ul * 512ul * sizeof(float));
             bd_cand_idx    = cx->alloc(7ul * 512ul * sizeof(int32_t));
 
@@ -2205,12 +2243,92 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             return v;
         }();
         static std::vector<int> htap_slot_of;  // visit -> target index, built once
+        // Effective (visit, dump-slot) pairs actually captured; populated once below.
+        // Declared here so the post-graph dump loop can read them. Legacy mode: slot == tap
+        // index 0..3. Sweep mode (INK_TAP_VISITS): indices 4..15 map to slots 8..19.
+        static std::vector<int> htap_eff_visits;
+        static std::vector<int> htap_eff_slots;
         if (htap_fp && htap_slot_of.empty()) {
             htap_slot_of.assign(64, -1);
-            for (int i = 0; i < (int)htap_visits.size() && i < 8; ++i) {
-                if (htap_visits[i] >= 0 && htap_visits[i] < 64) htap_slot_of[htap_visits[i]] = i;
+            // INK_TAP_VISITS (outcome-probe sweep extension): replaces the INK_HTAP visit list
+            // with an explicit sweep set. Tokens:
+            //   "pass3"      -> all 12 core-layer visits of the final loop pass
+            //                   (core_start + (num_passes-1)*ncore + (ip-core_start), ip in core)
+            //   <int>        -> a physical layer id read in the final loop pass (core ip in
+            //                   [core_start,core_end) maps like pass3 above; coda ip in
+            //                   [core_end,n_phys) maps to its once-per-step coda visit;
+            //                   prelude ip < core_start is its fixed prelude visit)
+            //   v<int>       -> a raw visit id, no remapping
+            // Storage: tap index 0..3 -> b_htap slots 0..3 (legacy layout), tap indices 4..15
+            // -> slots 8..19; slots 4..6 stay reserved for the pass-exit rows so the default
+            // (no INK_TAP_VISITS) capture is bit-identical to before. Max 16 sweep visits.
+            // A <file>.sweepmeta.json sidecar maps dump tags (= slots) to visit ids, written
+            // only in sweep mode.
+            const bool sweep_on = std::getenv("INK_TAP_VISITS") != nullptr;
+            if (!sweep_on) {
+                for (int i = 0; i < (int)htap_visits.size() && i < 8; ++i) {
+                    if (htap_visits[i] >= 0 && htap_visits[i] < 64) {
+                        htap_slot_of[htap_visits[i]] = i;
+                        htap_eff_visits.push_back(htap_visits[i]);
+                        htap_eff_slots.push_back(i);
+                    }
+                }
+            } else {
+                const int ncore = c.core_end - c.core_start;
+                const int lastpass = c.num_passes - 1;
+                auto visit_of_phys_final = [&](int ip) -> int {
+                    if (ip < 0 || ip >= c.n_phys) return -1;
+                    if (ip < c.core_start) return ip;
+                    if (ip < c.core_end) return c.core_start + lastpass * ncore + (ip - c.core_start);
+                    return c.core_start + c.alloc_passes * ncore + (ip - c.core_end);
+                };
+                std::vector<int> wanted;
+                std::string spec(std::getenv("INK_TAP_VISITS"));
+                size_t at = 0;
+                while (at <= spec.size()) {
+                    size_t nx = spec.find(',', at);
+                    std::string one = spec.substr(at, nx == std::string::npos ? nx : nx - at);
+                    if (one == "pass3") {
+                        for (int ip = c.core_start; ip < c.core_end; ++ip)
+                            wanted.push_back(visit_of_phys_final(ip));
+                    } else if (!one.empty()) {
+                        if (one[0] == 'v') {
+                            wanted.push_back((int)std::strtol(one.c_str() + 1, nullptr, 10));
+                        } else {
+                            wanted.push_back(visit_of_phys_final((int)std::strtol(one.c_str(), nullptr, 10)));
+                        }
+                    }
+                    if (nx == std::string::npos) break;
+                    at = nx + 1;
+                }
+                int ti = 0;
+                for (int v : wanted) {
+                    if (ti >= 16) break;
+                    if (v < 0 || v >= 64 || v >= c.n_visits) continue;
+                    const int sloti = (ti < 4) ? ti : (ti < 16 ? 4 + ti : -1);  // ti 4..15 -> slots 8..19
+                    if (sloti < 0 || htap_slot_of[v] >= 0) { ++ti; continue; }
+                    htap_slot_of[v] = sloti;
+                    htap_eff_visits.push_back(v);
+                    htap_eff_slots.push_back(sloti);
+                    ++ti;
+                }
+                if (!htap_eff_visits.empty()) {
+                    const char* hspec = std::getenv("INK_HTAP");
+                    std::string fspec = hspec ? hspec : "";
+                    const size_t comma = fspec.find(',');
+                    std::string mp = (comma == std::string::npos ? fspec : fspec.substr(0, comma)) + ".sweepmeta.json";
+                    FILE* mf = std::fopen(mp.c_str(), "w");
+                    if (mf) {
+                        std::fprintf(mf, "{\"format\":1,\"tag_is_slot\":true,\"map\":[");
+                        for (size_t k = 0; k < htap_eff_visits.size(); ++k)
+                            std::fprintf(mf, "%s{\"slot\":%d,\"visit\":%d}", k ? "," : "", htap_eff_slots[k], htap_eff_visits[k]);
+                        std::fprintf(mf, "]}\n");
+                        std::fclose(mf);
+                    }
+                }
             }
-            std::fprintf(stderr, "[ink HTAP] capturing %zu visits -> %s\n", htap_visits.size(), std::getenv("INK_HTAP"));
+            std::fprintf(stderr, "[ink HTAP] capturing %zu visits -> %s%s\n", htap_eff_visits.size(), std::getenv("INK_HTAP"),
+                         sweep_on ? " (INK_TAP_VISITS sweep)" : "");
         }
         const bool htap_on = htap_fp && !is_tree && M <= 8 && n_active_slots == 1;
 
@@ -4404,11 +4522,15 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             for (int row=0; row<M; ++row) {
                 const int pos=step.pos[row];
                 const int32_t tok = step.tok_ids[row];
-                for (int ti = 0; ti < (int)htap_visits.size() && ti < 8; ++ti) {
+                // tag == b_htap slot. Legacy mode slot == tap index (0..3, bitwise identical
+                // to before); sweep mode (INK_TAP_VISITS) extra taps live in slots 8..19 and
+                // the .sweepmeta.json sidecar maps tags to visit ids.
+                for (int ti = 0; ti < (int)htap_eff_slots.size() && ti < 20; ++ti) {
+                    const int sloti = htap_eff_slots[ti];
                     std::fwrite(&pos, sizeof(int), 1, htap_fp);
                     std::fwrite(&tok, sizeof(int32_t), 1, htap_fp);
-                    std::fwrite(&ti, sizeof(int), 1, htap_fp);
-                    std::fwrite(b_htap.as<float>()+(ti*M+row)*D, sizeof(float), D, htap_fp);
+                    std::fwrite(&sloti, sizeof(int), 1, htap_fp);
+                    std::fwrite(b_htap.as<float>()+(sloti*M+row)*D, sizeof(float), D, htap_fp);
                 }
                 // pass-exit rows: tags 4,5,6 = end-of-pass-0/1/2 b_cur (true pass outputs).
                 // Only rows for passes actually EXECUTED this step are meaningful; steps running
@@ -4798,7 +4920,42 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             if (use_dspark_meff) {
                 const size_t boff = (size_t)(s - 1) * (size_t)V * sizeof(float);
                 mtl::Dispatch dm;
-                if (use_dcut_margins) {
+                if (use_draft_top8 && use_dspark_meff) {
+                    // INK_DRAFT_TOP8_DUMP collection scan: dspark_meff_top8scan_q8 writes the
+                    // SAME stride-2 top-2 partials as dspark_meff_argmax2_q8 (bit-identical
+                    // scan order and tie-break), plus stride-8 top-8 partials and capped-
+                    // softmax accumulators as side outputs in the scratch region behind the
+                    // final slices. margin2_reduce consumes the top-2 partials exactly as in
+                    // the dcut path — chain drafting is bitwise identical to the D-cut
+                    // configuration, and the chain id itself is identical to the classic scan.
+                    // The top-8 ids leave the reduce kernel in crop space; the vsl remap
+                    // converts them to original vocab ids alongside the chain token.
+                    const size_t p8off = (size_t)8 * 8;      // scan-partial scratch base (entries)
+                    const size_t p2off = (size_t)8 * 2;
+                    dm.p = &p_dsp_meff_top8scan_q8;
+                    dm.grid[0] = (uint32_t)nparts_meff; dm.tg[0] = 256;
+                    dm.args = {mtl::Arg::B(b_logits, boff), mtl::Arg::B(bd_meff_sc), mtl::Arg::B(bd_meff_q),
+                               mtl::Arg::B(bd_latent), mtl::Arg::B(bd_part_val), mtl::Arg::B(bd_part_idx),
+                               mtl::Arg::B(bd_top8_v, p8off * 4), mtl::Arg::B(bd_top8_i, p8off * 4),
+                               mtl::Arg::B(bd_t8sum, p2off * 4), mtl::Arg::V(V), mtl::Arg::V(c.logit_softcap)};
+                    ds.push_back(std::move(dm));
+                    mtl::Dispatch dr;
+                    dr.p = &p_dsp_margin2_red; dr.grid[0] = 1; dr.tg[0] = 256;
+                    dr.args = {mtl::Arg::B(bd_part_val), mtl::Arg::B(bd_part_idx),
+                               mtl::Arg::B(bd_tok_chain, (size_t)s * 4),
+                               mtl::Arg::B(bd_dcut_margin, (size_t)s * 4), mtl::Arg::V(nparts_meff)};
+                    ds.push_back(std::move(dr));
+                    mtl::Dispatch dr8;
+                    dr8.p = &p_dsp_top8_reduce; dr8.grid[0] = 1; dr8.tg[0] = 256;
+                    dr8.args = {mtl::Arg::B(bd_top8_v, p8off * 4), mtl::Arg::B(bd_top8_i, p8off * 4),
+                                mtl::Arg::B(bd_t8sum, p2off * 4),
+                                mtl::Arg::B(bd_top8_v, (size_t)(s - 1) * 8 * 4),
+                                mtl::Arg::B(bd_top8_i, (size_t)(s - 1) * 8 * 4),
+                                mtl::Arg::B(bd_t8sum, (size_t)(s - 1) * 2 * 4),
+                                mtl::Arg::V(nparts_meff), mtl::Arg::V(c.logit_softcap)};
+                    ds.push_back(std::move(dr8));
+                    push_vsl_remap(ds, mtl::Arg::B(bd_top8_i, (size_t)(s - 1) * 8 * 4), 8);
+                } else if (use_dcut_margins) {
                     // D-cut scheme A: Top-2 partials (stride 2) + margin reduce; the chain id
                     // comes from the same scan with the same tie-break, so drafting is exact.
                     // The VSL remap below is orthogonal: it rewrites only the crop-row id, the
@@ -4856,6 +5013,78 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             std::memset(last_draft_margins, 0, sizeof(last_draft_margins));
         }
         const int32_t* chain = bd_tok_chain.as<int32_t>();
+
+        // INK_DRAFT_TOP8_DUMP=<file>: per draft chain step, append one JSONL row with the
+        // drafter chain head's exact top-8 candidates + full-vocab softmax probabilities
+        // q_i(v). Join keys mirror INK_VERROW_DUMP rows: pos = apos + i, plus plen to guard
+        // cross-request slot reuse (fg-probe P1-1 false-match). step is a monotonically
+        // increasing per-process draft counter (resets when anchor_pos returns to 0 for
+        // prefill-less harnesses). ids are ORIGINAL vocab ids (the in-graph vsl remap ran
+        // inside the chain dispatch list); probs are softmax over cap*tanh(z/cap) capped
+        // logits, exact full-vocab normalization (Z accumulated on GPU in fp32).
+        if (use_draft_top8 && use_dspark_meff) {
+            const bool vsl_on = vsl.active;
+            static FILE* t8fp = [] {
+                const char* p = std::getenv("INK_DRAFT_TOP8_DUMP");
+                if (!p || !p[0]) return (FILE*)nullptr;
+                FILE* f = std::fopen(p, "a");
+                if (!f) {
+                    std::fprintf(stderr, "[ink TOP8] open failed: %s\n", p);
+                } else {
+                    std::fprintf(stderr, "[ink TOP8] draft chain-head top-8 capture -> %s "
+                                         "(join key slot/pos/i/plen; ids original-vocab; probs capped-softmax)\n", p);
+                }
+                return f;
+            }();
+            static bool t8_meta_done = false;
+            if (t8fp && !t8_meta_done) {
+                t8_meta_done = true;
+                std::string mp = std::string(std::getenv("INK_DRAFT_TOP8_DUMP")) + ".meta.json";
+                FILE* mf = std::fopen(mp.c_str(), "w");
+                if (mf) {
+                    std::fprintf(mf, "{\"format\":1,\"join_keys\":[\"slot\",\"pos\",\"i\",\"plen\"],\"pos\":\"apos+i\",\"i\":\"draft index 0..nd-1 (verify row i)\",\"ids\":\"original vocab ids (post-vsl-remap)\",\"probs\":\"softmax over cap*tanh(z/cap) capped logits, full-vocab exact Z\",\"raw\":\"top8 values are RAW uncapped logits\",\"vsl\":%d}\n",
+                                 vsl_on ? 1 : 0);
+                    std::fclose(mf);
+                }
+            }
+            static long t8_step = 0;
+            if (t8fp) {
+                if (anchor_pos == 0) t8_step = 0;
+                const float* t8v = bd_top8_v.as<float>();
+                const int32_t* t8i = bd_top8_i.as<int32_t>();
+                const float* t8s = bd_t8sum.as<float>();
+                const float cap = c.logit_softcap;
+                const int plen = (slot >= 0 && slot < 64) ? draft_slot_plen[slot] : -1;
+                const long step0 = t8_step;
+                for (int i = 0; i < n_steps; ++i) {
+                    const float* vv = t8v + (size_t)i * 8;
+                    const int32_t* ii = t8i + (size_t)i * 8;
+                    const float Z = t8s[(size_t)i * 2 + 0];
+                    const float gmx = t8s[(size_t)i * 2 + 1];
+                    std::fprintf(t8fp, "{\"step\":%ld,\"slot\":%d,\"apos\":%d,\"pos\":%d,\"i\":%d,\"plen\":%d,\"draft_tok\":%d,\"top8_ids\":[",
+                                 step0 + i, slot, anchor_pos, anchor_pos + i, i, plen, (int)chain[i + 1]);
+                    for (int k = 0; k < 8; ++k) std::fprintf(t8fp, "%s%d", k ? "," : "", ii[k]);
+                    std::fprintf(t8fp, "],\"top8_probs\":[");
+                    for (int k = 0; k < 8; ++k) {
+                        const float z = cap * std::tanh(vv[k] / cap);
+                        const float p = (Z > 0.0f) ? std::exp(z - gmx) / Z : 0.0f;
+                        std::fprintf(t8fp, "%s%.8g", k ? "," : "", (double)p);
+                    }
+                    std::fprintf(t8fp, "],\"top8_raw\":[");
+                    for (int k = 0; k < 8; ++k) std::fprintf(t8fp, "%s%.6g", k ? "," : "", (double)vv[k]);
+                    std::fprintf(t8fp, "],\"fired\":1}\n");
+                }
+                std::fflush(t8fp);
+                t8_step += n_steps;
+            }
+        } else if (use_draft_top8 && !use_dspark_meff) {
+            static bool t8_warned = false;
+            if (!t8_warned) {
+                t8_warned = true;
+                std::fprintf(stderr, "[ink TOP8] INK_DRAFT_TOP8_DUMP requires the M_eff chain path "
+                                     "(use_dspark_meff); the classic hidden_out path is not instrumented, dump skipped\n");
+            }
+        }
 
         // INK_DRAFTDUMP: dump block inputs/outputs for offline distillation alignment.
         if (const char* dp = std::getenv("INK_DRAFTDUMP")) {

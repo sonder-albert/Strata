@@ -205,6 +205,15 @@ public:
         return 0;
     }
 
+    // Outcome-probe join-key plumbing (INK_DRAFT_TOP8_DUMP): the serve layer reports the
+    // prompt_len of the request occupying `slot` right before each draft call so the
+    // backend-side dump rows can carry the same plen key as INK_VERROW_DUMP rows (the
+    // fg-probe P1-1 cross-request slot-reuse guard). Non-pure default no-op: backends
+    // without the top8 instrumentation ignore it. Pure annotation — never affects compute.
+    virtual void dspark_note_plen(int slot, int prompt_len) {
+        (void)slot; (void)prompt_len;
+    }
+
     // D-cut observability of the MOST RECENT dspark_draft call on this slot
     // (dcut-port-spec.md §2/§4). gpu_ms is the draft forward's own GPU time (run_graph
     // is synchronous and the draft graph is one call), 0 when the backend has no GPU
