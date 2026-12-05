@@ -8351,3 +8351,16 @@ iso-termination 重估(见 run11-vs-run12-verdict.md 11:00 节)的直接后续:c
 `noloopv2exact-sq10repack.strata` math500(n500 full coverage,temp 0.6,seed 42,gen 4096,parallel 4):**acc 89.8%(449/500),40.8 tok/s**,by-level L1 97.7/L2 98.9/L3 95.2/L4 93.0/L5 73.9。参照系:base 78.0 / prime-prod 89.6(ntok 中位 393.5,+81% 长思考)/ run10-step16 **94.4** / run12 86.6 / run11 79.6。
 
 解读口径:unbound 系的价值主张是"砍思考废话"(termination 与 ntok 中位数),math500 正确率只是守门员指标——89.8 已显著高于 base,但比 run10-step16 低 4.6pp,**是否值得用取决于 ntok 成本对比(detail 在 /tmp/math500_noloopv2exact.json,等待中的 unbound-v3-math500 对照腿落地后一并算 ntok 分布)**。L5 73.9% 是主要失分区(run10-step16 对照待查)。raspy135 noloop 的 zero-tight-loop 收益在 loopstress 验收腿上才有区分度(math500 不考这个)。
+
+### 19:40 补充:ntok 中位数对照(同一 math500 协议,detail 实算)——比正确率更判决定性
+
+| checkpoint | math500 acc | ntok 中位 | ntok mean | p90 |
+|---|---|---|---|---|
+| **run10-step16(发布主线)** | **94.4** | **217** | 333 | 741 |
+| run10-step12 | 92.8 | 200 | 278 | 616 |
+| run12 | 86.6 | 190 | 219 | 400 |
+| run11 | 79.6 | 97 | 110 | 179 |
+| noloopv2exact(unbound 系社区权重编辑) | 89.8 | **392** | 612 | 1639 |
+| prime-prod(Tinker 30 步) | 89.6 | 394 | 635 | 1719 |
+
+**unbound 系在 math500 上并没有比 run10-step16 更短的思考**——中位 392 对 217,长 81%,且正确率低 4.6pp。unbound 宣传的"思考 token 中位 344→184"是在他们自己的 prompt 集上相对原版 base;在标准 bench 协议下,我们的 RL termination 训练在 token 效率和正确率上**同时**优于社区权重编辑路线。run10-step16 发布主线判决被此数据进一步加强;noloop 系的差异化价值只剩 loopstress 零死锁一项(验收腿未落地前不作数),不构成 rebase 理由。
