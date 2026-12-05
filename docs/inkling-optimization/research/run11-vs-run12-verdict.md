@@ -65,3 +65,21 @@
 2. "run10-step12 + termination 最小修复"路线权重上升:run10 保住了难题能力(math500 92.8%),缺的是 ifeval/termination/loopstress
 3. 理想的下一代训练配方:cap-hit 惩罚应该**按问题难度/推理链长度调制**,或者对 L4-L5 类多步推理题豁免——一刀切的长度惩罚被证明牺牲难题质量
 4. 待 run12 math500 落地后验证:run12(第二轮、目标是修 termination)是否比 run11 在 L5 上有所恢复——若恢复,第二轮配方方向正确但不足;若更差,第二轮是进一步恶化
+
+## 11:00 iso-termination 重估——MMLU 口径失真定量化(裁决级)
+
+细节行重析(per-subject 200 行样本层):
+
+| arm | overall acc | noparse | termination_rate | **iso-termination acc**(只算终止的题) |
+|---|---|---|---|---|
+| base | 57.6% | 160 | 53.6% | **82.0%** |
+| run10-step12 | 86.6% | 0 | 100% | **83.5%** |
+| run11-step16 | 81.8% | 1 | 100% | 80.0% |
+| ctrlgate | 55.8% | 189 | 49.8% | **88.7%** |
+
+**三个判决级事实**:
+1. **MMLU 增益几乎全是终止行为修复,不是知识增长**——base 在能终止的题上已 82%,run10 的知识增量只有 +1.5pp。之前警告的口径失真现在定量:27.5pp 里约 26pp 是 completion effect
+2. **run11 的 iso-acc(80.0%)低于 base(82.0%)和 run10(83.5%)**——constraints 配方在 MMLU 上也是轻微质量净负,与 math500 回归同向(同一机制:思考截断)
+3. **ctrlgate 是本表最有意思的行**:终止时正确率 88.7% 全场最高——门控适配确实在改善推理质量;但它把 termination 从 53.6% 恶化到 49.8%,净效果是整体更差。**ctrlgate × termination 修复的组合理论上限 = 88.7% 正确率 + 100% 终止**——这是训练侧最值得追求的组合,超过所有现有候选
+
+**对发布裁决的修正**:run10-step12 的"质量野兽"形象需要打折——iso-acc 83.5% vs base 82.0%,知识增量只有 +1.5pp,它的强项仍主要是行为修复(termination)+ math500 的真实增益(math500 无 noparse 口径问题,92.8% 是硬数字)。发布故事必须分开讲:math 是真增益,MMLU 是行为修复,ifeval/loopstress 是行为修复——这其实是个连贯且诚实的好故事。
