@@ -1429,3 +1429,10 @@ drafting 无需训练即有预测力,Ouro 综合征不成立。详细判读在 r
 - **prime-prod loopstress**:0/24 无循环(好),ntok 中位 **632**——比 run10-step16(450)和 run12(368)都长。"压思考"收益在 loopstress 压力域反转:难题/重复诱导场景下 prime 系话更多。结合 gsm8k 的 boxed 丢失,prime-prod 目前呈现**格式回归 + 长思考**双重负信号,等 math500 腿落地做终判(若 math500 无质量增益,run13 不采 prime 配方,转向"run10 基座 + 难度调制长度惩罚"的自研路线——该路线已因发布裁决独立成立)。
 - **depthkv watchdog 修复重启**:原脚本把 SSL 瞬断当致命错误退出(实际 kaggle push 本身工作正常——容量拒绝是真因)。已改为区分容量拒绝/网络瞬断/真错误三类,screen 重启,attempt 1 已正常报容量满。
 - mmlu-step16 = 86.8%(termination 100%,noparse 0,cap_hit 0)已并入 run11-vs-run12-verdict.md 15:10 裁决节。
+
+## 2026-12-05 15:35 wave64 增量扫描落地(Hegel):无推理期 retrofit 新货,nanoattention v0.3.7 值得复核兼容性
+
+- 报告 `docs/inkling-optimization/research/wave64-survey.md`(19 组查询/115 条去重)。实质新增 6 条全部需训练或不适用;LoopDrive(2612.06316)的"loop 收益=同一函数迭代细化"经验法则可做 varloop 动机证据(用现有 hidden probe 找 pass3 增益≈0 的层)。
+- **nanoattention v0.3.5-0.3.7 出自报 Inkling decode 路径**——与我们 v0.3.4 逆向拆解(152 tok/s=M3 Ultra 800GB/s+spec,base 57 tok/s)对照,若 v0.3.7 的 Inkling 兼容路径存在,其 Zig/Metal kernel 组织(465-500 dispatch/token、32KiB constant-cache 纪律)是 verify kernel 成本优化的现成参照。排期:timeline-collect 落地后对照评估,不提前。
+- GLM-5.4 仍无正式技术报告,gated update/hybrid KV 机制细节记入训练设计清单(§3)。
+- 社区无新增可执行 loop checkpoint。
