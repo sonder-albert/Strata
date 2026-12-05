@@ -8336,3 +8336,12 @@ iso-termination 重估(见 run11-vs-run12-verdict.md 11:00 节)的直接后续:c
 5. 已知整合风险(首次 CUDA 实跑要盯):Inkling 自定义 layer 的 forward 签名(hidden_states 是否第一位置参数/tape 是否 tuple)、fp32 M 的显存开销(B4×T512×16×2304×4B≈600MB+autograd 保存)、loop 三遍触发下 pass 计数相位。
 
 排队位置:depthkv/ctrlgate 之后(Kaggle 周配额今日触顶,槽位释放顺序见 depthkv_seq.log);10M token 级趋势实验,小机器可跑。
+
+## 2026-12-05 18:50 — Loom sidecar 整合核查:Inkling 已有深度累积向量记忆(block_states),实验解读口径更新
+
+为 sidecar payload 核查 inkling2_loop 真实 layer 签名时的重要发现:
+
+1. **接口确认**:loop decoder layer forward = `(hidden_states, block_states, messages=None, attention_mask, relative_distance, conv_mask, cache, cache_offset, **kwargs)`,**返回 plain tensor 非 tuple**;hidden_states 是第一位置参数,payload 的 patch 机制兼容。`cache_offset` 按 pass 区分,pass 计数相位以层 6 触发次数 mod 3 为准,成立。
+2. **重大架构事实:Inkling 已经内建一条深度累积记忆流**——`block_states` 沿深度 torch.cat 累积 block residual,经 `Inkling2LoopBlockAttentionResidual` 同时喂给 attention 输入和 MLP 输入;且 attention 的 Q/K/V 三路与 MLP 输入都有跨 pass message gate(ctrlgate 改的就是它)。**即 Loom 想解决的"垂直方向信息 impoverished"问题,Inkling 已经用向量流+门控的方式部分解决了**。这把 sidecar 实验的对照门槛抬高了:矩阵记忆 M 不是给一个没有深度记忆的模型加记忆,而是给已有向量流深度记忆的模型再加第二条(矩阵)流——边际收益预期应下调,判决时 sidecar vs LoRA 的差异必须超过"第二条向量记忆"的平凡解释才有意义。
+3. 反向利好:机制家族与该架构兼容性已被 block_states 证明——如果矩阵流赢了,不是"loop 架构排斥深度记忆"而是"矩阵容量确实增量"。
+4. 廉价的平行实验(备选):不挂新模块,直接微调现有 BlockAttentionResidual + message gate(它们本来就是干这个的)。如果这也追平 sidecar,matrix-memory 叙事整体关闭。此备选记在案,不占当前队列。
