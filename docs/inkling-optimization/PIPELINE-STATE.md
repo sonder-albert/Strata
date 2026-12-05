@@ -1455,3 +1455,8 @@ drafting 无需训练即有预测力,Ouro 综合征不成立。详细判读在 r
 - **额外复杂性**:fp-solve 设计本身就是"NF4 加载但控制面保持全精度"——加载路径要按 tensor 名分流(nvfp4 expert blob 原生 memmap + 控制面高精度解量化),比 ctrlgate 的纯加载修复更复杂。ports 工作量估计 2-3h。
 - **裁决**:fp-solve 排在 depthkv + ctrlgate/loopgate 之后(depthkv 已在 watchdog 排队第一顺位)。若 depthkv/ctrlgate 的 adapt 线产出正结果,fp-solve 的"pass 修复"问题可能被同族覆盖甚至取代;若它们失败,fp-solve 成为 pass 算术的最后手段,届时再投资 port。不重复点火。
 - 顺带实锤:Kaggle 周 quota 已 reset(现在推 depthkv 报的是"batch session count"不是"weekly quota"),engram+dspark-v2 仍占满两槽。
+
+## 2026-12-05 16:47 merged distill dataset 上传完成——v3 蒸馏弹药就位
+
+- `canhun2026/inkling-sq10-distill-taps` 新版本创建成功(11 parts × 2GB,8135 windows,gsm8k+math500 tagged harvest,slot-verified)。尺寸显示 0 是 Kaggle 后台处理延迟,不影响消费。
+- v3 蒸馏配方决策点(等 dspark-distill-v2 结果落地后设计):v2 的 500 步 EMA 4.96→4.15 缓降未收敛,数据量从原 8.5GB 升到 22GB(8135w vs ~3000w)且跨域——若 v2 live 验收通过,v3 的问题转为"更多数据+更长训练能否推过 mean_step 3.0";若 v2 live 失败,v3 必须先解决 teacher-forcing gap(DAgger 式 rollout 数据)而不是堆数据。
