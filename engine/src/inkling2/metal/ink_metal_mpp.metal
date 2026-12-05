@@ -267,6 +267,46 @@ kernel void ink_mpp_q8row_to_f16(
     if (k < K) dst[(size_t)r * K + k] = half(float(row[k]) * sc);
 }
 
+// SF4 (NVFP4 dense body: [16B hdr][N x K/2 E2M1 codes][N x K/16 E4M3 scales]) -> FP16
+// Each thread writes one 16-weight block: 8B codes (uint2) + 1B block scale.
+kernel void ink_mpp_sf4_to_f16(
+    device const uchar* W [[buffer(0)]],
+    device half* dst      [[buffer(1)]],
+    constant int& N       [[buffer(2)]],
+    constant int& K       [[buffer(3)]],
+    uint2 tgp [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    const int r = int(tgp.y);
+    if (r >= N) return;
+    const int nb = K >> 4;
+    const int b = int(tgp.x) * 256 + int(tid);
+    if (b >= nb) return;
+    device const float* hdr = (device const float*)W;
+    const float outer = hdr[0] / hdr[1];
+    const int Kc = K >> 1;
+    device const uchar* p_base = W + 16;
+    device const uchar* s_base = p_base + (size_t)N * Kc;
+    const uint2 bg = *((device const uint2*)(p_base + (size_t)r * Kc + b * 8));
+    const float sc = mpp_e4m3_to_f32(s_base[(size_t)r * nb + b]) * outer;
+    device half* out = dst + (size_t)r * K + b * 16;
+    out[0]  = half(kMppE2M1[bg.x & 15u] * sc);
+    out[1]  = half(kMppE2M1[(bg.x >> 4) & 15u] * sc);
+    out[2]  = half(kMppE2M1[(bg.x >> 8) & 15u] * sc);
+    out[3]  = half(kMppE2M1[(bg.x >> 12) & 15u] * sc);
+    out[4]  = half(kMppE2M1[(bg.x >> 16) & 15u] * sc);
+    out[5]  = half(kMppE2M1[(bg.x >> 20) & 15u] * sc);
+    out[6]  = half(kMppE2M1[(bg.x >> 24) & 15u] * sc);
+    out[7]  = half(kMppE2M1[bg.x >> 28] * sc);
+    out[8]  = half(kMppE2M1[bg.y & 15u] * sc);
+    out[9]  = half(kMppE2M1[(bg.y >> 4) & 15u] * sc);
+    out[10] = half(kMppE2M1[(bg.y >> 8) & 15u] * sc);
+    out[11] = half(kMppE2M1[(bg.y >> 12) & 15u] * sc);
+    out[12] = half(kMppE2M1[(bg.y >> 16) & 15u] * sc);
+    out[13] = half(kMppE2M1[(bg.y >> 20) & 15u] * sc);
+    out[14] = half(kMppE2M1[(bg.y >> 24) & 15u] * sc);
+    out[15] = half(kMppE2M1[bg.y >> 28] * sc);
+}
+
 kernel void ink_mpp_sk_to_f16(
     device const uchar* W [[buffer(0)]],
     device half* dst      [[buffer(1)]],
@@ -373,12 +413,16 @@ kernel void ink_mpp_split_kv_dyn(
 
 // Fused controller apply + RMSNorm reading concatenated [gain(2304), forget(2304)] (stride=4608)!
 // grid (M, 1, 1), 256 threads
+// ctrlgate pass-bias (opt-in): bias_pair = the firing's [forget 2304][message 2304] pair
+// (forget first; gain here IS the message gate). has_bias == 0 keeps bit-identical numerics.
 kernel void ink_mpp_ctrl_fuse_gf_norm(
     device const float* cur_buf [[buffer(0)]],
     device const float* msg_buf [[buffer(1)]],
     device const float* gf_buf  [[buffer(2)]],  // [M, 4608]
     device const float* norm_w  [[buffer(3)]],
     device float* out_buf       [[buffer(4)]],
+    device const float* bias_pair [[buffer(5)]],
+    constant int& has_bias      [[buffer(6)]],
     uint m   [[threadgroup_position_in_grid]],
     uint tid [[thread_index_in_threadgroup]]) {
     threadgroup float sh[8];
@@ -389,8 +433,10 @@ kernel void ink_mpp_ctrl_fuse_gf_norm(
     device float* dst = out_buf + (size_t)m * 2304;
     float ss = 0.0f;
     for (uint d = tid; d < 2304u; d += 256u) {
-        const float v = (1.0f - tanh(clamp(fp[d], -15.0f, 15.0f))) * cp[d]
-                      + tanh(clamp(gp[d], -15.0f, 15.0f)) * mp[d];
+        float fl = fp[d], gl = gp[d];
+        if (has_bias) { fl += bias_pair[d]; gl += bias_pair[2304 + d]; }
+        const float v = (1.0f - tanh(clamp(fl, -15.0f, 15.0f))) * cp[d]
+                      + tanh(clamp(gl, -15.0f, 15.0f)) * mp[d];
         dst[d] = v;
         ss += v * v;
     }
@@ -836,8 +882,12 @@ struct InkMppAttnArgs {
     int rel_extent;
     int kv_stride;
     float scale;
-    int pad;
+    int kv_fp8;   // 0 = main cache FP16, 1 = FP8_E4M3 (decompressed to FP16 at staging)
 };
+
+// Per-tensor constant FP8 KV scales (see ink_metal_ops.metal; must stay in sync!)
+#define INK_MPP_KV_FP8_KSCALE (22.627416997969522f / 448.0f)
+#define INK_MPP_KV_FP8_VSCALE (11.313708498984761f / 448.0f)
 
 // Pre-transpose Q [M, 24, 128] F32 -> Q_h [24, M_pad, 128] half (pre-scaled by 1/sqrt(128))
 // and R [M, 24, 16] F32 -> R_h [24, M_pad, 16] half
@@ -869,8 +919,8 @@ kernel void ink_mpp_relpos_gqa_pf(
     device const half* rel_proj_t   [[buffer(2)]],  // [1025, 16] transposed half (L1-hot!)
     device const float* sinks_buf   [[buffer(3)]],  // [M, 24]
     device const float* gate_buf    [[buffer(4)]],  // [M, 24, 128]
-    device const half* k_cache      [[buffer(5)]],  // [max_slots, kv_stride, 8, 128]
-    device const half* v_cache      [[buffer(6)]],  // [max_slots, kv_stride, 8, 128]
+    device const uchar* k_cache     [[buffer(5)]],  // [max_slots, kv_stride, 8, 128] half or fp8 (A.kv_fp8)
+    device const uchar* v_cache     [[buffer(6)]],  // [max_slots, kv_stride, 8, 128] half or fp8 (A.kv_fp8)
     device float* attn_out          [[buffer(7)]],  // [M, 24, 128]
     constant InkMppAttnArgs& A      [[buffer(8)]],
     uint2 tgp [[threadgroup_position_in_grid]],
@@ -923,6 +973,7 @@ kernel void ink_mpp_relpos_gqa_pf(
 
     for (int k0 = k_min; k0 < k_max; k0 += 64) {
         // 1. Stage K[64, 128] into sKV (128 threads x 8 uint4 = 64*128 halfs)
+        //    fp8: dequantize per element with the constant K scale folded in (half the DRAM bytes)
         for (int p = 0; p < 8; ++p) {
             const uint idx = uint(p * 128) + tid;
             const uint kr = idx >> 4;
@@ -932,7 +983,17 @@ kernel void ink_mpp_relpos_gqa_pf(
             if (kpos < k_max) {
                 const int kidx = A.is_swa ? (kpos & 1023) : kpos;
                 const size_t off = ((slot_kv_base + kidx) * 8 + kh) * 128 + kc;
-                kv = *((device const uint4*)(k_cache + off));
+                if (A.kv_fp8) {
+                    half4 hqa, hqb;
+                    for (int e = 0; e < 4; ++e) {
+                        hqa[e] = half(mpp_e4m3_to_f32(k_cache[off + uint(e)]) * INK_MPP_KV_FP8_KSCALE);
+                        hqb[e] = half(mpp_e4m3_to_f32(k_cache[off + uint(e + 4)]) * INK_MPP_KV_FP8_KSCALE);
+                    }
+                    kv.x = as_type<uint>(hqa.xy); kv.y = as_type<uint>(hqa.zw);
+                    kv.z = as_type<uint>(hqb.xy); kv.w = as_type<uint>(hqb.zw);
+                } else {
+                    kv = *((device const uint4*)((device const half*)k_cache + off));
+                }
             }
             *((threadgroup uint4*)(sKV + kr * 128u + kc)) = kv;
         }
@@ -1017,7 +1078,17 @@ kernel void ink_mpp_relpos_gqa_pf(
             if (kpos < k_max) {
                 const int kidx = A.is_swa ? (kpos & 1023) : kpos;
                 const size_t off = ((slot_kv_base + kidx) * 8 + kh) * 128 + vc;
-                vv = *((device const uint4*)(v_cache + off));
+                if (A.kv_fp8) {
+                    half4 hqa, hqb;
+                    for (int e = 0; e < 4; ++e) {
+                        hqa[e] = half(mpp_e4m3_to_f32(v_cache[off + uint(e)]) * INK_MPP_KV_FP8_VSCALE);
+                        hqb[e] = half(mpp_e4m3_to_f32(v_cache[off + uint(e + 4)]) * INK_MPP_KV_FP8_VSCALE);
+                    }
+                    vv.x = as_type<uint>(hqa.xy); vv.y = as_type<uint>(hqa.zw);
+                    vv.z = as_type<uint>(hqb.xy); vv.w = as_type<uint>(hqb.zw);
+                } else {
+                    vv = *((device const uint4*)((device const half*)v_cache + off));
+                }
             }
             *((threadgroup uint4*)(sKV + vr * 128u + vc)) = vv;
         }

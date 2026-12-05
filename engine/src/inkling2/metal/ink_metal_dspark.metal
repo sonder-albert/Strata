@@ -855,6 +855,351 @@ kernel void dspark_meff_argmax_q8(
 }
 
 // ============================================================================
+// 12b. D-cut per-step confidence extraction (spec: docs/inkling-optimization/dcut-port-spec.md)
+//      Identical full-vocab M_eff scan to dspark_meff_argmax_q8, but each partial tracks its
+//      LOCAL Top-2 so the reduce stage can compute the global top1 - top2 margin of every
+//      chain step. Only dispatched when the host enables INK_SPEC_DCUT: the classic Top-1
+//      kernel above stays bitwise untouched for the default configuration.
+// ============================================================================
+
+static inline void dsp_top2i_insert(thread float (&tv)[2], thread int (&ti)[2], float v, int idx) {
+    if (v > tv[1] || (v == tv[1] && idx < ti[1])) {
+        if (v > tv[0] || (v == tv[0] && idx < ti[0])) {
+            tv[1] = tv[0]; ti[1] = ti[0];
+            tv[0] = v; ti[0] = idx;
+        } else {
+            tv[1] = v; ti[1] = idx;
+        }
+    }
+}
+
+// grid (ceil(V / 32), 1, 1), 256 threads -> part_v/part_i hold 2 entries per TG (stride 2).
+// The top1 lane reproduces dspark_meff_argmax_q8 exactly: same scan order, same first-max
+// tie-break by smaller vocab index.
+kernel void dspark_meff_argmax2_q8(
+    device const float* base_row [[buffer(0)]],
+    device const float* meff_sc  [[buffer(1)]],
+    device const char* meff_q    [[buffer(2)]],
+    device const float* latent   [[buffer(3)]],
+    device float* part_v         [[buffer(4)]],  // [ceil(V/32) * 2]
+    device int* part_i           [[buffer(5)]],  // [ceil(V/32) * 2]
+    constant int& V              [[buffer(6)]],
+    uint tg  [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]]) {
+    threadgroup float4 sh_lat[64];
+    threadgroup float sh_v[16];
+    threadgroup int sh_i[16];
+    if (tid < 64u) sh_lat[tid] = ((device const float4*)latent)[tid];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const uint sg = tid >> 5, lane = tid & 31;
+    const int v0 = int(tg) * 32 + int(sg) * 4;
+    float tv[2] = {-1e30f, -1e30f};
+    int   ti[2] = {0, 0};
+    if (v0 < V) {
+        const bool h1 = (v0 + 1) < V, h2 = (v0 + 2) < V, h3 = (v0 + 3) < V;
+        const int l0 = int(lane) * 2, l1 = l0 + 1;
+        const float4 x0 = sh_lat[l0], x1 = sh_lat[l1];
+        device const char4* q0 = (device const char4*)(meff_q + (size_t)v0 * 256);
+        device const char4* q1 = (device const char4*)(meff_q + (size_t)(v0 + (h1 ? 1 : 0)) * 256);
+        device const char4* q2 = (device const char4*)(meff_q + (size_t)(v0 + (h2 ? 2 : 0)) * 256);
+        device const char4* q3 = (device const char4*)(meff_q + (size_t)(v0 + (h3 ? 3 : 0)) * 256);
+        float a0 = dot(float4(q0[l0]), x0) + dot(float4(q0[l1]), x1);
+        float a1 = h1 ? (dot(float4(q1[l0]), x0) + dot(float4(q1[l1]), x1)) : 0.0f;
+        float a2 = h2 ? (dot(float4(q2[l0]), x0) + dot(float4(q2[l1]), x1)) : 0.0f;
+        float a3 = h3 ? (dot(float4(q3[l0]), x0) + dot(float4(q3[l1]), x1)) : 0.0f;
+        dsp_top2i_insert(tv, ti, base_row[v0] + simd_sum(a0) * meff_sc[v0], v0);
+        if (h1) dsp_top2i_insert(tv, ti, base_row[v0 + 1] + simd_sum(a1) * meff_sc[v0 + 1], v0 + 1);
+        if (h2) dsp_top2i_insert(tv, ti, base_row[v0 + 2] + simd_sum(a2) * meff_sc[v0 + 2], v0 + 2);
+        if (h3) dsp_top2i_insert(tv, ti, base_row[v0 + 3] + simd_sum(a3) * meff_sc[v0 + 3], v0 + 3);
+    }
+    if (lane == 0) {
+        sh_v[sg * 2 + 0] = tv[0]; sh_i[sg * 2 + 0] = ti[0];
+        sh_v[sg * 2 + 1] = tv[1]; sh_i[sg * 2 + 1] = ti[1];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0) {
+        float bv[2] = {-1e30f, -1e30f};
+        int   bi[2] = {0, 0};
+        for (int k = 0; k < 16; ++k) dsp_top2i_insert(bv, bi, sh_v[k], sh_i[k]);
+        part_v[tg * 2 + 0] = bv[0]; part_i[tg * 2 + 0] = bi[0];
+        part_v[tg * 2 + 1] = bv[1]; part_i[tg * 2 + 1] = bi[1];
+    }
+}
+
+// Global Top-2 reduce across nparts partial pairs: writes the chain token id AND the
+// top1 - top2 margin for this chain step. 1 TG x 256 threads.
+kernel void dspark_margin2_reduce(
+    device const float* part_v   [[buffer(0)]],  // [nparts * 2]
+    device const int* part_i     [[buffer(1)]],  // [nparts * 2]
+    device int* tok_chain_dst    [[buffer(2)]],  // [1]
+    device float* margin_dst     [[buffer(3)]],  // [1]
+    constant int& nparts         [[buffer(4)]],
+    uint tid [[thread_index_in_threadgroup]]) {
+    threadgroup float sh_v[256 * 2];
+    threadgroup int sh_i[256 * 2];
+    float tv[2] = {-1e30f, -1e30f};
+    int   ti[2] = {0, 0};
+    for (int p = int(tid); p < nparts; p += 256) {
+        dsp_top2i_insert(tv, ti, part_v[p * 2 + 0], part_i[p * 2 + 0]);
+        dsp_top2i_insert(tv, ti, part_v[p * 2 + 1], part_i[p * 2 + 1]);
+    }
+    sh_v[tid * 2 + 0] = tv[0]; sh_i[tid * 2 + 0] = ti[0];
+    sh_v[tid * 2 + 1] = tv[1]; sh_i[tid * 2 + 1] = ti[1];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 128; s > 0; s >>= 1) {
+        if (tid < s) {
+            float bv[2] = {sh_v[tid * 2 + 0], sh_v[tid * 2 + 1]};
+            int   bi[2] = {sh_i[tid * 2 + 0], sh_i[tid * 2 + 1]};
+            const uint o = (tid + s) * 2;
+            dsp_top2i_insert(bv, bi, sh_v[o + 0], sh_i[o + 0]);
+            dsp_top2i_insert(bv, bi, sh_v[o + 1], sh_i[o + 1]);
+            sh_v[tid * 2 + 0] = bv[0]; sh_i[tid * 2 + 0] = bi[0];
+            sh_v[tid * 2 + 1] = bv[1]; sh_i[tid * 2 + 1] = bi[1];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (tid == 0) {
+        tok_chain_dst[0] = sh_i[0];
+        margin_dst[0] = sh_v[0] - sh_v[1];
+    }
+}
+
+// ============================================================================
+// 12c. Outcome-probe instrumentation (spec: docs/inkling-optimization/research/
+//      outcome-probe-instrumentation-spec.md): INK_DRAFT_TOP8_DUMP chain scan variant.
+//      dspark_meff_top8scan_q8 is a drop-in superset of dspark_meff_argmax2_q8:
+//      the stride-2 top-2 partials it writes are bit-identical to the argmax2 kernel
+//      (same scan order, same simd reduction, same first-max tie-break), so the chain
+//      token and margin produced downstream by dspark_margin2_reduce are unchanged.
+//      On top of that it additionally records, per threadgroup:
+//        - the TG-local top-8 (raw logit value + crop-space id) into part8_v/part8_i
+//        - the TG-local exp-sum of SOFTCAPPED logits (cap*tanh(z/cap), the same
+//          transform ink_softcap_f32 applies to verifier logits) plus the TG-local
+//          maximum capped logit, so the reduce stage can produce an exact full-vocab
+//          softmax normalization for the drafter distribution q_i(v).
+//      Exactness note: a TG covers 32 vocab rows, so the TG-local top-8 contains every
+//      global top-8 candidate of that TG; merging partials in the reduce kernel is exact.
+//      Only dispatched when the host enables INK_DRAFT_TOP8_DUMP — production default
+//      runs the untouched classic argmax/argmax2 kernels.
+// ============================================================================
+
+static inline void dsp_top8i_insert(thread float (&tv)[8], thread int (&ti)[8], float v, int idx) {
+    for (int k = 0; k < 8; ++k) {
+        if (v > tv[k] || (v == tv[k] && idx < ti[k])) {
+            for (int j = 7; j > k; --j) { tv[j] = tv[j - 1]; ti[j] = ti[j - 1]; }
+            tv[k] = v; ti[k] = idx;
+            return;
+        }
+    }
+}
+
+// grid (ceil(V / 32), 1, 1), 256 threads. Writes BOTH stride-2 top-2 partials
+// (bit-identical to dspark_meff_argmax2_q8) and stride-8 top-8 partials + sumexp accumulators.
+kernel void dspark_meff_top8scan_q8(
+    device const float* base_row [[buffer(0)]],
+    device const float* meff_sc  [[buffer(1)]],
+    device const char* meff_q    [[buffer(2)]],
+    device const float* latent   [[buffer(3)]],
+    device float* part_v         [[buffer(4)]],  // [ceil(V/32) * 2]  top-2 partials (as argmax2)
+    device int* part_i           [[buffer(5)]],  // [ceil(V/32) * 2]
+    device float* part8_v        [[buffer(6)]],  // [ceil(V/32) * 8]  top-8 partials, RAW logits
+    device int* part8_i          [[buffer(7)]],  // [ceil(V/32) * 8]  crop-space ids
+    device float* t8sum          [[buffer(8)]],  // [ceil(V/32) * 2]  per-TG: [0]=sumexp(capped, local max), [1]=local max capped
+    constant int& V              [[buffer(9)]],
+    constant float& cap          [[buffer(10)]],
+    uint tg  [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]]) {
+    threadgroup float4 sh_lat[64];
+    threadgroup float sh_v[16];
+    threadgroup int sh_i[16];
+    threadgroup float sh4_v[8 * 4];   // per-simdgroup sorted values of its 4 rows
+    threadgroup int sh4_i[8 * 4];
+    threadgroup float sh_se[8];       // per-simdgroup exp-sum of capped logits (local max)
+    threadgroup float sh_mx[8];       // per-simdgroup max capped logit
+    if (tid < 64u) sh_lat[tid] = ((device const float4*)latent)[tid];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const uint sg = tid >> 5, lane = tid & 31;
+    const int v0 = int(tg) * 32 + int(sg) * 4;
+    float tv[2] = {-1e30f, -1e30f};
+    int   ti[2] = {0, 0};
+    float l4[4] = {-1e30f, -1e30f, -1e30f, -1e30f};
+    if (v0 < V) {
+        const bool h1 = (v0 + 1) < V, h2 = (v0 + 2) < V, h3 = (v0 + 3) < V;
+        const int l0 = int(lane) * 2, l1 = l0 + 1;
+        const float4 x0 = sh_lat[l0], x1 = sh_lat[l1];
+        device const char4* q0 = (device const char4*)(meff_q + (size_t)v0 * 256);
+        device const char4* q1 = (device const char4*)(meff_q + (size_t)(v0 + (h1 ? 1 : 0)) * 256);
+        device const char4* q2 = (device const char4*)(meff_q + (size_t)(v0 + (h2 ? 2 : 0)) * 256);
+        device const char4* q3 = (device const char4*)(meff_q + (size_t)(v0 + (h3 ? 3 : 0)) * 256);
+        float a0 = dot(float4(q0[l0]), x0) + dot(float4(q0[l1]), x1);
+        float a1 = h1 ? (dot(float4(q1[l0]), x0) + dot(float4(q1[l1]), x1)) : 0.0f;
+        float a2 = h2 ? (dot(float4(q2[l0]), x0) + dot(float4(q2[l1]), x1)) : 0.0f;
+        float a3 = h3 ? (dot(float4(q3[l0]), x0) + dot(float4(q3[l1]), x1)) : 0.0f;
+        // simd_sum is uniform across the simdgroup: every lane holds the same reduced logit,
+        // so the instrumentation top-8/sumexp side outputs (l4) reuse the EXACT values that
+        // feed the chain partials — one dot pass total, no association divergence.
+        l4[0] = base_row[v0] + simd_sum(a0) * meff_sc[v0];
+        if (h1) l4[1] = base_row[v0 + 1] + simd_sum(a1) * meff_sc[v0 + 1];
+        if (h2) l4[2] = base_row[v0 + 2] + simd_sum(a2) * meff_sc[v0 + 2];
+        if (h3) l4[3] = base_row[v0 + 3] + simd_sum(a3) * meff_sc[v0 + 3];
+        dsp_top2i_insert(tv, ti, l4[0], v0);
+        if (h1) dsp_top2i_insert(tv, ti, l4[1], v0 + 1);
+        if (h2) dsp_top2i_insert(tv, ti, l4[2], v0 + 2);
+        if (h3) dsp_top2i_insert(tv, ti, l4[3], v0 + 3);
+    }
+    if (lane == 0) {
+        // top-2 partials — identical writes to dspark_meff_argmax2_q8
+        sh_v[sg * 2 + 0] = tv[0]; sh_i[sg * 2 + 0] = ti[0];
+        sh_v[sg * 2 + 1] = tv[1]; sh_i[sg * 2 + 1] = ti[1];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0) {
+        // ---- stride-2 top-2 partials: bit-identical merge to dspark_meff_argmax2_q8 ----
+        float bv[2] = {-1e30f, -1e30f};
+        int   bi[2] = {0, 0};
+        for (int k = 0; k < 16; ++k) dsp_top2i_insert(bv, bi, sh_v[k], sh_i[k]);
+        part_v[tg * 2 + 0] = bv[0]; part_i[tg * 2 + 0] = bi[0];
+        part_v[tg * 2 + 1] = bv[1]; part_i[tg * 2 + 1] = bi[1];
+    }
+    if (lane == 0) {
+        // order the simdgroup's quad (valid rows only), insertion with smaller-index tie-break
+        float ov[4] = {-1e30f, -1e30f, -1e30f, -1e30f};
+        int   oi[4] = {0, 0, 0, 0};
+        for (int r = 0; r < 4; ++r) {
+            const int vv = v0 + r;
+            if (v0 < V && vv < V) {
+                float tv4[4] = {ov[0], ov[1], ov[2], ov[3]};
+                int   ti4[4] = {oi[0], oi[1], oi[2], oi[3]};
+                for (int k = 0; k < 4; ++k) {
+                    if (l4[r] > tv4[k] || (l4[r] == tv4[k] && vv < ti4[k])) {
+                        for (int j = 3; j > k; --j) { tv4[j] = tv4[j - 1]; ti4[j] = ti4[j - 1]; }
+                        tv4[k] = l4[r]; ti4[k] = vv;
+                        break;
+                    }
+                }
+                for (int k = 0; k < 4; ++k) { ov[k] = tv4[k]; oi[k] = ti4[k]; }
+            }
+        }
+        for (int k = 0; k < 4; ++k) {
+            sh4_v[sg * 4 + k] = ov[k];
+            sh4_i[sg * 4 + k] = oi[k];
+        }
+        // per-simdgroup capped sumexp with local max (capped logits, model softcap semantics)
+        const float inv = 1.0f / cap;
+        float mx = -1e30f;
+        for (int r = 0; r < 4; ++r) {
+            const int vv = v0 + r;
+            if (v0 < V && vv < V) {
+                const float z = cap * tanh(clamp(l4[r] * inv, -15.0f, 15.0f));
+                if (z > mx) mx = z;
+            }
+        }
+        float se = 0.0f;
+        for (int r = 0; r < 4; ++r) {
+            const int vv = v0 + r;
+            if (v0 < V && vv < V) {
+                const float z = cap * tanh(clamp(l4[r] * inv, -15.0f, 15.0f));
+                se += precise::exp(z - mx);
+            }
+        }
+        sh_se[sg] = se;
+        sh_mx[sg] = mx;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0) {
+        // merge the 8 per-simdgroup ordered quads into the TG top-8
+        float tv8[8] = {-1e30f, -1e30f, -1e30f, -1e30f, -1e30f, -1e30f, -1e30f, -1e30f};
+        int   ti8[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        for (int k = 0; k < 32; ++k) dsp_top8i_insert(tv8, ti8, sh4_v[k], sh4_i[k]);
+        for (int k = 0; k < 8; ++k) {
+            part8_v[tg * 8 + k] = tv8[k];
+            part8_i[tg * 8 + k] = ti8[k];
+        }
+        // merge the 8 per-simdgroup sumexps with global max rescale
+        float gmx = -1e30f;
+        for (int s = 0; s < 8; ++s) if (sh_mx[s] > gmx) gmx = sh_mx[s];
+        float se = 0.0f;
+        for (int s = 0; s < 8; ++s) se += sh_se[s] * precise::exp(sh_mx[s] - gmx);
+        t8sum[tg * 2 + 0] = se;
+        t8sum[tg * 2 + 1] = gmx;
+    }
+}
+
+// Global top-8 reduce across nparts partials + exact softmax normalization of capped logits.
+// 1 TG x 256 threads. Writes, for this chain step:
+//   top8_v[0..7] : RAW logits of the global top-8 (crop-space ordering)
+//   top8_i[0..7] : crop-space ids (host/vsl remap converts to original vocab ids)
+//   misc[0]      : Z = full-vocab softmax normalization of CAPPED logits (rescaled to global max)
+//   misc[1]      : global max capped logit (host computes p = exp(cap(z) - gmax) / Z)
+kernel void dspark_top8_reduce(
+    device const float* part8_v  [[buffer(0)]],  // [nparts * 8]
+    device const int* part8_i    [[buffer(1)]],  // [nparts * 8]
+    device const float* t8sum    [[buffer(2)]],  // [nparts * 2]
+    device float* top8_v         [[buffer(3)]],  // [8]
+    device int* top8_i           [[buffer(4)]],  // [8]
+    device float* misc           [[buffer(5)]],  // [2]
+    constant int& nparts         [[buffer(6)]],
+    constant float& cap          [[buffer(7)]],
+    uint tid [[thread_index_in_threadgroup]]) {
+    threadgroup float sh_v[256 * 8];
+    threadgroup int sh_i[256 * 8];
+    threadgroup float sh_se[256];
+    threadgroup float sh_mx[256];
+    float tv[8] = {-1e30f, -1e30f, -1e30f, -1e30f, -1e30f, -1e30f, -1e30f, -1e30f};
+    int   ti[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    float mx = -1e30f;
+    for (int p = int(tid); p < nparts; p += 256) {
+        for (int k = 0; k < 8; ++k) dsp_top8i_insert(tv, ti, part8_v[p * 8 + k], part8_i[p * 8 + k]);
+        const float m = t8sum[p * 2 + 1];
+        if (m > mx) mx = m;
+    }
+    for (int k = 0; k < 8; ++k) {
+        sh_v[tid * 8 + k] = tv[k];
+        sh_i[tid * 8 + k] = ti[k];
+    }
+    sh_mx[tid] = mx;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    // second pass for the exp sums once each thread's local max is fixed: each thread
+    // rescales its partitions' sumexps by its own local max, then a tree reduce merges.
+    float se = 0.0f;
+    for (int p = int(tid); p < nparts; p += 256) {
+        se += t8sum[p * 2 + 0] * precise::exp(t8sum[p * 2 + 1] - mx);
+    }
+    sh_se[tid] = se;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 128; s > 0; s >>= 1) {
+        if (tid < s) {
+            float bv[8]; int bi[8];
+            for (int k = 0; k < 8; ++k) { bv[k] = sh_v[tid * 8 + k]; bi[k] = sh_i[tid * 8 + k]; }
+            const uint o = (tid + s) * 8;
+            for (int k = 0; k < 8; ++k) dsp_top8i_insert(bv, bi, sh_v[o + k], sh_i[o + k]);
+            for (int k = 0; k < 8; ++k) {
+                sh_v[tid * 8 + k] = bv[k];
+                sh_i[tid * 8 + k] = bi[k];
+            }
+            // softmax pieces: max takes max, sums rescale onto the surviving max
+            const float m0 = sh_mx[tid], m1 = sh_mx[tid + s];
+            const float mm = (m0 > m1) ? m0 : m1;
+            const float ssum = sh_se[tid] * precise::exp(m0 - mm) + sh_se[tid + s] * precise::exp(m1 - mm);
+            sh_mx[tid] = mm;
+            sh_se[tid] = ssum;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (tid == 0) {
+        for (int k = 0; k < 8; ++k) {
+            top8_v[k] = sh_v[k];
+            top8_i[k] = sh_i[k];
+        }
+        misc[0] = sh_se[0];
+        misc[1] = sh_mx[0];
+        (void)cap;
+    }
+}
+
+// ============================================================================
 // 13. Multi-Branch Tree DSpark Kernels (Exact 0.00000 KLD!)
 //     - Zero extra 3-layer DSpark or unembed compute!
 //     - Single-pass Top-3 extraction over full 200,058 vocab via M_eff (~0.10 ms/step)
@@ -1457,4 +1802,22 @@ kernel void dspark_beam4_select(
         beam_logp[tid] = win_lp[tid];
         beam_pidx[tid] = win_pidx[tid];
     }
+}
+
+// vocab-shortlist remap (docs/inkling-optimization/vocab-shortlist-design.md): the draft chains
+// produce token ids as CROPPED-unembed row indices, but every downstream consumer (the embed
+// row gather of the next chain step, the markov_w1 row lookup, the verify batch input) needs
+// ORIGINAL token ids. One thread rewrites ids[0] = table[ids[0]] in place, inside the same
+// command buffer, immediately after the producing argmax/top-k reduction. ids[0] < 0 or >= n
+// passes through unchanged (defensive; neither occurs with a valid table). Inactive by default:
+// the dispatch is only encoded when the runner's shortlist mode is on, so non-shortlist graphs
+// are bit-identical.
+kernel void ink_vsl_remap(
+    device int* ids              [[buffer(0)]],
+    device const int* table      [[buffer(1)]],   // [n] crop row -> original token id
+    constant int& n              [[buffer(2)]],
+    uint tid [[thread_index_in_threadgroup]]) {
+    // one thread per id: the dispatch threadgroup size IS the id count
+    const int v = ids[tid];
+    if (v >= 0 && v < n) ids[tid] = table[v];
 }

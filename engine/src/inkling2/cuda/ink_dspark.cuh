@@ -1653,7 +1653,7 @@ struct InkDSpark {
         const int B = kInkDsparkBlock;  // 8
         h_meta_pin[0] = anchor_tok;
         h_meta_pin[1] = apos;
-        for (int i = 0; i < B; ++i) h_meta_pin[2 + i] = apos + i;
+        { static const int dsp_bias = std::getenv("INK_DSPARK_ROPE_PLUS1") ? 1 : 0; for (int i = 0; i < B; ++i) h_meta_pin[2 + i] = apos + dsp_bias + i; }
         INK_CK(cudaMemcpyAsync(d_anchor_id, h_meta_pin + 0, 4, cudaMemcpyHostToDevice, r.st));
         INK_CK(cudaMemcpyAsync(d_apos,      h_meta_pin + 1, 4, cudaMemcpyHostToDevice, r.st));
         INK_CK(cudaMemcpyAsync(d_pos,       h_meta_pin + 2, B * 4, cudaMemcpyHostToDevice, r.st));
@@ -1701,7 +1701,7 @@ struct InkDSpark {
         const int B = kInkDsparkBlock;  // 8
         h_meta_pin[0] = anchor_tok;
         h_meta_pin[1] = apos;
-        for (int i = 0; i < B; ++i) h_meta_pin[2 + i] = apos + i;
+        { static const int dsp_bias = std::getenv("INK_DSPARK_ROPE_PLUS1") ? 1 : 0; for (int i = 0; i < B; ++i) h_meta_pin[2 + i] = apos + dsp_bias + i; }
         INK_CK(cudaMemcpyAsync(d_anchor_id, h_meta_pin + 0, 4, cudaMemcpyHostToDevice, r.st));
         INK_CK(cudaMemcpyAsync(d_apos,      h_meta_pin + 1, 4, cudaMemcpyHostToDevice, r.st));
         INK_CK(cudaMemcpyAsync(d_pos,       h_meta_pin + 2, B * 4, cudaMemcpyHostToDevice, r.st));
