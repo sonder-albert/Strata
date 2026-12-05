@@ -7830,7 +7830,7 @@ kaggle-seq screen 压轨 distill-v2 第一推(selftest 全绿、数据集挂载�
 
 ### Kaggle 产物管道修复
 - `kaggle kernels output` CLI 下载在代理下反复 IncompleteRead(480/636MB 卡死两轮);改 REST 直签 URL+Range 断点续传(/tmp/kf_fetch.py,screen kffetch),mtp_ft.safetensors(635.8MB)拉取中。
-- kernel 日志确认训练真实完成:3000 步,loss 2-4 波动收敛,`[done] wrote mtp_ft.safetensors`——after-eval(dspark_accept_eval.py --mtp mtp_ft)在下载完成后本地 CPU 跑,对照 before acc/pos [0.42,0.33,0.24,...](n=600)。
+- kernel 日志确认训练真实完成:3000 步,loss 2-4 波动收敛,`[done] wrote mtp_ft.safetensors`——after-eval(dspark_accept_eval.py --mtp mtp_ft)在下载完成后本地 CPU 跑,对照 before acc/pos `[0.42,0.33,0.24,...]`(n=600)。
 
 ### 魔搭实例:API 确认三实例全 Stopped(用户手动启动未生效或又掉线)
 - 用新鲜解密 cookie 直查 `/api/v1/notebooks/all?Channel=dsw&Paged=true`:V100 实例 dsw-hqr153qa28muwrr447 Status=Stopped,IsActive=false,RemainingTime=0。
