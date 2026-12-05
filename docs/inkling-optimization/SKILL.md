@@ -8771,3 +8771,11 @@ train_run13.py(tinker-tools/ + tinker-run13/ 双份)全部补丁 process-local:
 - 预计:16 步 × ~114s/step 采样 + 4 次 gate 评测(每次 ~3-4min)≈ 45-55 分钟端到端。
 - 遗留风险如实申报:run10 reward 语义是重建非原件;mve_grpo.py(tinker-mve)仍引用
   失传 vendor 接口(strict_math_quality 构造参数),现已不可运行——不影响 run13。
+
+## 2026-12-06 06:50 — traj-math500-harvest 收割(蒸馏弹药第二批)+ eval 编排器空转重启纪律验证
+
+`traj-math500-harvest`(n200 seed 1337 temp 0.6 gen4096 chat 0.9,62.3min)落地:acc 79.0%(158/200),by-level L1 95.2/L2 97.7/L3 80.5/L4 77.3/L5 56.0,41.8 tok/s。轨迹产出 `/tmp/traj_math500_n200.jsonl` **367 行**(token_ids+logprobs 齐全的 GEN 协议行——dflash2 蒸馏直接可用格式),与既有 full(500行)/tagged(200行)构成三批库存(1067 行总)。base 模型身份:env 空 = 在役生产引擎(sq10 base 系,与 full 批同源——蒸馏靶标一致性 OK)。
+
+**编排器纪律验证**:ALL-GROUPS-DONE 后进程按设计退出;重启(screen evalorch5)正确跳过已完成腿(`skip traj-math500-harvest: already ok`),原位等待新 dropfile——run13 pipeline 的 hidden-gate 验收腿落地即自动接腿,无需人工干预。
+
+**当前 eval 空窗说明**:traj harvest 是本地 GPU 队列最后一腿,此后本地推理 GPU 进入 idle,直到 run13 hidden-gate 验收腿(step4 起,约 2-4h 后)落 dropdir。这是计划内空窗不是故障——Tinker 训练+Kaggle 云训才是当前关键路径。
