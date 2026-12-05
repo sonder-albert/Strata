@@ -8593,3 +8593,23 @@ dcut_longctx_collect(STRATA_INK_NO_AMAX=1,512/1024 长度 ×2 深度,4 cases 完
 - **margin_mean 28.5/23.1**(top1-top2 margin 桶均值,概率单位x100 口径)——即使完全去掉 amax 保护,候选路径 top1/top2 间距健康,**near-tie 翻转(prob<0.4 的 razor 边缘)不是现实风险源**:CB server v2 的 merged-verify 不需要为此加保守逻辑,cut0 关。
 - window vs deep 衰减 −1.6pp,"proximity law not binding inside 4K ctx"——与既往长上下文证据一致。
 - 对 nofakebarrier-ab(在跑)的意义:T4-P0 若判平,整条 sync 消除线关闭的证据链又多一环——天花板 10%(timeline-collect)+ margin 无风险,FAKE barrier 没有隐藏的正确性收益。
+
+## 2026-12-06 02:00 — nofakebarrier T4-P0 判平: sync 消除整条线正式关闭;niah-pf 系收割
+
+### T4-P0 去假 barrier A/B(决定性)
+
+- byte-identical **8/8**,acc_rate 63.46% 两腿完全一致,speedup **0.995**(±噪声)——假 barrier 消除**既无速度收益也无正确性变化**。
+- 按预注册判决(t4-single-sync-design.md:±2% 判平即关闭整个方向):**T4 single-sync / sync 消除线正式关闭**。证据链闭环:timeline-collect gpu busy 89.6-89.9%(天花板 ~10%)+ neartie margin 无风险(无隐藏正确性收益)+ P0 实测判平。CB server v2 的预算全部集中到字节削减与 batching。
+- INK_NOFAKEBARRIER 保留为调试开关不删,不进生产默认。
+
+### niah-pf 系(prefill passes 1/2/3 对照)
+
+| 腿 | 通过 | 失败格 |
+|---|---|---|
+| base33(3 passes 基线) | 11/12 | L512 D0.5 空输出 |
+| pf1(1 pass) | 11/12 | L512 D0.1 空输出 |
+| pf2(2 passes) | 10/12 | L512 D0.5/D0.9 空输出 |
+
+- **L512 短上下文失败横跨全部 pass 数配置(包括 3-pass 基线)**——不是 prefill 削减的回归,是短 prompt 路径的既有 flaky(空输出,疑似生成路径在极短 prompt+ring 初始态的边界 bug)。长上下文 1024-4096 全部通过。
+- 含义:P1 判决(情形 B)不受动摇——pf1 与基线同水平;**短 prompt 空输出 bug 单独立案**(低优先级,niah harness 加 retry 语义前不影响其他 bench)。
+- eval 队列 ALL-GROUPS-DONE——主链清空。后续新腿按需 drop。
