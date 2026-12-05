@@ -8459,3 +8459,15 @@ unbound-v3-sq10repack(n500 full coverage):**acc 88.2%,ntok 中位 395**(mean 637
 - research/prefillkv-verdict-tree.md 判决矩阵已满足情形 B;`passskip/train_passskip_cloud.py` 冻结不删(若未来长上下文新证据翻转可复活)。
 - niah 腿 spec planned_n=150→12 的假阳性已核销(见 22:55),不重跑。
 - eval 队列当前:combo-math500-run10step16-ctrlgate 在跑(~2h 量级),后续 packrepair-ab-fixed → neartie-margin → nofakebarrier → outcome-probe-collect。
+
+## 2026-12-05 23:35 — 大 M 空窗异常定位第一轮: 悬崖在 M=32/33 边界,非渐变
+
+timeline-collect 重切(tl_collect.jsonl, 1931 帧):
+- M=1: n=1351, gpu/wall **94%**
+- M=8-32: n=576, gpu/wall **98%**
+- **M≥33: n=3, gpu/wall 20%** — 悬崖式恶化,不是随 M 渐变的成本曲线
+- 排除项:enc_ms 恒 ~0.3ms(dispatch 构建不是瓶颈);host_ms 恒 ~0.3ms;空窗全部落在 `run_graph` 的 exec_wall 内部(commit+wait 区间 GPU 空闲)
+- 关键对照:MPP attention/GEMM 的启用边界在 M≥32(单槽连续 pos),而 M8-32 健康——**不是 MPP kernel 本身慢**,否则 GPU 时间会涨而不是空窗扩大。假设方向收窄为两类:
+  1. **run_graph 内部 chunked commit**:大 M 的编码耗时超过某个内部阈值后 encoder 分段提交,段间 host wait 出现,GPU 在每段末尾 drain 后空转 — 需对照 cx->run_graph 实现确认是否有 M 相关的分段
+  2. **host 依赖边**:大 M 触发的某个 host-side 步骤(如 fp16 trunk concat cache 的 host 拼接、tree metadata 上传)在编码中途 blocking,把后续 dispatch 饿死
+- 下一步(需要 GPU 空闲窗口):INK_TPROF 粒度的 per-segment 计时,或临时把 run_graph 换成 encoder-never-split 对照版跑 M=64 单点。在 combo 腿跑完后安排微基准腿 `fwdm64-anatomy`。
