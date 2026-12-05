@@ -652,4 +652,20 @@ if __name__ == '__main__':
     if '--selftest' in sys.argv:
         run_selftest()
     else:
-        main()
+        # Kernel-error deaths are silent on the Kaggle API (no failureMessage),
+        # so mirror every traceback into /kaggle/working as a durable artifact —
+        # `kaggle kernels output` then carries the death cause home.
+        try:
+            main()
+        except Exception:
+            import traceback as _tb
+            msg = _tb.format_exc()
+            print(msg, flush=True)
+            try:
+                import os as _os
+                with open(_os.path.join(_os.environ.get('DSPARK_WORK', '/kaggle/working'),
+                                        'crash_traceback.txt'), 'w') as _f:
+                    _f.write(msg)
+            except Exception:
+                pass
+            raise
