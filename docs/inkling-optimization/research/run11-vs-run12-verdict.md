@@ -83,3 +83,15 @@
 3. **ctrlgate 是本表最有意思的行**:终止时正确率 88.7% 全场最高——门控适配确实在改善推理质量;但它把 termination 从 53.6% 恶化到 49.8%,净效果是整体更差。**ctrlgate × termination 修复的组合理论上限 = 88.7% 正确率 + 100% 终止**——这是训练侧最值得追求的组合,超过所有现有候选
 
 **对发布裁决的修正**:run10-step12 的"质量野兽"形象需要打折——iso-acc 83.5% vs base 82.0%,知识增量只有 +1.5pp,它的强项仍主要是行为修复(termination)+ math500 的真实增益(math500 无 noparse 口径问题,92.8% 是硬数字)。发布故事必须分开讲:math 是真增益,MMLU 是行为修复,ifeval/loopstress 是行为修复——这其实是个连贯且诚实的好故事。
+
+## 12-05 13:10 mainstream 参照系第一批落地:run10-step16 math500 = 94.4%
+
+| bench | base | run10-step12 | run10-step16 | run11-step16 |
+|---|---|---|---|---|
+| math500 | 78.0% | 92.8% | **94.4%**(n500 cov1.0, 38.5 tok/s, 72min) | 79.6% |
+| humaneval | 84.15% | 84.76% | **86.59%** | 84.15% |
+| gsm8k strict | — | 93.3% | 93.3% | 94.7% |
+
+- **step16 在 math500/humaneval 上全面 ≥ step12**:step12 本地 ckpt 已不在,无需惋惜——step16 是严格更好的发布基座。
+- mmlu-step16 参照腿在跑(12:56 起跑),之后队列手术位 3 的 math500-run12-step16 直接落判决钥匙。
+- 裁决矩阵(预注册不变):若 run12-math500 ≈ run11(79-80) → constraints 第一轮是回归源,run12 无罪;若显著高 → 天平倒 run12;**新第三选项权重持续上升:run10-step16(+termination 最小修复)作为发布主线**——它现在 math500/humaneval 双高、termination≈100%(RL 行为),缺的只是 ifeval 与 run12 的第二轮对照。
