@@ -1436,3 +1436,9 @@ drafting 无需训练即有预测力,Ouro 综合征不成立。详细判读在 r
 - **nanoattention v0.3.5-0.3.7 出自报 Inkling decode 路径**——与我们 v0.3.4 逆向拆解(152 tok/s=M3 Ultra 800GB/s+spec,base 57 tok/s)对照,若 v0.3.7 的 Inkling 兼容路径存在,其 Zig/Metal kernel 组织(465-500 dispatch/token、32KiB constant-cache 纪律)是 verify kernel 成本优化的现成参照。排期:timeline-collect 落地后对照评估,不提前。
 - GLM-5.4 仍无正式技术报告,gated update/hybrid KV 机制细节记入训练设计清单(§3)。
 - 社区无新增可执行 loop checkpoint。
+
+## 2026-12-05 15:40 旧 timeline_probe 数据归因判伪——不得用于 fusion 排期依据
+
+- 复查 12-02 的 `/tmp/timeline_probe.json`:`ink_argmax_prob` 占 23% + `ink_argmax_part_reduce_m` 12.7% + `ink_rms_norm` 7.4%,56% 未覆盖。归因机制缺陷实锤(runner.h:4238-4248):**每段时长记在段内第一个 pipeline 名下**——unembed GEMV 的尾部时间被算进 argmax,glue kernel 的等待被算进段首核。这类数据无法区分"kernel 本身慢"与"段内并发组尾部等待",**用于 fusion 候选排序会产生系统性错排**。
+- 裁决:小内核融合排序的前置测量**必须用 timeline-collect 腿(在队)的新数据**,且分析时按段重组而非按段首归因。旧数据只保留一个有效信号:verify 窗 argmax/unembed 段确实是大头(与流量模型一致),方向不变。
+- EFPROF/INK_EARLY_FLUSH 旧账核对:判决门早已冻结(enc/gpu≥15% 才启用),efprof_reprobe 腿仍在队未落地——llm.asm top5 第 5 项不是新工作,等队列自然到达。
