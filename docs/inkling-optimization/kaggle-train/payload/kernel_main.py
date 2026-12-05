@@ -32,6 +32,17 @@ def phase_checkpoint():
     if os.path.exists(f'{src_dir}/model-00001-of-00001.safetensors'):
         log('raw checkpoint exists, reusing')
         return src_dir
+    # dataset mount first (canhun2026/inkling2mini-raw-nvfp4): kaggle mounts it
+    # at /kaggle/input/inkling2mini-raw-nvfp4/model-00001-of-00001.safetensors.
+    # Copying 19.5GB to /tmp costs ~4min but the overlay holds it; a symlink is
+    # NOT safe because input mounts are read-only and some ops stat-write.
+    ds_ckpt = '/kaggle/input/inkling2mini-raw-nvfp4/model-00001-of-00001.safetensors'
+    if os.path.exists(ds_ckpt):
+        log('checkpoint: dataset mount found, copying to /tmp ...')
+        os.makedirs(src_dir, exist_ok=True)
+        shutil.copy(ds_ckpt, f'{src_dir}/model-00001-of-00001.safetensors')
+        log('copy done (dataset mount)')
+        return src_dir
     log('downloading official checkpoint from HF...')
     os.makedirs(src_dir, exist_ok=True)
     try:
@@ -39,9 +50,17 @@ def phase_checkpoint():
         import hf_transfer  # noqa
     except Exception:
         pass
-    from huggingface_hub import snapshot_download
-    snapshot_download('thinkingmachines/Inkling-2-Mini', local_dir=src_dir,
-                      ignore_patterns=['*.md', '.gitattributes'])
+    try:
+        from huggingface_hub import snapshot_download
+        snapshot_download('thinkingmachines/Inkling-2-Mini', local_dir=src_dir,
+                          ignore_patterns=['*.md', '.gitattributes'])
+    except ImportError:
+        # kaggle image hf_hub versions clash (_validate_commit_hash); force-upgrade once
+        import subprocess as _sp
+        _sp.run([sys.executable, '-m', 'pip', 'install', '-q', '-U', 'huggingface_hub'], check=False)
+        from huggingface_hub import snapshot_download
+        snapshot_download('thinkingmachines/Inkling-2-Mini', local_dir=src_dir,
+                          ignore_patterns=['*.md', '.gitattributes'])
     log('download done; native quantized checkpoint kept for memmap training')
     return src_dir
 
