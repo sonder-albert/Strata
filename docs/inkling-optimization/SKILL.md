@@ -8432,3 +8432,30 @@ unbound-v3-sq10repack(n500 full coverage):**acc 88.2%,ntok 中位 395**(mean 637
 
 - eval 队列:niah 两腿已实质完成(见上),后续腿按原序(combo 三腿 → packrepair-ab-fixed → neartie-margin → nofakebarrier → outcome-probe-collect)。
 - Kaggle:depthkv 仍在排队(配额 rolling),loomsidecar 排其后;云车道其余阻塞状态不变(魔搭等点击/百度等滑块/HF 等 login)。
+
+## 2026-12-05 23:15 — P1-prefillkv 四腿全部收割: 情形 B 成立(zero≈memcpy),passskip 训练线关闭
+
+**更正 22:55 记录**:niah-kvzero 的"L512 D0.1 空输出失败"是 retry 覆盖前的第一跑快照,retry 后完整结果是 **12/12 全过**——kvzero 在 NIAH 无任何回归。之前的"短 prompt 边界崩溃信号"不成立。
+
+### 四腿最终数字(均 INK_PREFILL_PASSES=1, SQ-10, seed42)
+
+| 腿 | 结果 | 备注 |
+|---|---|---|
+| gsm8k-kvmemcpy | acc 93.3% (140/150), strict 66.0%, 40.8 tok/s | n150 full coverage |
+| gsm8k-kvzero | acc 92.0% (138/150), strict 64.7%, 40.9 tok/s | n150 full coverage |
+| niah-kvmemcpy | **12/12 全过**(4 lengths × 3 depths, 至 4096 ctx) | retry 后覆盖完整 |
+| niah-kvzero | **12/12 全过** | retry 后覆盖完整 |
+
+### 判决树落点: 情形 B(memcpy ≈ zero ±1pp 噪声带内)
+
+- gsm8k 差 1.3pp 恰好压在 ±1pp 噪声带边缘,且方向上是 memcpy 略优——**不足以支持情形 C 的 +3pp 训练门槛**;NIAH 双臂完全一致。
+- TTFT 并列:两腿 tok/s 几乎相同(40.8 vs 40.9),copy 开销不可测——判决纪律第 2 条通过。
+- **后果按判决树执行**:维持 zero 默认,**passskip bias 适配训练线关闭(自杀条款触发)**,资源全部转给 depthkv/ctrlgate 胜出线;内存收益走 zero 别名化路线(引擎侧后续工程,非训练)。
+- 注意情形 D 的边界:两腿 gsm8k(92-93%)显著高于 wave20 zero-KV 旧锚(74.7%)与 full-prefill 基线(68.7%)——**这个数字高得反常**。可能的解释:当前引擎/harness 的 gsm8k 口径与旧锚不同(模型 repack、引擎修复、prompt 模板)。在口径未对齐前,**不能**用这组数字断言"pass-2/3 prompt KV 无用"并翻 INK_PREFILL_PASSES=1 生产默认;只能断言 zero-vs-memcpy 无差异。口径对齐已加入待办。
+- fp8 dtype 纪律第 4 条:两腿无离群差,不触发。
+
+### 处置
+
+- research/prefillkv-verdict-tree.md 判决矩阵已满足情形 B;`passskip/train_passskip_cloud.py` 冻结不删(若未来长上下文新证据翻转可复活)。
+- niah 腿 spec planned_n=150→12 的假阳性已核销(见 22:55),不重跑。
+- eval 队列当前:combo-math500-run10step16-ctrlgate 在跑(~2h 量级),后续 packrepair-ab-fixed → neartie-margin → nofakebarrier → outcome-probe-collect。
