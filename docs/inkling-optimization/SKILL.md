@@ -8276,3 +8276,9 @@ Mill 交付:新文件 `ink_timeline.h`(frame 模型,tl_run_graph 包装器自动
 - **pass-skip 重估下调**:LoopRes 实测自由跳过=深度塌缩 0.05%,W=1 window 禁跳反全胜——"attend 全部早期 loop 就能跳中间 loop"的正例不成立。窄缝只剩浅 pass 独立交付的 loop-forcing 路线。这直接影响 yoco-prefill 的 P2 passskip 训练预期。
 
 **wave61 新增(详版 research/wave61-survey-2026-12-05.md)**:hustvl/MoLT 官方释出 mola_triton kernel(跨深度 depth-slots merge 参考实现);TALA 仓库为真实现;KV 4-bit channel-offset 诊断工具已落地 `tools/kv_channel_offset_analysis.py`(配 INK_KV_DUMP 用,fp8 OFF 采集);CurveK 位置直方图已进 `tools/planner_recalib.py`(dcut 数据验证管线正确)。nanoattention 152 tok/s 折算 M1 Max 水位 ~76 tok/s——我们 31-42 的引擎差距 1.8-2.4×,single-sync(P0 去假 barrier 由 Tesla 实施中)方向正确性再获独立证据。
+
+## 2026-12-05 10:50 — constraints 配方 math500 单向回归定位(leader 日志,详版 research/run11-vs-run12-verdict.md)
+
+**发布级发现**:constraints 家族(run11/12)math500 79.6% ≈ base 78%,而 run10-step12 92.8%。n=500 逐题配对:run10-only 72 题 vs run11-only 6 题——单向回归非噪声;集中 L5(47:2)、Intermediate Algebra(27:0)、Precalculus(15:1)。机制:run11 completion ntok 中位 97 vs run10 200——cap-hit 惩罚一刀切,L5 多步推理所需长链被提前终止。**含义**:run11/12 家族不能单独发布;"run10-step12+termination 最小修复"路线权重上升;下一代配方的长度惩罚必须按难度调制或对多步推理豁免。run12 math500 腿(prio 55)落地后最终裁决。
+
+**运维修复**:kaggle 终态 watcher 自愈化(RUNNING 时自动清旧 marker,版本重推不再失明);kterm 过期标记已清。kaggle REST `create_dataset_version` endpoint 修正(slug 必须在 URL,body 内 ownerSlug 导致 404 html)——distill v2 dataset 已成功建版本。
