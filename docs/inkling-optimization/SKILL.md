@@ -8695,3 +8695,79 @@ per token ≈ 36 × 24 × E × (key_dim+head_dim) ≈ 864 × 864 × 160 ≈ **11
 4. 若未来 loopstress 在 run10-step16 上复现死锁(当前 0/24 无漂移),才重新考虑 v1 的 attention 编辑 diff-extract 移植——这是 unbound 系唯一还开着的窄门,且不紧急。
 
 **成本备注**:ifeval 腿 129.4min GPU 换来了"不再碰 unbound 系"的终局确定性,是验收预算的标准用法。traj-math500-harvest(蒸馏弹药采集)已自动接上。
+
+## 2026-12-06 — run13 stall-penalty 轮实现与点火 + tinker-run8 误删事故恢复清单
+
+### tinker-run8 误删事故(比原评估更严重)与恢复清单
+
+tinker-run8/(run10/11/12 训练工作目录)在磁盘清理中被整个删除。**实际损失比最初
+情报严重一个量级**:丢失的不只是数据——**run10/11 扩展过的 vendor 补丁副本也随之
+消失**。strict_quality / correct-only format penalty / ngram-rep / completion penalty /
+constraints_quality 全部只存在于那个副本里,train_run10.py 从未进 git。现存
+tinker-run7/vendor 是 **pre-run8 版本**(只有 underthink/eos,16.9K),wave41-sources
+镜像更老。
+
+恢复清单(tinker-run13/):
+- prompts_train_run8.jsonl ← tinker-run7/prompts_train_run7.jsonl 复制(2876 行含
+  200 mix=loop think_only;算术与 SKILL 7305/7342 一致,**非字节验证**——原件不可比)。
+- prompts_constraints_v2.jsonl 600 行 + holdout_v2 60 行 ← gen_run12_pools.py 确定性
+  重生成(seed 44/45,25/25 类型)。**字节同一性不可验证**:原生成过程 ban v1 池 prompts,
+  v1 池本身失传,任何碰撞会重排 RNG 流。
+- prompts_constraints.jsonl(v1 训练池)**不可恢复**——占位空文件,v1-holdout 重叠检查
+  失效(dry-run 中显式打印 DEVIATION NOTICE,不假报通过)。风险分析:v1 是 17 类型
+  混合物,v2 holdout 在 25 类型空间抽样,碰撞概率可忽略但非零。
+- data/gsm8k_holdout64.jsonl 重建:gsm8k_test.jsonl 头 64 行(canonical n150 = 同文件
+  顺序前 150 行,gsm8k_eval.py 顺序读取验证),行格式 {id: gsm8k-N, question, gold(#### 提取)}。
+- data/anchors_prime.jsonl ← tinker-prime 副本,md5 72e6d57b...与 run7 备份一致。
+- train_run10.py **不可恢复**;threading 来源裁决:run9/train_run9.py 模块体(38-135 行)
+  自包含(token-ID loop reward + overlong zone + traj dump),逐字搬进 train_run13.py;
+  train_run10 独有的 strict-extraction/format-penalty/ngram-rep/completion 按 SKILL 7161-7265
+  文档语义在 train_run13.py 内重建,**不保证与失传原件逐位一致**,偏差候选:
+  lenient correctness 采用 canonical gsm8k_eval number lane(wrapper 解开 + 单一数值 +
+  rel 1e-6);ngram-rep 作用于 thinking+answer 两个通道;RSI precedence(ngram 命中则
+  completion 不叠加,runaway 两者都不吃)按 SKILL 7261 语义修正实现。
+
+### λ_stall = 0.5 裁决
+
+对照既有项量级:ngram-rep −0.5 flat、completion −0.25 flat;stall_ratio∈[0,1] 比例制
+峰值 −0.5 相当,但不因长度本身惩罚——与 run12 误杀教训对齐。已在
+research/run13-preregistration.md 文末补记。
+
+### 实现形态(铁律遵守:vendor 一字节未动)
+
+train_run13.py(tinker-tools/ + tinker-run13/ 双份)全部补丁 process-local:
+- rw.Terms.total property 类级覆写一次,extra dict 承载 format/ngram_rep/completion/stall
+  四项;trl.TERMS 日志格式位级不变(run7-run12 日志兼容)。
+- strict_math_quality 在 score_group_r13 内对 maths 行覆写 t.quality(strict boxed match,
+  canonical 同款规则);format penalty = lenient-correct ∧ strict-fail → −0.25 correct-only。
+- run13 单变量:stall_ratio = (8-gram×3 覆盖 ∪ 停滞窗口覆盖)/思考段词数,
+  停滞窗口 = 200 词滑窗(stride 50)内无数字/等式、无新实体首现、无段落边界。
+  correct-only 门(maths 用 lenient correctness 判,constraints 用 t.quality≥0.7),
+  cap-hit 行无条件吃,answer 永不算。惩罚在 extra['stall'] = −0.5·ratio。
+- 抓到并修复的真 bug:score_group 默认参数 def-time 绑定会冻结未补丁的
+  default_quality ——改为 lazy 解析,否则 constraints 行全程吃写作启发式。
+
+### 验证证据(点火前全绿)
+
+- vendor rewards.py `_checks()` PASS(vendor 本体,未动)。
+- stall 数学单测:8-gram 覆盖位置精确(24/24 位置)、2x 不触发;200 词窗口边界
+  精确(201 词 → 200/201);数字/段落边界信号窗口算术正确(250/400 位);correct-only
+  门、cap-hit 强制、answer 免疫、off-by-flag、λ 峰值、ngram+completion precedence、
+  污染 boxed format 触发、strict 0/1 全部 PASS。实体首现信号按实现语义为"窗口内首现"
+  (seen_entities 按序累积),非跨窗永久——与"停滞窗口内无新信息"判读一致。
+- `train_run13.py --dry-run` 全绿:池 3476 行(2876 maths + 600 constraints),
+  batch 组成 seed31 实测 loop 13/constraints 6/maths 13,holdout 64+60 零重叠
+  (v2 方向),anchors 196,25/25 类型覆盖。
+- Tinker 连通性:run11-step16 trainer state `load_state` 接受(verified live,
+  仅读操作,未点火于验证时)。
+
+### 点火状态
+
+- `screen run13train`:tag run13-stall,base run11-step16,adam lr 1e-4,steps 16,
+  save_every 4(gates 4/8/12/16),2026-12-06 06:43 点火;step 0 启动日志确认
+  training_client + start 事件落盘。
+- `screen run13pipe`:hidden-gate 收割链(run12 同款,rm -rf 改 shutil.rmtree),
+  selftest PASS 后武装。
+- 预计:16 步 × ~114s/step 采样 + 4 次 gate 评测(每次 ~3-4min)≈ 45-55 分钟端到端。
+- 遗留风险如实申报:run10 reward 语义是重建非原件;mve_grpo.py(tinker-mve)仍引用
+  失传 vendor 接口(strict_math_quality 构造参数),现已不可运行——不影响 run13。

@@ -377,7 +377,7 @@ def export_mtp(m, path):
     sd['markov_head.dflare_norm.weight'] = m.markov_head.dflare_norm.data.bfloat16()
     sd['markov_head.hidden_out.weight'] = m.markov_head.hidden_out.weight.data.bfloat16()
     sd['markov_head.hidden_out.bias'] = m.markov_head.hidden_out.bias.data.bfloat16()
-    sd['markov_head.markov_w1.weight'] = m.markov_head.markov_w1.weight.data.bfloat16()
+    sd['markov_head.markov_w1.weight'] = m.markov_head.markov_w1.data.bfloat16()
     sd['markov_head.rnn_proj.weight'] = m.markov_head.rnn_proj.weight.data.bfloat16()
     sd['markov_head.rnn_proj.bias'] = m.markov_head.rnn_proj.bias.data.bfloat16()
     save_file(sd, path)

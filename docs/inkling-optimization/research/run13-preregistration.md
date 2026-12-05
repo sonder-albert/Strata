@@ -53,3 +53,14 @@ difficulty-conditioned budget(需难度标注,留给 run14 若 stall 版不足)�
 2. stall_ratio 比例制在长思考上天然更高分母——H2 保护线就是为此。
 3. Tinker 免费层 step 预算:16 steps × 32 prompts × 8 group 的 run11/12 同款配置,
    若 free quota 不足则砍 steps 到 12 并标注。
+
+## λ_stall = 0.5 的决定补记(2026-12-06,实现负责人裁决)
+
+预注册文档原未定 λ_stall。定为 **0.5**,理由:对照既有训练项的量级——ngram-rep 是
+8-gram×5 命中即 **−0.5 flat**、completion(cap-hit)是 **−0.25 flat**;stall_ratio 是
+[0,1] 比例制,峰值 −0.5 与之相当,但它**只随空转覆盖率缩放,不因长度本身惩罚**——
+这正是本轮相对 run12 平坦长度惩罚的设计意图。错误答案不吃(correct-only 门),
+cap-hit 行照吃(空转到 cap 正是目标病理),answer 通道永不算 stall。token 近似用
+word≈token:密集 CJK/LaTeX 思考每词对应更多 token,比例被**低估**——偏保守方向,
+不会把罚项放大到真实 token 比例之上。
+
