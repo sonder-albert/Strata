@@ -8544,3 +8544,11 @@ timeline-collect 重切(tl_collect.jsonl, 1931 帧):
 - selftest 准入闸逐臂先行,FAIL 即退码不烧 GPU
 - kernel 已重建(23KB),push 因 GPU 槽满(2/2)被拒——**push watchdog screen `loompush` 已启动**,10min 重试直至槽位释放(depthkv 同款模式,depthkv 本人在 20:42 已 push 成功、应该正在占用一个槽)
 - 判决协议不变:head 变体 > lora 显著 → 机制迁移成立,scale up;≈ lora → 参数量解释,整条线 DROP
+
+## 2026-12-06 01:05 — dspark-distill-v2 死因查明: 部署快照陈旧,非代码 bug
+
+kernel 日志收割(REST output/list):训练健康跑到 step 3000/3000(loss ema ~2.9,acc 0.4-0.7 波动,run 1-3.5/7),随后**最终 export 崩溃**:`AttributeError: 'Parameter' object has no attribute 'weight'` at `markov_w1.weight.data`。**payload 中的这行早已修复为 `.data`(v2 修复的一部分)——烧掉的 kernel 是用修复前的快照构建的**;periodic export 每 250 步静默失败,训练结果随 kernel 死亡全部蒸发,无 checkpoint 可救。
+
+教训已固化:**distill v3 payload 已落地**(`dspark_distill_v3.py`):每 250 步 torch.save model+muon+adamw+step+ema 检查点、启动自动 resume、export 失败 dump 完整 traceback。另:**今后每次 kernel push 前必须重新从 payload 重建 kernel.py(构建脚本已内嵌 payload),不允许快照漂移**——loomsidecar 的 build 流程已符合此纪律。
+
+v2 训练数据仅为 3000 窗旧切片(distill-taps dataset);本地 8135 窗 22GB merged 是 v3 的弹药,但受 Kaggle 20GB/dataset 限制,需分卷或走魔搭/A800。v3 点火排队在 loomsidecar 之后。
