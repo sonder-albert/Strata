@@ -8666,3 +8666,12 @@ per token ≈ 36 × 24 × E × (key_dim+head_dim) ≈ 864 × 864 × 160 ≈ **11
 **状态**:v2 已 push(04:58)QUEUED,等槽位。depthkv 仍 QUEUED(P100 需求侧排队 15h+ 无音讯,考虑改用 T4 兼容配置——depthkv payload 的 native loader 本就为 T4 设计,存疑待查)。
 
 **教训固化**:**所有 Kaggle PyTorch 训练 kernel 的 loader 唯一标准 = load_native_inkling**。AutoModel/bnb/nvfp4-config 三条路在此 checkpoint 家族全部已死(transfvmers 新版行为),不要再写新的 AutoModel 加载路径。loomsidecar v1 的 75 分钟加载慢进度条本身就是死亡前兆(native loader 是秒级)。
+
+## 2026-12-06 05:20 — Survey 补充:LoopD (arXiv 2612.03418) — 扩散草稿 + token-tree 调度,drafting 完全离开关键路径
+
+12 月新批第一篇直接命中我们 draft 对齐阶段的论文。**LoopD**（Ouro-1.4B 载体，greedy 5.76× 无损加速，超越 LoopSpec/LoopAhead 全部基准，sequential recurrence steps/token 降 8.7×）:
+
+1. **核心增量在调度不在草稿器本身**:LoRA 适配的浅层 loop 当 diffusion drafter 并行产一整块 future tokens（Floodgates 同族）,**但 drafting 与 verification 在同一 forward step 里重叠**——token-tree 调度让每个 batch 步同时推进不同深度的 tokens,early-exit 预测保留为 fallback 分支。结果：drafting 零 sequential step 成本，被拒绝的草稿也不 stall 管线。这正面击中 Floodgates 和我们的 outcome-probe 共同暴露的瓶颈——**verify 链 nd≈1.2 时 draft 再准也没用，问题是管线几何**。
+2. **对 strata CB server v2 的直接输入**：我们设计文档里 merged verify 已有 per-row (slot,pos,tok,want_logits)，缺的正是 tree 拓扑（draft 块作为分支挂进 verify row 空间）。LoopD 证明"drafting 不占 sequential step"在无新算子前提下可行——排进 CB server v2 设计修订，优先级在 dflash2 重训线落地后。
+3. **口径警示**:5.76× 是相对 Ouro-1.4B 自回归基线（all-depth-supervised 模型族）。Inkling 的 shallow readout 可行性闸门（pass-convergence-probe）未过之前，这只是设计弹药不是可迁移承诺——与 Floodgates defer 判决同口径。
+4. 生态位速记：LoopSpec（免训练 pipeline) < Floodgates(LoRA block draft) < LoopD(+ diffusion draft + tree 调度重叠）。我们的 dflash2 已覆盖 Floodgates 生态位，LoopD 的 tree 调度是下一个增量。
