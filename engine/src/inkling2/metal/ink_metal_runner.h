@@ -2137,14 +2137,39 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         int n_blocks = 0;
         int prelude_n_blocks = 0;
 
-        auto push_copy = [&](const mtl::Arg& src, const mtl::Arg& dst, int n_floats) {
+        auto push_copy = [&](const mtl::Arg& src, const mtl::Arg& dst, int n_floats, bool barrier = true) {
             mtl::Dispatch d;
+            d.barrier = barrier;
             d.p = &p_copy_f32;
             d.grid[0] = (uint32_t)((n_floats + 255) / 256);
             d.tg[0] = 256;
             d.args = {src, dst, mtl::Arg::V(n_floats)};
             ds.push_back(std::move(d));
         };
+
+        // INK_NOFAKEBARRIER=1 (T4-P0, default OFF): relax the false-serialization
+        // barrier pairs proven disjoint in research/t4-p0-barrier-analysis.md.
+        // Scheduling only — no kernel input/output changes, bitwise-identical by
+        // construction (same bytes in, same bytes out; only wave overlap changes).
+        //   1. tap captures (DSpark/HTAP) are emitted at the attention tail instead
+        //      of the visit head: they ride the wo-projection window, which
+        //      sconv4_attn_res already waits on — zero added serialization points.
+        //   2. pass-boundary bank copies run as one concurrent copy group.
+        //   3. qr_clip is emitted after kv_store (disjoint pair) so kv_store only
+        //      waits on the sconv K/V it actually reads.
+        //   4. the prefill block-snapshot copy joins the splitk-red window.
+        static const bool nofake = [] {
+            const char* e = std::getenv("INK_NOFAKEBARRIER");
+            return e && e[0] && e[0] != '0' && std::string(e) != "off";
+        }();
+        if (nofake) {
+            static bool nfb_witness = [] {
+                std::fprintf(stderr, "[ink NOFAKEBARRIER] T4-P0 false-barrier elimination active "
+                                     "(tap-defer + bank-copy group + qr_clip/kv reorder + prefill copyA join)\n");
+                return true;
+            }();
+            (void)nfb_witness;
+        }
 
         static FILE* tapdump_fp = [] {
             const char* p = std::getenv("INK_TAPDUMP");
@@ -2301,16 +2326,30 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 if (vread >= c.n_visits) vread = visit;  // defensive: allocation must already cover it
             }
             // Capture DSpark tap if visit in {5, 23, 41}
+            // INK_NOFAKEBARRIER: the copies are DEFERRED to the attention tail (after the
+            // wo projection, before sconv4_attn_res). b_cur is not written anywhere between
+            // the visit head and sconv4_attn_res (norms/projections/attention write scratch
+            // only), so the captured bytes are identical; the copies then overlap the
+            // wo-projection window, which sconv4_attn_res's true-dependency barrier already
+            // drains — the read-only bypass becomes serialization-free instead of inserting
+            // an extra drain/refill seam between the previous visit's moe_red8 and this
+            // visit's attn_res_mix_norm. Default path: emit in place, bit-identical order.
+            struct TapDefer { const mtl::Buffer* dst; size_t dst_off; };
+            std::vector<TapDefer> tap_defers;
+            auto queue_or_push_tap_copy = [&](const mtl::Buffer& dst, size_t dst_off) {
+                if (nofake) tap_defers.push_back({&dst, dst_off});
+                else push_copy(mtl::Arg::B(b_cur), mtl::Arg::B(dst, dst_off), M_stride);
+            };
             if ((step.capture_taps && use_dspark) || getenv("INK_DFLASH_FD") || tapdump_fp) {
                 for (int ti = 0; ti < 3; ++ti) {
                     if (visit == c.dspark_taps[ti]) {
-                        push_copy(mtl::Arg::B(b_cur), mtl::Arg::B(b_taps4, (size_t)ti * M_stride * 4), M_stride);
+                        queue_or_push_tap_copy(b_taps4, (size_t)ti * M_stride * 4);
                     }
                 }
             }
             // Capture INK_HTAP hidden-state tap at configurable visits (b_cur at visit START)
             if (htap_on && visit >= 0 && visit < 64 && htap_slot_of[visit] >= 0) {
-                push_copy(mtl::Arg::B(b_cur), mtl::Arg::B(b_htap, (size_t)htap_slot_of[visit] * M_stride * 4), M_stride);
+                queue_or_push_tap_copy(b_htap, (size_t)htap_slot_of[visit] * M_stride * 4);
             }
 
             const std::string p = "model.llm.layers." + std::to_string(ip);
@@ -2853,14 +2892,21 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 push_sconv(b_k_raw, sc_lbase + InkMetalModel::kSconvKOff, b_kd_taps, sc_hist_k[visit], sc_ring_k[visit], b_k, C_kv, has_dyn, true);
                 push_sconv(b_v_raw, sc_lbase + InkMetalModel::kSconvVOff, b_vd_taps, sc_hist_v[visit], sc_ring_v[visit], b_v, C_kv, has_dyn, (!is_tree && n_active_slots == 1 && M >= 16 && !save_ring));
 
-                mtl::Dispatch dqr;
-                dqr.barrier = false;
-                dqr.p = &p_qr_clip_tau;
-                dqr.grid[0] = (uint32_t)M; dqr.grid[1] = (uint32_t)c.n_head; dqr.tg[0] = 128;
-                dqr.args = {mtl::Arg::B(b_q), mod->tw(p + ".attn.q_l2_clip.scale"),
-                            mtl::Arg::B(b_r), mod->tw(p + ".attn.rel_l2_clip.scale"),
-                            mtl::Arg::B(b_pos), mtl::Arg::V(swa_i)};
-                ds.push_back(std::move(dqr));
+                // qr_clip (in-place b_q/b_r) vs kv_store (reads b_k/b_v, writes KV ring):
+                // fully disjoint pair. INK_NOFAKEBARRIER emits qr_clip AFTER kv_store so it
+                // overlaps kv_store instead of extending the sconv window kv_store must wait
+                // on; default order is bit-identical to the pre-P0 emission sequence.
+                auto emit_qr_clip = [&] {
+                    mtl::Dispatch dqr;
+                    dqr.barrier = false;
+                    dqr.p = &p_qr_clip_tau;
+                    dqr.grid[0] = (uint32_t)M; dqr.grid[1] = (uint32_t)c.n_head; dqr.tg[0] = 128;
+                    dqr.args = {mtl::Arg::B(b_q), mod->tw(p + ".attn.q_l2_clip.scale"),
+                                mtl::Arg::B(b_r), mod->tw(p + ".attn.rel_l2_clip.scale"),
+                                mtl::Arg::B(b_pos), mtl::Arg::V(swa_i)};
+                    ds.push_back(std::move(dqr));
+                };
+                if (!nofake) emit_qr_clip();
 
                 if (is_tree) {
                     mtl::Dispatch dkv;
@@ -2881,6 +2927,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                                 mtl::Arg::V(swa_i), mtl::Arg::V(visit_kv_stride[visit]), mtl::Arg::V(kv_fp8)};
                     ds.push_back(std::move(dkv));
                 }
+                if (nofake) emit_qr_clip();
                 }
             }
 
@@ -3036,6 +3083,16 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             if (lb_dec) {
                 emit_lb_olin_lora(ds, ip, M);
             }
+            // INK_NOFAKEBARRIER deferred tap-capture emission (see the visit head): the copy
+            // joins the open window of the wo projection — pairwise disjoint (wo writes
+            // b_wo_raw, the copy reads b_cur and writes a tap buffer no model kernel reads
+            // in-step). sconv4_attn_res below carries its own true-dependency barrier, which
+            // drains both, so the copy provably completes before the first b_cur overwrite.
+            // Values captured are bit-identical to the visit-head emission: nothing between
+            // the two emission points writes b_cur.
+            for (const auto& td : tap_defers) {
+                push_copy(mtl::Arg::B(b_cur), mtl::Arg::B(*td.dst, td.dst_off), M_stride, /*barrier=*/false);
+            }
             const bool is_blk = (ip % c.block_size == 0);
             if (is_tree) {
                 int s0 = as_p[0], sb_i = is_blk ? 1 : 0;
@@ -3052,7 +3109,14 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             } else if (n_active_slots == 1 && M >= 16 && !save_ring) {
                 push_sconv(b_wo_raw, sc_lbase + InkMetalModel::kSconvAttnOff, b_kd_taps, sc_hist_attn[visit], sc_ring_attn[visit], b_wo, D, 0, true);
                 if (is_blk) {
-                    push_copy(mtl::Arg::B(b_cur), mtl::Arg::B(b_blocks, (size_t)n_blocks * block_stride * 4), M_stride);
+                    // INK_NOFAKEBARRIER: the block-snapshot copy (reads b_cur, writes its own
+                    // b_blocks slot) is disjoint from the attention reduce/epilogue window it
+                    // now joins; it still completes before the b_wo->cur copy because that
+                    // copy's barrier is a true dependency (RAW on b_wo, WAR on b_cur). The
+                    // attn-sconv main+commit kernels never read b_blocks/b_cur — verified in
+                    // ink_metal_ops.metal ink_sconv4_prefill_single — so no hazard opens.
+                    push_copy(mtl::Arg::B(b_cur), mtl::Arg::B(b_blocks, (size_t)n_blocks * block_stride * 4), M_stride,
+                              /*barrier=*/!nofake);
                     ++n_blocks;
                     push_copy(mtl::Arg::B(b_wo), mtl::Arg::B(b_cur), M_stride);
                 } else {
@@ -3672,9 +3736,20 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 bank_n = n_blocks - (prelude_n_blocks + 1);
                 for (int bi = 0; bi < bank_n; ++bi) {
                     push_copy(mtl::Arg::B(b_blocks, (size_t)(prelude_n_blocks + 1 + bi) * block_stride * 4),
-                              mtl::Arg::B(b_bank_blk, (size_t)bi * block_stride * 4), M_stride);
+                              mtl::Arg::B(b_bank_blk, (size_t)bi * block_stride * 4), M_stride,
+                              /*barrier=*/!(nofake && bi > 0));
                 }
-                push_copy(mtl::Arg::B(b_cur), mtl::Arg::B(b_bank_out), M_stride);
+                // Bank-copy group (INK_NOFAKEBARRIER): copy bi reads blocks[prelude+1+bi] and
+                // writes bank_blk[bi] — disjoint slots pairwise across the group, and disjoint
+                // from the cur->bank_out copy (reads cur, writes bank_out). Only the group's
+                // entry barrier is load-bearing: bank_out must snapshot the PREVIOUS pass's
+                // final b_cur, which copy bi=0's barrier already drains. The prelude->cur copy
+                // keeps its barrier (WAR: it overwrites the b_cur bank_out reads).
+                // Fallback barrier when bank_n == 0: without copy bi=0 the group has no entry
+                // barrier, and the unbarriered cur->bank_out copy would overlap the previous
+                // pass's final moe_red8 write of b_cur (RAW) — keep it ordered there.
+                push_copy(mtl::Arg::B(b_cur), mtl::Arg::B(b_bank_out), M_stride,
+                          /*barrier=*/!(nofake && bank_n > 0));
                 push_copy(mtl::Arg::B(b_prelude), mtl::Arg::B(b_cur), M_stride);
                 n_blocks = prelude_n_blocks;
             }
