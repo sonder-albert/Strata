@@ -49,3 +49,77 @@ target_link_libraries(strata_inkling_metal PUBLIC strata_zstd_dec
 
 target_compile_definitions(strata_inkling_core PUBLIC INKLING_ENABLE_METAL=1)
 target_link_libraries(strata-inkling PRIVATE strata_inkling_metal)
+
+# GPU bitwise-equivalence harness for the fused attention-projection kernels.
+# Synthetic fixed-seed tensors only; never loads .strata weights.
+add_executable(ink_attnproj_bitwise_check
+  "${CMAKE_CURRENT_SOURCE_DIR}/ink_attnproj_bitwise_check.cpp"
+  "${_ink_eng_root}/metal/src/mtl_rt.mm"
+)
+target_include_directories(ink_attnproj_bitwise_check PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  "${_ink_eng_root}/metal/src"
+)
+target_compile_options(ink_attnproj_bitwise_check PRIVATE -O3)
+target_compile_definitions(ink_attnproj_bitwise_check PRIVATE
+  STRATA_GGML_COMMON_DEFAULT=""
+  STRATA_METAL_KERNELS_DEFAULT=""
+)
+set_source_files_properties("${_ink_eng_root}/metal/src/mtl_rt.mm" PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+target_link_libraries(ink_attnproj_bitwise_check PRIVATE
+  "-framework Metal" "-framework Foundation")
+
+# GPU bitwise-equivalence harness for the FMT_BF16X exact-order kernels vs the F32
+# reference kernels (controllers + router BF16 restoration). Synthetic fixed-seed
+# tensors only; never loads .strata weights.
+add_executable(ink_bf16w_bitwise_check
+  "${CMAKE_CURRENT_SOURCE_DIR}/ink_bf16w_bitwise_check.cpp"
+  "${_ink_eng_root}/metal/src/mtl_rt.mm"
+)
+target_include_directories(ink_bf16w_bitwise_check PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  "${_ink_eng_root}/metal/src"
+)
+target_compile_options(ink_bf16w_bitwise_check PRIVATE -O3)
+target_compile_definitions(ink_bf16w_bitwise_check PRIVATE
+  STRATA_GGML_COMMON_DEFAULT=""
+  STRATA_METAL_KERNELS_DEFAULT=""
+)
+target_link_libraries(ink_bf16w_bitwise_check PRIVATE
+  "-framework Metal" "-framework Foundation")
+
+# GPU bitwise-equivalence harness for the fused QKVR-prep kernel (Target A).
+# Synthetic fixed-seed tensors only; never loads .strata weights.
+add_executable(ink_qkvr_bitwise_check
+  "${CMAKE_CURRENT_SOURCE_DIR}/ink_qkvr_bitwise_check.cpp"
+  "${_ink_eng_root}/metal/src/mtl_rt.mm"
+)
+target_include_directories(ink_qkvr_bitwise_check PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  "${_ink_eng_root}/metal/src"
+)
+target_compile_options(ink_qkvr_bitwise_check PRIVATE -O3)
+target_compile_definitions(ink_qkvr_bitwise_check PRIVATE
+  STRATA_GGML_COMMON_DEFAULT=""
+  STRATA_METAL_KERNELS_DEFAULT=""
+)
+target_link_libraries(ink_qkvr_bitwise_check PRIVATE
+  "-framework Metal" "-framework Foundation")
+
+# GPU bitwise harness for the INK_MOE_SPARSE column-GEMV gu escape (D2).
+# Synthetic fixed-seed tensors only; never loads .strata weights.
+add_executable(ink_sparse_bitwise_check
+  "${CMAKE_CURRENT_SOURCE_DIR}/ink_sparse_bitwise_check.cpp"
+  "${_ink_eng_root}/metal/src/mtl_rt.mm"
+)
+target_include_directories(ink_sparse_bitwise_check PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  "${_ink_eng_root}/metal/src"
+)
+target_compile_options(ink_sparse_bitwise_check PRIVATE -O3)
+target_compile_definitions(ink_sparse_bitwise_check PRIVATE
+  STRATA_GGML_COMMON_DEFAULT=""
+  STRATA_METAL_KERNELS_DEFAULT=""
+)
+target_link_libraries(ink_sparse_bitwise_check PRIVATE
+  "-framework Metal" "-framework Foundation")
