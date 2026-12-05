@@ -8651,3 +8651,18 @@ per token ≈ 36 × 24 × E × (key_dim+head_dim) ≈ 864 × 864 × 160 ≈ **11
 - **判决**:coverage@8 GO/DROP **在当前 dspark 链几何下不可测量**——不是 negative 是 NA。HeadStart/LOON 方向若要续,前提是先有 nd≥4 的多 draft verify(树或链),而那本身就是 draft 对齐线要解决的问题。归档为 **measurement-blocked-on-draft-geometry**,与 Floodgates gate-A gray 结论合并看:两条线都指向同一个前置——draft 链长度/多样性先行。
 - replay 的 94.7% static floor 按同样理由重新解读:它度量的主要是"位置 0 接受"的退化分布,不是 joint coverage 能力的证据。
 - 工具遗产(已入库):fit2 的 tapdump 适配 loader、top8 join 修正——未来 nd 链变长后直接可用。
+
+## 2026-12-06 04:55 — loomsidecar v1 死亡点收割 + v2 修复重推(loader 移植 depthkv 同款)
+
+**死因(kernel log 实证)**:v1 03:07 点火,75 分钟烧在权重加载上后 selftest FAIL,但 FAIL 根因不是适配器机制——是 **transformers AutoModel 加载链全灭**:新版 transformers 对 nvfp4/mxfp8 experts 原生 dequantize 到全精度(experts ~52GB),T4 15GB VRAM 必然 CUDA OOM(`Tried to allocate 1.27 GiB, GPU 1 has 1.03 GiB free of 14.56 GiB`),fallback 链最终 `Unrecognized configuration class`。** admission gate 按设计工作:一分训练时间没烧,只赔了加载时间**。
+
+**修复(depthkv 已裁决的唯一活路,移植)**:AutoModel 链整体删除,换 `depthkv_common.load_native_inkling`——expert 原生量化 blob 零拷贝 memmap(15.67GB 住 CPU page cache,H2D on-demand),trunk bf16 直灌 GPU,JIT dequant per-step。`depthkv_common.py` 拷入 loom payload(含 triton 可选 fused kernel + torch.compile fallback)。`--quant4` 形参保留但忽略(native 路径无需 bnb)。
+
+**验证(三级)**:
+1. CPU 真权重集成测试 PASS:hf-orig 19.5GB 加载 14s,`missing=0`(422 unexpected 全部是 vision tower,CausalLM text-only 类不建视觉塔——正常),`text_model.layers=24` passes=3 loop 6..18,**12-token CPU forward logits finite=True**(142s,loop 模型 CPU 正向固有慢)。
+2. 机制 smoke 回归 9/9 PASS(headattn/topn 含)。
+3. kernel.py 重建纪律遵守(payload→blob roundtrip)。
+
+**状态**:v2 已 push(04:58)QUEUED,等槽位。depthkv 仍 QUEUED(P100 需求侧排队 15h+ 无音讯,考虑改用 T4 兼容配置——depthkv payload 的 native loader 本就为 T4 设计,存疑待查)。
+
+**教训固化**:**所有 Kaggle PyTorch 训练 kernel 的 loader 唯一标准 = load_native_inkling**。AutoModel/bnb/nvfp4-config 三条路在此 checkpoint 家族全部已死(transfvmers 新版行为),不要再写新的 AutoModel 加载路径。loomsidecar v1 的 75 分钟加载慢进度条本身就是死亡前兆(native loader 是秒级)。

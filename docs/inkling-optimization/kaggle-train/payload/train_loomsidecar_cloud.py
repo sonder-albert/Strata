@@ -80,6 +80,8 @@ forward must differ (proves the patch is wired into the graph), plus gradients
 must reach sidecar parameters. This is the admission gate for all real runs.
 """
 import argparse
+import sys as _sys, os as _os
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import json
 import os
 import sys
@@ -593,47 +595,34 @@ def main():
                     help='run the admission gate only, then exit')
     args = ap.parse_args()
 
-    from transformers import AutoModelForCausalLM
-    cc = torch.cuda.get_device_capability(0) if torch.cuda.is_available() else (0, 0)
-    compute_dtype = torch.bfloat16 if cc[0] >= 8 else torch.float16
-    log(f'cuda cc{cc[0]}.{cc[1]} -> {compute_dtype}')
-    from transformers import AutoModelForImageTextToText  # noqa
-
-    def _load(quant):
-        kw = dict(device_map='auto')
-        if quant:
-            from transformers import BitsAndBytesConfig
-            kw['quantization_config'] = BitsAndBytesConfig(
-                load_in_4bit=True, bnb_4bit_compute_dtype=compute_dtype,
-                bnb_4bit_quant_type='nf4', bnb_4bit_use_double_quant=True)
-        else:
-            kw['torch_dtype'] = compute_dtype
-        try:
-            return AutoModelForImageTextToText.from_pretrained(args.checkpoint, **kw)
-        except ValueError as e:
-            if 'same quantization config class' in str(e) or 'NVFP4' in str(e):
-                kw2 = dict(device_map='auto', torch_dtype=compute_dtype)
-                try:
-                    return AutoModelForImageTextToText.from_pretrained(args.checkpoint, **kw2)
-                except Exception:
-                    return AutoModelForCausalLM.from_pretrained(args.checkpoint, **kw2)
-            return AutoModelForCausalLM.from_pretrained(args.checkpoint, **kw)
-        except Exception:
-            return AutoModelForCausalLM.from_pretrained(args.checkpoint, **kw)
+    # 2026-12-06 death-point fix: transformers AutoModel load is dead on this
+    # checkpoint family (nvfp4 native dequant expands experts to ~52GB -> CUDA OOM,
+    # observed in the inkling-loomsidecar-adapt kernel log; depthkv hit the same
+    # wall before). The only living path is depthkv_common.load_native_inkling:
+    # expert blobs stay native-quantized in a zero-copy memmap (CPU page cache),
+    # trunk streams bf16 straight onto the GPU, experts dequant JIT per step.
+    from depthkv_common import load_native_inkling
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    if torch.cuda.is_available():
+        cc = torch.cuda.get_device_capability(0)
+        log(f'cuda cc{cc[0]}.{cc[1]} device {torch.cuda.get_device_name(0)}')
 
     t0 = time.time()
-    if args.quant4:
-        try:
-            model = _load(quant=True)
-            log('backbone NF4 across GPUs')
-        except Exception as e:
-            log(f'NF4 failed ({e}); {compute_dtype} single GPU')
-            model = _load(quant=False)
-    else:
-        model = _load(quant=False)
+    cands = [os.path.join(args.checkpoint, 'model-00001-of-00001.safetensors'),
+             os.path.join(args.checkpoint, 'model.safetensors')]
+    ckpt_file = next((c for c in cands if os.path.exists(c)), None)
+    if ckpt_file is None:
+        raise RuntimeError(f'no single-file safetensors in {args.checkpoint} — streaming loader requires the raw nvfp4 layout')
+    model, missing, unexpected, expert_bytes = load_native_inkling(ckpt_file, args.checkpoint, device)
+    bad = [m for m in missing if 'rotary' not in m and 'inv_freq' not in m]
+    if bad:
+        log(f'FATAL: {len(bad)} params have no checkpoint source:', bad[:12])
+        sys.exit(31)
     for p in model.parameters():
         p.requires_grad_(False)
-    log(f'backbone loaded in {time.time()-t0:.0f}s arm={args.arm} policy={args.m_pass_policy}')
+    log(f'backbone loaded in {time.time()-t0:.0f}s arm={args.arm} policy={args.m_pass_policy} '
+        f'(native-quant JIT experts, blobs {expert_bytes/1e9:.1f}GB memmap; '
+        f'--quant4 ignored: native path needs no bnb)')
 
     inner = model.model if hasattr(model, 'model') else model
     text_model = getattr(inner, 'language_model', None) or getattr(inner, 'llm', None) or inner
