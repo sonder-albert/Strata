@@ -359,14 +359,39 @@ def main():
             except Exception:
                 pass
         return names
+    # 2026-12-05 fix: the once-at-startup snapshot went stale whenever the engine
+    # gained new env vars mid-run (INK_PREFILL_KV_MODE false positive on the p1
+    # legs). Re-scan cheaply when source mtimes change: walk the two roots, take
+    # the newest mtime, rebuild only when it advances. Cost between scans ~ a
+    # few hundred stats per leg — negligible next to a 25min bench leg.
+    _lint_cache = {'fp': None, 'names': set()}
+    def known_envs():
+        import os as _os
+        newest = 0.0
+        for root in ('engine/src/inkling2', 'tools'):
+            rp = _os.path.join(HOME, 'strata-fork', root)
+            for dp, _dn, fns in _os.walk(rp):
+                for fn in fns:
+                    if fn.endswith(('.h', '.hpp', '.c', '.cc', '.cpp', '.py', '.metal')):
+                        try:
+                            newest = max(newest, _os.path.getmtime(_os.path.join(dp, fn)))
+                        except OSError:
+                            pass
+        if newest != _lint_cache['fp']:
+            try:
+                _lint_cache['names'] = _known_env_names()
+                _lint_cache['fp'] = newest
+            except Exception:
+                pass
+        return _lint_cache['names']
     try:
-        KNOWN_ENVS = _known_env_names()
+        known_envs()
     except Exception:
-        KNOWN_ENVS = set()
+        pass
     def env_lint(leg):
         bad = []
         for k in leg.get('env', {}):
-            if (k.startswith('INK_') or k.startswith('STRATA_')) and KNOWN_ENVS and k not in KNOWN_ENVS:
+            if (k.startswith('INK_') or k.startswith('STRATA_')) and known_envs() and k not in known_envs():
                 bad.append(k)
         return bad
     while idx < len(queue):
