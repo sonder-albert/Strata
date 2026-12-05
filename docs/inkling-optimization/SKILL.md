@@ -8634,3 +8634,10 @@ per token ≈ 36 × 24 × E × (key_dim+head_dim) ≈ 864 × 864 × 160 ≈ **11
 2. 注册表可按 pass 分层:pass-p 的读只扫 ≤p 的实体(因果性自然成立),推理期 decode 时单步只新增 12 层×24 head=288 entities,per-step 扫描范围可控在 pass-local(~288)内——**pass-local 扫描+跨 pass sink** 是最可能的最终形态;
 3. 与 ctrlgate 的接口:实体注册表的写入消耗的是 attn_output(block_states 注入前),不依赖消息门——两臂正交,可叠加。
 这些先记账,等 stage-1 六臂数据落地后写进 stage-2 设计文档,不提前施工。
+
+## 2026-12-06 02:20 — outcome-probe 链条推进: replay GO-SIGNAL(静态下限 94.7%),fit2 在跑
+
+- **replay-sanity**:top8/verrow join 1001 行,0 对齐失败;**static coverage floor 0.9474**——只按位置排、不看 token 修正内容,静态基线已远超 0.70 GO 门。这是强信号但要小心解读:94.7% 的大部分来自"第一个候选位置就是正确答案"的结构性先验(drafter 接受率高),HeadStart 论文的 79.9% 是 joint(position×token)口径,**fit2 的 joint coverage 才是判决数字,static floor 只是上界指示**。
+- rank histogram: rejected 行里 13/19 correction 在 drafter rank-1——drafter top-8 池召回极高,paper 90.7% 的上界我们已接近打满。
+- fit2 首跑因缺 --htap 参数失败(命令行拼写错误,harness argparse 核实纪律又省了一次空烧);v2 腿已带齐 htap/embedding 在跑。
+- embedding 提取:/tmp/emb_inkling.npy(201024×2304 fp32,1.85GB,从 hf-orig safetensors 直抽,bf16 需转 pt 再 numpy——numpy safetensors 不认 bf16)。
