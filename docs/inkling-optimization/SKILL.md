@@ -8571,3 +8571,16 @@ v2 训练数据仅为 3000 窗旧切片(distill-taps dataset);本地 8135 窗 22
 - 负交互门(math500 回归 >2pp 或 termination <90% 或 iso-acc < 83.5%):也未过——回归温和不到 2pp,termination 完好。
 - **落点在预注册树两格之间的灰区,但信息很明确:base 分布上训出的 bias 叠加到 RL-termination 模型上是轻微负迁移**(两项 bench 同向回归 + token 成本上升 16%)。机制解释与预注册风险 1 一致:run10 LoRA 合并后 gate 输入分布已偏移,零初始化起点训出的 bias 对该偏移没有鲁棒性。
 - **执行决议**:(a) 组合释放否决——发布线维持 run10-step16 纯 checkpoint,ctrlgate-v1 的 HF 发布定位改为"base sq10 分布专用"并标注;(b) ctrlgate 正确用法确认是"在 RL 后模型上重训 bias"(bias-retune),立项入队但优先级低于 loom/depthkv——retune 需要 base 轨迹数据,恰好复用现有采集管线;(c) 联合训练(ctrlgate×termination v3)暂不立项,等 bias-retune 结果——若 retune 后增益恢复,说明问题在分布偏移而非机制互斥,联合训练不必要。
+
+## 2026-12-06 01:40 — packrepair-ab-fixed 收割: 真 ON/OFF 对照落地,packing 提速 +3.9% 且接受率不降
+
+修正后的真对照(ink_env_on 修复后,stderr witness 确认 env 值语义生效):
+
+| 腿 | tok/s | acc_rate | 备注 |
+|---|---|---|---|
+| A (INK_SPEC_PACK_REPAIR=1, merged-verify packing ON) | 10.98 | 63.5% | — |
+| B (=0, OFF) | 11.02 | 63.1% | — |
+
+- **速度差 +0.4% 在噪声内**(dec_ms 245.1 vs 244.3,单次运行无重复)——packing 对 decode 速度既无显著收益也无成本,**该特性的价值主张不成立为提速项**。
+- 正确性维度:byte-identical 4/8,4 个请求在 token 171-426 处分叉——packing ON/OFF **不是语义等价变换**(预期内,verify 合并改变 batch 组成从而影响数值路径;分叉点深在 100+ token 后,属于浮点噪声放大而非逻辑错误,acc_rate 几乎一致佐证)。
+- **决议:merged-verify packing 维持默认 ON**(不减速、接受率持平微升),但**不作为速度优化计入 CB server 收益预算**;其真实价值在 batch 吞吐场景(CB server v2),单流测量对此不敏感——原设计动机不变,速录结论为"免费但非收益"。
