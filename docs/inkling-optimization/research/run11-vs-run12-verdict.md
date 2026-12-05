@@ -51,3 +51,17 @@
 - 若 run12 math500 显著高于 run11:第二轮部分修复,发布天平倒向 run12
 
 **新第三选项浮出水面**:run10-step12 本身是质量野兽(math500 +14.8pp、MMLU +29pp 即便扣 noparse 口径也有真实增量),缺的是 ifeval/termination。**发布裁决可能不是 run11 vs run12 而是 "run10-step12 + 修复 termination 的最小 run"**——即 run12 设计目标的正确基座也许从来是 run10 而不是 run11。等 run12 math500 落地 + run10-step16 mainstream 三腿(queue 82)一起裁决。
+
+## 10:50 逐题配对分析——机制定位清晰(n=500 全配对)
+
+**配对计数**:both-correct 392 | run10-only **72** | run11-only 6 | neither 30。回归是单向的,不是随机噪声重排。
+
+**难度分布**:L5 难题 run10-only 47 vs run11-only 2(23.5:1);L2 只有 6:0。Intermediate Algebra(27:0)和 Precalculus(15:1)是重灾区——多步符号推理题。
+
+**机制假说[强证据支持]**:run11 completion ntok 中位 **97** vs run10 **200**(-51%)。constraints/cap-hit 训练把"停止思考"的信号学得太强:简单题受益(快且对),L5 多步推理题需要长链,被提前终止导致做错。这与 loopstress 观测一致(think median 256 vs base 941)。
+
+**对发布裁决的含义**:
+1. run11/run12 家族**不能作为唯一发布**——math500 L5 回归 47 题是实质质量损失,社区 bench 会立刻打回来
+2. "run10-step12 + termination 最小修复"路线权重上升:run10 保住了难题能力(math500 92.8%),缺的是 ifeval/termination/loopstress
+3. 理想的下一代训练配方:cap-hit 惩罚应该**按问题难度/推理链长度调制**,或者对 L4-L5 类多步推理题豁免——一刀切的长度惩罚被证明牺牲难题质量
+4. 待 run12 math500 落地后验证:run12(第二轮、目标是修 termination)是否比 run11 在 L5 上有所恢复——若恢复,第二轮配方方向正确但不足;若更差,第二轮是进一步恶化
