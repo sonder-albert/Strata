@@ -8552,3 +8552,22 @@ kernel 日志收割(REST output/list):训练健康跑到 step 3000/3000(loss ema
 教训已固化:**distill v3 payload 已落地**(`dspark_distill_v3.py`):每 250 步 torch.save model+muon+adamw+step+ema 检查点、启动自动 resume、export 失败 dump 完整 traceback。另:**今后每次 kernel push 前必须重新从 payload 重建 kernel.py(构建脚本已内嵌 payload),不允许快照漂移**——loomsidecar 的 build 流程已符合此纪律。
 
 v2 训练数据仅为 3000 窗旧切片(distill-taps dataset);本地 8135 窗 22GB merged 是 v3 的弹药,但受 Kaggle 20GB/dataset 限制,需分卷或走魔搭/A800。v3 点火排队在 loomsidecar 之后。
+
+## 2026-12-06 01:30 — combo 三腿全部落地: ctrlgate bias 在 run10-step16 上轻微负迁移,组合释放否決
+
+预注册三腿完整结果(run10-format-step16-sq10repack + INK_CTRLGATE_BIAS vs 同 checkpoint 无 bias mainstream):
+
+| 指标 | mainstream(无 bias) | combo(+bias) | Δ |
+|---|---|---|---|
+| mmlu acc (n500) | **86.8%** | 85.2% | **−1.6pp** |
+| math500 acc (n500) | 94.4% | 93.4% | −1.0pp |
+| math500 ntok 中位 | 217 | 251 | +15.7% token 成本 |
+| termination_rate | 100% | 100% | 持平 |
+| loopstress | 0/24(既有) | 0/24,think 中位 475 | 无回归 |
+
+### 判决(对照 ctrlgate-x-termination-combo.md 预注册树)
+
+- 释放候选门(math500 不回归 + iso-acc ≥86% + loopstress 无回归):**未过**——math500 −1.0pp、ntok +15.7%、iso-acc(以 mmlu acc 为代理)85.2% < 86% 且**低于 same-checkpoint 无 bias 对照 86.8%**。
+- 负交互门(math500 回归 >2pp 或 termination <90% 或 iso-acc < 83.5%):也未过——回归温和不到 2pp,termination 完好。
+- **落点在预注册树两格之间的灰区,但信息很明确:base 分布上训出的 bias 叠加到 RL-termination 模型上是轻微负迁移**(两项 bench 同向回归 + token 成本上升 16%)。机制解释与预注册风险 1 一致:run10 LoRA 合并后 gate 输入分布已偏移,零初始化起点训出的 bias 对该偏移没有鲁棒性。
+- **执行决议**:(a) 组合释放否决——发布线维持 run10-step16 纯 checkpoint,ctrlgate-v1 的 HF 发布定位改为"base sq10 分布专用"并标注;(b) ctrlgate 正确用法确认是"在 RL 后模型上重训 bias"(bias-retune),立项入队但优先级低于 loom/depthkv——retune 需要 base 轨迹数据,恰好复用现有采集管线;(c) 联合训练(ctrlgate×termination v3)暂不立项,等 bias-retune 结果——若 retune 后增益恢复,说明问题在分布偏移而非机制互斥,联合训练不必要。
