@@ -486,6 +486,35 @@ rw.strict_quality = strict_quality
 # constraints_quality: the original lived in the lost vendor copy. synth_constraints.py
 # carries the same official-registry dispatch (the pool generator validates against it);
 # re-export it under the vendor module namespace so train/harness call sites are stable.
+# ---- threading part C: trajectory dumps carry RAW completion ids (run9 module body,
+# verbatim mechanism). Text is retained for eyeball checks; ids are the token-exact
+# substrate the drafter trains on (wave53 data-domain verdict).
+_orig_dump_traj = trl.dump_trajectories
+
+
+def _dump_trajectories_r9(tag, step, groups):
+    import json as _json
+    out = []
+    for row, _rolls, samples, terms in groups:
+        for k, (s, t) in enumerate(zip(samples, terms)):
+            think_ids = getattr(s, "think_ids", None)
+            out.append({"id": row["id"], "category": row["category"],
+                        "mix": row.get("mix"), "is_loop_pool": bool(row.get("mix") == "loop"),
+                        "step": step, "group_idx": k, "effort": row.get("effort"),
+                        "prompt": row["prompt"], "gold": row.get("gold"),
+                        "thinking": s.thinking, "answer": s.answer,
+                        "think_ids": think_ids,
+                        "think_tokens": s.think_tokens, "answer_tokens": s.answer_tokens,
+                        "cap_hit": s.think_cap_hit, "runaway": s.answer_runaway,
+                        "reward_total": round(t.total, 4),
+                        "reward_terms": {key: round(getattr(t, key), 4) for key in trl.TERMS},
+                        "reward_extras": {key: round(v, 4) for key, v in (getattr(t, "extra", {}) or {}).items()},
+                        "flags": t.flags})
+    lc.write_jsonl(lc.LAB_DIR / "trajectories" / f"{tag}-step{step}.jsonl", out)
+
+
+trl.dump_trajectories = _dump_trajectories_r9
+
 import synth_constraints as _scmod
 
 rw.constraints_quality = _scmod.constraints_quality

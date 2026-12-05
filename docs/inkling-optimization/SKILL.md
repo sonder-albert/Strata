@@ -8779,3 +8779,20 @@ train_run13.py(tinker-tools/ + tinker-run13/ 双份)全部补丁 process-local:
 **编排器纪律验证**:ALL-GROUPS-DONE 后进程按设计退出;重启(screen evalorch5)正确跳过已完成腿(`skip traj-math500-harvest: already ok`),原位等待新 dropfile——run13 pipeline 的 hidden-gate 验收腿落地即自动接腿,无需人工干预。
 
 **当前 eval 空窗说明**:traj harvest 是本地 GPU 队列最后一腿,此后本地推理 GPU 进入 idle,直到 run13 hidden-gate 验收腿(step4 起,约 2-4h 后)落 dropdir。这是计划内空窗不是故障——Tinker 训练+Kaggle 云训才是当前关键路径。
+
+### run13 点火后修正与早期观测(06:50-06:55)
+
+1. **boot1 重启**:首次点火后发现 traj dump 覆写(run9 模块体的第三部分)在重建时
+   遗漏——step0/1 落盘的轨迹缺 think_ids 与 reward_extras。boot1 无 cadence checkpoint
+   (首个在 step4),损失仅为 2 步采样配额;artifact 隔离在 logs/boot1_quarantine/,
+   补齐覆写后同 config 重启。重启同时修复 `_lenient_maths_correct` 的 `\!` escape
+   SyntaxWarning(行为原本正确,纯卫生)。
+2. **step0 base 参考(hidden-gate)**:gsm8k strict 58/64 = **90.6%**,constraints 满足率
+   0.9333,gsm8k think_tok_mean **62.7**——run11-step16 续训起点的思考中位远低于
+   math500 失败轨迹的 272-908 token 区间(run10-step16 解剖),因为它吃的池子是
+   训练池(openr1 混合)而非 math500 难度分布。
+3. **stall 探测器 step0 零暴露如实记录**:96%+ rollout 思考 < 200 词(窗口下限),
+   零非零 stall ratio。这是**状态依赖**不是 detector 失效——detector 数学已离线单测
+   覆盖。含义:本路径上 stall 项初始近似无梯度,它的作用面是 (a) 训练中若 RL 把
+   思考推向空转方向立即定价(预防),(b) loop-mix 行(think_only,temp 0.6)的尾部
+   退化。验收 H1 判读时须按预注册原文执行,不因训练内暴露低而重新解释。
