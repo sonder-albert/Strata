@@ -96,6 +96,12 @@
 - mmlu-step16 参照腿在跑(12:56 起跑),之后队列手术位 3 的 math500-run12-step16 直接落判决钥匙。
 - 裁决矩阵(预注册不变):若 run12-math500 ≈ run11(79-80) → constraints 第一轮是回归源,run12 无罪;若显著高 → 天平倒 run12;**新第三选项权重持续上升:run10-step16(+termination 最小修复)作为发布主线**——它现在 math500/humaneval 双高、termination≈100%(RL 行为),缺的只是 ifeval 与 run12 的第二轮对照。
 
+## 12-05 15:45 iso-termination 表补 run10-step16 行
+
+termination_rate=1.0、cap_hit=0、noparse=0 → iso-termination acc = overall acc = **86.8%**。
+对照表(11:00 节)更新后全貌:base 82.0 / run10-step12 83.5 / run11 80.0 / ctrlgate 88.7 / **run10-step16 86.8**。
+含义:step16 比 step12 的 iso-acc 再高 +3.3pp——format 配方后段训练仍在改善真实推理质量(不只是行为)。ctrlgate 的 88.7% 仍是唯一更高的行,组合实验(在队)的理论收益空间保持。
+
 ## 12-05 15:10 ★ 发布裁决落地:run12-math500 = 86.6%,run10-step16 确立为发布主线
 
 **判决钥匙数字**(全部 n500 cov1.0 同协议):
