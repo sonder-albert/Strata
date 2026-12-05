@@ -8641,3 +8641,13 @@ per token ≈ 36 × 24 × E × (key_dim+head_dim) ≈ 864 × 864 × 160 ≈ **11
 - rank histogram: rejected 行里 13/19 correction 在 drafter rank-1——drafter top-8 池召回极高,paper 90.7% 的上界我们已接近打满。
 - fit2 首跑因缺 --htap 参数失败(命令行拼写错误,harness argparse 核实纪律又省了一次空烧);v2 腿已带齐 htap/embedding 在跑。
 - embedding 提取:/tmp/emb_inkling.npy(201024×2304 fp32,1.85GB,从 hf-orig safetensors 直抽,bf16 需转 pt 再 numpy——numpy safetensors 不认 bf16)。
+
+## 2026-12-06 03:00 — outcome-probe fit2 结构性卡点: 不是 join bug,是 verify 几何不构成 HeadStart 块
+
+三级排查记录(每级都有实证):
+1. htap 格式错配 → 修复(taps.bin 实为 INK_TAPDUMP 格式,36872B/行整除验证;loader 已适配,final-norm tap 是语义正确的 hidden)
+2. join 键错配 → 部分修复(top8 dump 的 i 是 verify-step 索引不是 draft-row 索引,改 (slot,pos,plen) join)
+3. **真正的墙:数据形状**。verrow 实证:slot0 序列 (550,i0,acc)→(552,i0,acc)→(553,i1,reject,draft=-1)——**生产 verify 每步只带 1 个真 draft(nd≈1.2),i≥1 的行是 bonus/修正行不是独立 draft**。974 个 ≥2 块全部是 (1 draft + 1 bonus) 形状,而 coverage@8 需要 (first-reject 位置 × correction token) 的 joint cell——correction 只在 19 个拒绝块存在,且 bonus 行的 hidden/cand 语义与 draft 行不同。HeadStart 的 (B=8 候选共乘一次 verify forward) 几何在我们的 nspec 链里根本不存在。
+- **判决**:coverage@8 GO/DROP **在当前 dspark 链几何下不可测量**——不是 negative 是 NA。HeadStart/LOON 方向若要续,前提是先有 nd≥4 的多 draft verify(树或链),而那本身就是 draft 对齐线要解决的问题。归档为 **measurement-blocked-on-draft-geometry**,与 Floodgates gate-A gray 结论合并看:两条线都指向同一个前置——draft 链长度/多样性先行。
+- replay 的 94.7% static floor 按同样理由重新解读:它度量的主要是"位置 0 接受"的退化分布,不是 joint coverage 能力的证据。
+- 工具遗产(已入库):fit2 的 tapdump 适配 loader、top8 join 修正——未来 nd 链变长后直接可用。
