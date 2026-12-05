@@ -8300,3 +8300,17 @@ iso-termination 重估(见 run11-vs-run12-verdict.md 11:00 节)的直接后续:c
 三腿(mmlu/math500/loopstress,prio 54)已入队,预注册判决树在 research/ctrlgate-x-termination-combo.md:
 不回归 → stacked 配置可直接发布;负交互 → ctrlgate×termination 联合训练(ctrlgate-v3 配方)立项;
 增益消失 → bias 需在 RL 后分布上重训。注意:实验用 step16,不是 92.8% 的 step12(本地无此 checkpoint)。
+
+## 2026-12-05 11:55 — outcome-probe 链路全线打通 + 队列裁决块手术(leader 日志)
+
+### outcome-probe 三件套落地(当日 packed-draft 判决路径就绪)
+1. Faraday 埋点已交付并推送(`9da7910f8`):INK_DRAFT_TOP8_DUMP(bitwise 不变扫描+top8/softmax 旁路)+ INK_TAP_VISITS=pass3 sweep;mock 97/97,生产默认零开销。sanity gate 照其 handoff:top8_ids[0]==draft_tok 必须恒等,失效率 >1% 采集作废。
+2. **结构性盲区修复**:HTAP 捕获门 `n_active_slots==1` 使 parallel merged-verify 流量下 pass3 sweep 恒为空——spec 设计假设不成立。新增 INK_HTAP_PARALLEL 开关放松门 + rows 携带 bits24-31 slot tag(仅 parallel 模式,legacy solo 逐 bit 不变)。二进制已重建,mock 97/97。
+3. `tools/outcome_probe_replay.py` 入库:top8×verrow 按 (slot,pos,i,plen) join,sanity gate,**static coverage floor**(correction 是否已在 drafter top8 池内,probe 质量的强制上界)+ 逐位置分解。预注册判决:floor<0.50 方向死亡(与 probe 质量无关)、≥0.70 GO、50-70 进 stage-2 probe 拟合。
+4. 采集腿 `outcome-probe-collect` env 已在队列内手术更新(INK_HTAP+parallel 替代 INK_TAPDUMP)。
+
+### 队列裁决块手术(发布裁决关键腿提速 ~1 天)
+原位重排持久化队列快照:mainstream step16 三腿(参照系)→ **math500-run12-step16(发布裁决钥匙)** → combo ctrlgate×termination 三腿 → nofakebarrier(T4-P0 判决)→ outcome-probe 采集 → neartie margin → 原速度/诊断腿。发布裁决 + 组合实验 + packed-draft 判决五个关键结果从 2-3 天压缩到 ~24h 内陆续落地。
+
+### 魔搭车道诊断(Huygens 报告)
+实例是真停了不是 API 陈旧:`GmtModifiedTime` 定格 12-02 23:50,用户今早点击未到达后端——大概率免费 GPU 池高峰 resourceTight 或滑块网络中断。vigil 已修(只认 GPU 行)。**唯一人工步骤:控制台点启动后停留确认卡片变"运行中";反复失败则深夜/清晨非高峰重试**。MS 线不携带 Kaggle NVFP4 加载 bug(走 bf16 NAS 产物链)。19.7h 免费额度仍在。
