@@ -8373,3 +8373,14 @@ math500 detail 实算(run10-step16,n500):**失败回答的 ntok 中位数是同�
 1. **平坦长度惩罚是错的,数据支持调制**:L1-L2 正确轨迹本来就很短(101-134),平坦惩罚主要在削 L4-L5 的正确思考——正是 run12(L4/L5 崩塌)/prime(format 丢失)的死因。slack 集中在**失败的 L4-L5 长轨迹**。
 2. **因果方向必须谨慎**:可能是"失败所以长"(挣扎空转)而非"长所以失败"。如果惩罚只是提前掐断失败轨迹,正确率不变、ntok 大降——这本身已是收益(等效免费的 termination improvement);如果掐断的同时把部分"本可挣扎出来"的轨迹杀掉,正确率掉——run12 的 L4 14:0 配对证据警示后一种风险真实存在。惩罚应作用于**无进展空转**(重复/低信息增量)而非原始长度。
 3. 可操作的奖励形状草稿:penalty ∝ max(0, ntok - difficulty_budget) 其中 difficulty_budget 按 L1-L5 校准(例如 [150, 200, 300, 500, 800] 取正确轨迹 p75-p90),或者更便宜的代理——以**重复 n-gram 率/思考段停滞**作触发而非难度标签(免标注,防 reward hacking 更鲁棒)。具体配方待 ctrlgate×termination 三腿结果后定稿。
+
+## 2026-12-05 21:15 — engram-graft kernel 死因确诊:5.3h 全部 GPU 时间烧在重复下载表格上,训练零步
+
+`cancelAcknowledged` 之谜破解(完整 kernel log 已收割分析):kernel 每次运行都是全新 VM,fp16 tables(31.6GB)不可持久化,只能 HTTP range 流式重抓——以 2MB/s 抓了 **316 分钟**,刚把训练文本写完 session 就被杀(cancel 时间点与 quota 记账窗口吻合)。**训练一步没跑,30h 周配额被"数据下载"这种零信息量工作烧掉一大块**。这是结构性死刑不是坏运气:重推多少次死多少次。
+
+**修复链(已部分落地)**:
+1. kernel.py 已改(Kaggle payload):fp16 tables 优先探 dataset mount(`/kaggle/input/*engram*/*tables*`),mount 命中=零下载成本;in-VM 流式降级为 `ENGRAM_ALLOW_INSTREAM=1` 显式 opt-in,默认直接 raise——宁可不跑也不再烧配额下载。已 push。
+2. **未完成的依赖**:tables 作为 Kaggle dataset 上传。卡点链:Kaggle 单 dataset 20GB 上限 < 31.6GB fp16 全量 → 需要分卷(x2 dataset)或降精度重估(fp8/分块训练顺序);且本地 `engram-hy4-fp16/` 30GB 成品在磁盘大清理中丢失,本地重抓需 ~1.5h 下载 + 上传 32GB(家庭带宽数小时)。**在完成上传前,engram 车道在 Kaggle 上实质冻结**——depthkv/ctrlgate/loomsidecar 不依赖 tables,不受影响。
+3. 备选路径记在案:A800/魔搭车道如果起来,tables 走那边的大盘上送,绕开 Kaggle 20GB 限制。
+
+**配额观察记录**:12-05 多次 push 曾报 "weekly GPU quota of 30.00 hours reached",08:19/09:53 又 push 成功——quota 窗口是滚动/记账式的,不是固定日历重置;后续编排以 push 报错为唯一可靠信号,不再做日历假设。

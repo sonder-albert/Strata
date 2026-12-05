@@ -172,10 +172,32 @@ def phase_checkpoint():
 
 
 def phase_tables():
+    # 2026-12-05 quota-massacre fix: the engram kernel burned its ENTIRE 5.3h GPU
+    # session re-streaming 32GB of tables at 2MB/s and died before training step 1
+    # (cancelAcknowledged, zero training artifacts). Tables are immutable donor
+    # data — they must be a Kaggle DATASET mount, not a per-run download.
+    # Mount path is probed first; the in-VM stream remains as fallback but is
+    # downgraded to an explicit opt-in because it costs the session its life.
+    import glob as _glob
+    for cand in sorted(_glob.glob('/kaggle/input/*engram*') + _glob.glob('/kaggle/input/*tables*')):
+        if os.path.exists(os.path.join(cand, 'fp16_manifest.json')):
+            log(f'fp16 tables: dataset mount {cand} (zero download cost)')
+            return cand
+        # mounts may nest one level
+        for sub in sorted(_glob.glob(os.path.join(cand, '*'))):
+            if os.path.exists(os.path.join(sub, 'fp16_manifest.json')):
+                log(f'fp16 tables: dataset mount {sub} (zero download cost)')
+                return sub
     out = '/tmp/tables-fp16'      # ~31.6GB fp16 tables -> /tmp (8TB overlay)
     if os.path.exists(f'{out}/fp16_manifest.json'):
         log('fp16 tables exist, reusing')
         return out
+    if os.environ.get('ENGRAM_ALLOW_INSTREAM', '0') != '1':
+        raise RuntimeError(
+            'fp16 tables dataset mount not found and ENGRAM_ALLOW_INSTREAM!=1. '
+            'In-VM streaming costs ~5.3 GPU-hours at 2MB/s (the 12-05 death); '
+            'upload the tables as a Kaggle dataset instead. Set ENGRAM_ALLOW_INSTREAM=1 '
+            'only for a deliberate one-off bootstrap run whose PURPOSE is the upload.')
     import subprocess
     subprocess.run([sys.executable, f'{WORK}/build_engram_tables_fp16.py',
                     '--layer', '1', '--out', out], check=True)
