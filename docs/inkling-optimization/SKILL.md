@@ -8403,3 +8403,32 @@ math500 detail 实算(run10-step16,n500):**失败回答的 ntok 中位数是同�
 ### 22:12 补充:unbound-v3 math500 对照落地——unbound 系两腿互相印证
 
 unbound-v3-sq10repack(n500 full coverage):**acc 88.2%,ntok 中位 395**(mean 637)——与 noloopv2exact(89.8/392)几乎重合。unbound 系两条腿在 math500 上的 token 成本口径一致(~390 中位),是 run10-step16(217)的 1.8 倍,正确率低 5-6pp。**"以后都用 unbound"的原始动机(快+不降智)在我们的标准 bench 上两条都不成立**;unbound 系剩余价值只剩:(a) 零死锁(loopstress 验收腿)、(b) 无审查行为(不在 bench 测量范围)。rebase 判决在 loopstress 落地前已可预判为"不 rebase"。
+
+## 2026-12-05 22:55 — LoomFormer (2611.30634) 论文核实 + p1-niah coverage 假阳性核销
+
+### 用户点名论文: Rewirable Circuits in Transformers with Loom Attention (arXiv 2611.30634v2)
+
+原文已核对(快照 research/papers/2611.30634-loomformer.html),关键事实修正用户摘要的两处:
+1. **代码已公开** — github.com/Caiyun-AI/LoomFormer(24 stars,JAX/MaxText + PyTorch 双实现,Apache 系),用户摘要"暂未公开"已过时。
+2. **全部 headline 数字是 pretrain-from-scratch 口径** — LoomPythia-2.8B 与 baseline 全部在相同 300B tokens 上从零训(附录 D.2:JAX/MaxText 同数据序)。论文中**没有任何"对已有 pretrained checkpoint 做小规模移植/嫁接"的实验**;"Port"一词仅指其架构组件 port/gate,不是模型移植。因此"只要小规模训练就能提升性能"的预期**没有论文证据支持**——这是从零训的架构增益,不是适配增益。
+
+### 机制与 Inkling 的对应(为什么 sidecar 判决不变且预期继续下调)
+
+- Loom 的 matrix memory = per-token 矩阵流,作为"第二残差流"承载压缩后的 head 输出,read/write 是归一化+门控的线性注意力。**Inkling 的 block_states 已经是内建的深度累积向量记忆流**(跨 pass 共享)。Loom 相对 mHC/MUDDFormer/AttnRes 的超额收益来自 head 级动态重布线(电路级、per-token),但记忆本体与 block_states 功能重叠。
+- 适配路径上,我们已落地的 **loomsidecar stage-1 正是唯一的诚实实验设计**(外挂矩阵记忆+LoRA 式不对称初始化,smoke 5/5),kernel 已装配排队。**判决门槛维持:sidecar vs 纯 LoRA 的差异必须显著超过"第二条向量记忆"的平凡解释**,否则收益归因不成立。
+- 论文附录的 gate 初始化配方(动态读 0.05/静态读 0.9/写 0.1,MShift 0.5)与我们 smoke 实证的对称零初始化陷阱一致——侧面印证设计,已把该配方抄入 sidecar 后续迭代的初始化参考。
+- **若 stage-1 转正,下一步不是自研完整移植**——LoomFormer 官方 PyTorch 实现可直接借用其 MRead/MWrite/MShift 组件做 per-layer graft,省一半工程量。这在 sidecar 判决前不立项。
+
+### p1-niah low-coverage 根因: 编排器 spec 错误,不是引擎/机制失败
+
+- 两腿输出实际完成:niah 网格只有 12 cells(4 lengths × 3 depths),而 leg spec `planned_n=150`(照抄 gsm8k 腿的批量)——coverage 12/150=0.08 是**纯算术假阳性**。niah_eval.py 与 INK_PREFILL_PASSES/KV_MODE 均无问题。
+- **真实结果(两条都是 verdict-grade 完成)**:
+  - memcpy(基线):12/12 通过,最长 4096 上下文全对。
+  - **kvzero:11/12,唯一失败在 L512 D0.1 exp=41987 got=''(空输出)**——短上下文浅深度处零初始化 KV 导致该格无任何输出。这是 prefill-KV-zero 的第一个真实质量回归信号:不是长上下文(4096 全对),而是**短 prompt 边界**(512)在 needle 靠前时崩溃。
+  - 判决树含义:kvzero 路线在 niah 维度已出现真实回归,配合 gsm8k 两腿(均已 1.0 coverage 完成,待数值对比)决定 zero-KV prefill 是修(边界初始化)还是弃。
+- 修复:leg spec planned_n 改为 12 并标注 cov_need;niah 腿不重跑(结果已 verdict-grade)。
+
+### 状态快照
+
+- eval 队列:niah 两腿已实质完成(见上),后续腿按原序(combo 三腿 → packrepair-ab-fixed → neartie-margin → nofakebarrier → outcome-probe-collect)。
+- Kaggle:depthkv 仍在排队(配额 rolling),loomsidecar 排其后;云车道其余阻塞状态不变(魔搭等点击/百度等滑块/HF 等 login)。
