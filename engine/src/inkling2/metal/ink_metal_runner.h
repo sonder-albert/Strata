@@ -2330,7 +2330,11 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             std::fprintf(stderr, "[ink HTAP] capturing %zu visits -> %s%s\n", htap_eff_visits.size(), std::getenv("INK_HTAP"),
                          sweep_on ? " (INK_TAP_VISITS sweep)" : "");
         }
-        const bool htap_on = htap_fp && !is_tree && M <= 8 && n_active_slots == 1;
+        static const bool htap_parallel = [] {
+            const char* e = std::getenv("INK_HTAP_PARALLEL");
+            return e && e[0] != '0';
+        }();
+        const bool htap_on = htap_fp && !is_tree && M <= 8 && (n_active_slots == 1 || htap_parallel);
 
         // INK_QKV_TAP=<file>: per-visit raw q/k/v projection capture for the pass-convergence
         // probe (DAS-MatureV ripeness gate). Tap point is the PROJECTION OUTPUT in b_q/b_k_raw/
@@ -4525,9 +4529,14 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 // tag == b_htap slot. Legacy mode slot == tap index (0..3, bitwise identical
                 // to before); sweep mode (INK_TAP_VISITS) extra taps live in slots 8..19 and
                 // the .sweepmeta.json sidecar maps tags to visit ids.
+                // INK_HTAP_PARALLEL slot tagging (2026-12-05): same bits 24-31 encoding as
+                // INK_TAPDUMP — parallel collection interleaves slots in one stream and the
+                // pos-rewind invariant only holds per slot. Applied only in parallel mode:
+                // solo legacy captures keep untagged pos bit-for-bit.
+                const int posw = htap_parallel ? ((pos & 0xFFFFFF) | ((step.slot_ids[row] & 0xFF) << 24)) : pos;
                 for (int ti = 0; ti < (int)htap_eff_slots.size() && ti < 20; ++ti) {
                     const int sloti = htap_eff_slots[ti];
-                    std::fwrite(&pos, sizeof(int), 1, htap_fp);
+                    std::fwrite(&posw, sizeof(int), 1, htap_fp);
                     std::fwrite(&tok, sizeof(int32_t), 1, htap_fp);
                     std::fwrite(&sloti, sizeof(int), 1, htap_fp);
                     std::fwrite(b_htap.as<float>()+(sloti*M+row)*D, sizeof(float), D, htap_fp);
@@ -4540,7 +4549,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 const int pe_valid = num_passes_eff < 3 ? num_passes_eff : 3;
                 for (int pe = 0; pe < pe_valid; ++pe) {
                     const int petag = 4 + pe;
-                    std::fwrite(&pos, sizeof(int), 1, htap_fp);
+                    std::fwrite(&posw, sizeof(int), 1, htap_fp);
                     std::fwrite(&tok, sizeof(int32_t), 1, htap_fp);
                     std::fwrite(&petag, sizeof(int), 1, htap_fp);
                     std::fwrite(b_htap.as<float>()+((4+pe)*M+row)*D, sizeof(float), D, htap_fp);
