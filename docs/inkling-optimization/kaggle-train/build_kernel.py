@@ -37,6 +37,10 @@ import base64, gzip, os, sys, json, shutil, subprocess, time
 WORK = '/kaggle/working'
 os.makedirs(WORK, exist_ok=True)
 
+
+def log(*a):
+    print(*a, flush=True)
+
 BLOBS = '''
     lines = [header]
     lines.append('{\n')
