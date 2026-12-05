@@ -8248,3 +8248,18 @@ Mill 交付:新文件 `ink_timeline.h`(frame 模型,tl_run_graph 包装器自动
 ## 2026-12-05 09:20 — 磁盘抢救:114GB 已释放(leader 日志)
 
 12Gi→126Gi free。删除内容(全部不可逆但已审计):(1) quarantine 的 10.6GB 污染 tapdump——无 slot 标签不可重建,且现在确认其"干净性"也无意义,converter 证明无挽救价值;(2) 六个 17.4GB merged 中间层 .strata(run10-step12/step16、run11、run12、prime-prod-step30、noloopv2exact)——**sq10repack 终态全部保留且在 eval 队列实际引用中**,merged 层只是 repack 的输入,验收实验跑的是 repack 版,重建路径(原始训练 checkpoint + merge 脚本)存在。保留资产:hf-orig 19.5GB(depthkv/训练适配的冷启动源,云端虽有 dataset 副本但本地重下成本高)、全部 sq10repack 终态、sq10 基座、dsparkdistill/unbound 对照组。
+
+## 2026-12-05 kaggle kernel 启动死亡点三连(教训 + 修复,全部已验证)
+
+**现象**:quota reset 后三个 kernel 连环秒死,每次死亡原因不同,全部是 payload 级 bug 而非 infra。
+
+1. **engram v11: `NameError: log is not defined`** — build_kernel.py 生成的文件里 `fetch_tokenizer()` 在模块级 line 96 调用,而 `log` 定义来自 kernel_main payload(line 126 以后)。生成器拼接顺序 = 死亡顺序。**修复**:log 提前到生成头(WORK 赋值后)。教训:**所有生成的自包含 kernel 必须做 module-level AST 顺序校验**(def-before-call),我们已用 ast.parse 验证。
+2. **engram v11 第二次死亡: huggingface_hub `_validate_commit_hash` ImportError** — kaggle 镜像 hf_hub 版本错位。**修复**:ckpt 优先 dataset 挂载 copy(19.5GB→/tmp ~4min,免下载免 hf_hub);HF fallback 路径加 ImportError 自愈(强制升级 hf_hub 重试一次)。
+3. **depthkv v1: `modelopt`  quantization key 不识别 + bnb/nvfp4 merge conflict 连锁死** — 这是最微妙的:
+   - ckpt config.json `quant_method: modelopt`,**transformers 5.24-5.26 都不认识**(合法 key 是 `nvfp4`)→ 静默 skip quantization → bnb BitsAndBytesConfig 又与 ckpt config 类不匹配抛 ValueError → fallback AutoModelForCausalLM 因 inkling2_loop 注册在 ImageTextToText 而必死。
+   - **修复两刀**:(a) checkpoint staging 时把 symlink 的 config.json 重写为实体文件并 patch `quant_method: modelopt→nvfp4`;(b) 所有 payload loader 加 merge-conflict 检测,遇到 NVFP4/bnb 类冲突自动放弃 bnb 走原生 nvfp4 dequant 路径(`device_map=auto + torch_dtype`)。
+   - **共性修复已打进 loopgate/ctrlgate/depthkv 三个 kernel + repo payload**。
+   - 验证:`AutoQuantizationConfig.from_pretrained` 在 patched config 上正确解析为 `NVFP4Config/QuantizationMethod.NVFP4`。
+   - **注意**:第一个死亡错误文本 "Some modules are dispatched on the CPU or the disk... llm_int8_enable_fp32_cpu_offload" 是**误导性表象**——真因是上面的 merge conflict,bnb 根本没生效。
+
+**死亡点检查纪律**(重申):`kaggle kernels output` 在 RUNNING 中通常为空,只能靠 ERROR 后回读或死亡 watcher 定时探针;点火后 10/20 分钟必须手动 fetch 一次,**kernel 秒死不会自己告诉你**。
