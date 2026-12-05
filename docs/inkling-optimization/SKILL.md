@@ -8613,3 +8613,13 @@ dcut_longctx_collect(STRATA_INK_NO_AMAX=1,512/1024 长度 ×2 深度,4 cases 完
 - **L512 短上下文失败横跨全部 pass 数配置(包括 3-pass 基线)**——不是 prefill 削减的回归,是短 prompt 路径的既有 flaky(空输出,疑似生成路径在极短 prompt+ring 初始态的边界 bug)。长上下文 1024-4096 全部通过。
 - 含义:P1 判决(情形 B)不受动摇——pf1 与基线同水平;**短 prompt 空输出 bug 单独立案**(低优先级,niah harness 加 retry 语义前不影响其他 bench)。
 - eval 队列 ALL-GROUPS-DONE——主链清空。后续新腿按需 drop。
+
+## 2026-12-06 01:40 — fwdM 解剖落地: M≥33 悬崖不复现,根因改写为"冷权重 mmap 页入"而非 host 串行化
+
+fwdm64-anatomy 探针(单槽 prefill chunk 扫描,INK_TIMELINE):
+- **M 本身无悬崖**:m=63 gpu_frac 92.9% 健康,m7/14/15 均 98%+;tl_collect 的 M≥33 20% 在受控扫描下不复现
+- **决定性证据**:首个 m=2 forward wall 2550ms/gpu 66ms(97% 空窗),同 M 后续 55ms/55ms(满血)——**空窗是"首个宽 forward 一次性事件",不是 M 的函数**
+- 根因推断:M≥4 的 trunk GEMM 走 MPP fp16 拼接副本(24GB+ working-set 时存在),M1 decode GEMV 只暖量化权重——**fp16 trunk 副本在第一个宽 forward 时才首次 touch,mmap 页入 2.5s**。tl_collect 的 M64/M132 巨帧同此理:CB/prefill 流量里每个新 expert/新权重区域的首次宽接触。
+- **对 CB server v2 的意义改写**:不是 host 串行化缺陷,是预热问题——宽并行立项前只需 (a) 引擎启动后主动宽 forward 预热(或 mmap MADV_WILLNEED fp16 trunk),(b) 稳态测量时丢弃首个宽 forward。2.5s/次 的冷启动税在 server 生命周期内只付一次,**不构成立项障碍**。
+- 遗留小问题:m=1 里混了一帧 34.9ms/32.7(dspark 或 tap 相关的偶发),不影响结论。
+- orchestrator 重启机制顺带修复:编排器 ALL-GROUPS-DONE 退出后 dropdir 无人扫描,已重建 screen evalorch;队列快照清理纪律已验证(stale leg 全部核销后清空再启)。
