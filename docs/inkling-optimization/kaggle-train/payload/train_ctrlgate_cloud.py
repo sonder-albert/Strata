@@ -236,6 +236,16 @@ def main():
         try:
             return AutoModelForImageTextToText.from_pretrained(
                 args.checkpoint, **kw)
+        except ValueError as e:
+            # nvfp4-vs-bnb merge conflict (class mismatch): ckpt declares native nvfp4
+            # (post modelopt->nvfp4 rewrite); retry with no explicit quantization_config.
+            if 'same quantization config class' in str(e) or 'NVFP4' in str(e):
+                kw2 = dict(device_map='auto', torch_dtype=compute_dtype)
+                try:
+                    return AutoModelForImageTextToText.from_pretrained(args.checkpoint, **kw2)
+                except Exception:
+                    return AutoModelForCausalLM.from_pretrained(args.checkpoint, **kw2)
+            return AutoModelForCausalLM.from_pretrained(args.checkpoint, **kw)
         except Exception:
             return AutoModelForCausalLM.from_pretrained(args.checkpoint, **kw)
 
