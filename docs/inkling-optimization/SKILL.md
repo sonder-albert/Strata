@@ -8623,3 +8623,14 @@ fwdm64-anatomy 探针(单槽 prefill chunk 扫描,INK_TIMELINE):
 - **对 CB server v2 的意义改写**:不是 host 串行化缺陷,是预热问题——宽并行立项前只需 (a) 引擎启动后主动宽 forward 预热(或 mmap MADV_WILLNEED fp16 trunk),(b) 稳态测量时丢弃首个宽 forward。2.5s/次 的冷启动税在 server 生命周期内只付一次,**不构成立项障碍**。
 - 遗留小问题:m=1 里混了一帧 34.9ms/32.7(dspark 或 tap 相关的偶发),不影响结论。
 - orchestrator 重启机制顺带修复:编排器 ALL-GROUPS-DONE 退出后 dropdir 无人扫描,已重建 screen evalorch;队列快照清理纪律已验证(stale leg 全部核销后清空再启)。
+
+## 2026-12-06 02:10 — headattn 实体规模账目(推理成本前瞻,stage-1 设计注记)
+
+实体注册表规模(3 pass × 12 loop 层 × 24 head):**864 entities/forward**。
+稠密 headattn 注意力成本 per head-read:E×key_dim 乘加;每层 24 head 读取,36 个 pass-layer:
+per token ≈ 36 × 24 × E × (key_dim+head_dim) ≈ 864 × 864 × 160 ≈ **119M FLOPs/token 的垂直注意力开销**——对比 Inkling 主 trunk 每 token ~5-6G FLOPs 是 ~2%,训练期可接受,但**推理期 decode 每步重放全注册表是线性增长(相对已写实体数),不可接受**。
+推论(若 stage-1 headattn 胜出,stage-2 的推理化路径):
+1. **top-N 稀疏不是可选项是必需品**——headattn-topn 腿的相对表现因此比绝对 loss 更重要:若 topn≈dense,推理化走 sink+topN(前 k 层实体常驻 sink + 近因窗口),这就是 DSA 的 indexer 类比;
+2. 注册表可按 pass 分层:pass-p 的读只扫 ≤p 的实体(因果性自然成立),推理期 decode 时单步只新增 12 层×24 head=288 entities,per-step 扫描范围可控在 pass-local(~288)内——**pass-local 扫描+跨 pass sink** 是最可能的最终形态;
+3. 与 ctrlgate 的接口:实体注册表的写入消耗的是 attn_output(block_states 注入前),不依赖消息门——两臂正交,可叠加。
+这些先记账,等 stage-1 六臂数据落地后写进 stage-2 设计文档,不提前施工。
