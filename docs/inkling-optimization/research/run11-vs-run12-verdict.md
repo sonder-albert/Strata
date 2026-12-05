@@ -95,3 +95,22 @@
 - **step16 在 math500/humaneval 上全面 ≥ step12**:step12 本地 ckpt 已不在,无需惋惜——step16 是严格更好的发布基座。
 - mmlu-step16 参照腿在跑(12:56 起跑),之后队列手术位 3 的 math500-run12-step16 直接落判决钥匙。
 - 裁决矩阵(预注册不变):若 run12-math500 ≈ run11(79-80) → constraints 第一轮是回归源,run12 无罪;若显著高 → 天平倒 run12;**新第三选项权重持续上升:run10-step16(+termination 最小修复)作为发布主线**——它现在 math500/humaneval 双高、termination≈100%(RL 行为),缺的只是 ifeval 与 run12 的第二轮对照。
+
+## 12-05 15:10 ★ 发布裁决落地:run12-math500 = 86.6%,run10-step16 确立为发布主线
+
+**判决钥匙数字**(全部 n500 cov1.0 同协议):
+
+| arm | math500 | 配对 vs run10-step16 | ntok 中位 |
+|---|---|---|---|
+| run10-step16 | **94.4%** | — | 217 |
+| run12-step16 | 86.6% | only10=**44** / only12=5(8.8:1 单向) | 190 |
+| run11-step16 | 79.6% | vs run12: only12=47 / only11=12 | 97 |
+
+**按预注册判决树的裁决**:
+1. run12(86.6%)显著高于 run11(79.6%):**第二轮部分修复确认**——termination 修复训练确实挽回了一部分难数学,L4/L5 受损被缓解但未消失。
+2. run12 距 run10-step16 仍差 **7.8pp**,配对单向比 44:5,重灾区仍是 L4(14:0)/L5(24:3)——**截断长链推理的根本机制未被 run12 修复**,因为 run12 的 termination 目标本身与"保留长链"存在张力。
+3. **裁决:run10-step16 为发布主线**。理由链:math500/humaneval/mmlu(86.8%,termination 100%,cap_hit 0,noparse 0)全维度最高或并列;run11/run12 家族在 math500 上的思考压缩代价是真实且单向的;run12 的 ifeval 优势(32.7 vs 31.8)只有 0.9pp 在噪声带内,不构成翻盘。
+4. **残余决策(不阻塞发布)**:run12 作为 "fast-thinking" 变体并列发布的选项保留(ntok 190 vs 217,差距不大,价值存疑);run11(97)思考最短但质量代价太大,不建议发布。
+5. **后续训练方向裁决**:termination 修复的正确基座确认为 run10 而非 run11/run12 系——即"run10 + termination 最小修复"路线正式转正。run13 配方设计应以 run10 权重为基座,termination/format 目标用最小干预(难度调制长度惩罚,防止 math500 式截断回归复发)。
+
+**对 ctrlgate×termination 组合实验的影响**:三腿仍在队(math500/mmlu/loopstress @ run10step16+bias)——裁决不变其价值:若组合成立,88.7%-iso-acc 的质量增益可叠在发布主线上,是 post-release 升级路径。
