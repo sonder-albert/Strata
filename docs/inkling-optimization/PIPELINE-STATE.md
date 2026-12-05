@@ -1465,3 +1465,10 @@ drafting 无需训练即有预测力,Ouro 综合征不成立。详细判读在 r
 
 - 报告 `docs/inkling-optimization/research/pass-transition-geometry.md`。gsm8k/math500 两域一致:cos(pass1,pass2)=0.35、δ23(1.02)>δ12(0.97)——pass 间是大角度功能分工不是迭代收敛。**varloop/选择性 pass/early-exit 对 Inkling 无免费午餐的最终静态证据**,与 LoopCD/fg-probe/floodgates 死刑链同向闭环。
 - 推论:浅层草稿必须从头训练是结构性必然(pass1 与 pass3 表示近乎正交);wave64 LoopDrive 条目的最小实验不需要再跑。
+
+## 2026-12-05 17:25 prime-prod-step30 math500 终判:质量接近但不值,reward 配方误诊"思考长度"
+
+- 数字:math500 **89.6%**(n500 cov1.0,39.2 tok/s,135min)vs run10-step16 94.4%。ntok 中位 **393.5 vs 217**——prime 在难数学上思考长 81%,这还是那个被宣传为"思考废话腰斩"的配方。
+- 全局形态汇总:math500 -4.8pp + 思考 +81% + gsm8k boxed 格式丢失(strict -24.6pp)+ loopstress 632ntok。**prime-prod 配方在所有测量维度上都不如 run10-step16**:质量更低、话更多、格式更差。"奖励干完活就闭嘴"在难题域反而奖励了犹豫式长链(可能机制:format reward 缺位下模型失去终止信心)。
+- **裁决:prime 系配方正式排除,不进入任何发布/训练路径。** run13 方向确认=run10 基座 + 自研难度调制长度惩罚——math500 回归机制的直接对策(难len截断、易len压缩),与 prime 的"一刀切压缩"哲学相反。
+- prime-prod-step30 验收三腿全部落地(gsm8k/math500/loopstress),48 号组关闭。
