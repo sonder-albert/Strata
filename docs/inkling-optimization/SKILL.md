@@ -8388,3 +8388,14 @@ math500 detail 实算(run10-step16,n500):**失败回答的 ntok 中位数是同�
 ### 21:45 补充:kaggle-loomsidecar kernel 已装配(待点火)
 
 `~/dageno-modelbench/kaggle-loomsidecar/`(depthkv 同款组装):selftest 准入闸先行(FAIL 即退出码 4,不烧训练时间)→ sidecar 训练。对照臂通过 ARM env 分批点火(base/lora/sidecar/sidecar-static 各自独立 kernel invocation,loss 曲线可直接横向比较)。blob 装配 roundtrip 验证通过。排队位次:depthkv 之后——Kaggle 当前 depthkv 排队中(10h+,P100 需求侧),loomsidecar 不抢位,等槽位自然轮转或用户指示插队。
+
+## 2026-12-05 22:10 — timeline-collect 收割:gpu busy 89.6-89.9%,sync 消除的天花板只有 ~10%;ENV-LINT 假阳性核销
+
+**timeline 实测(SQ-10,draft on,parallel 4 混合流量,1930 forward cycles)**:
+- bubble 分解:enc 0.15ms + **syncslack 3.4ms** + host 0.05 + gap 0.4;**gpu 占 cycle span 89.6-89.9%,全部 sync 类优化的可回收上限 ≈10%**——且这是上界不是承诺(overlap 本身有成本)。CB server v2 的精力分配据此校准:sync 消除是 small beer,**字节削减(nvfp4/bf16ctrl)和 batching 才是主战场**。
+- fwdM1 32.7ms / SQ-10 9.75GB → 有效带宽 ~317GB/s(M1 Max 峰值 400 的 ~80%),DRAM-bound 成立;merged-verify 摊薄效应实测:fwdM8 边际 ~12.7ms/row vs 首行 32.7ms(权重流只走一遍)——merged verify 的价值量化锚点更新(旧估 ~15ms/row 偏高)。
+- draftM1 5.9ms/row、draftM4 边际 ~0.9ms/row:drafter 便宜,verify 是大头,与 packed-draft 方向的直觉一致。
+- **异常**:fwdM64 wall 2821ms 但 gpu 只有 457ms(84% 空窗)、fwdM41 类似——大 M(prefill 级)forward 有严重 host 侧串行化,疑似分配或 host sync;n=2 样本少但单个就值 2.8s,若 CB server 宽并行常态命中大 M,这个洞比 syncslack 更值钱,**宽并行立项前必须先查大 M 空窗根因**。
+- T4 single-sync 设计文档 P0 ±2% 判平条款维持:10% 上限意味着 P0 即使满分也只有 ~10%,±2% 噪声带内判平即关闭的结论不变。
+
+**ENV-LINT 假阳性核销**:p1-prefillkv 腿报的 "INK_PREFILL_KV_MODE reach no code path" 是 orchestrator 的 KNOWN_ENVS 在启动时快照、不含今天新落地的 cd6086242(memcpy arm 在 ink_metal_runner.h,生产代码真实存在)。**p1 四腿不是 vacuous,继续跑**。orchestrator lint 机制本身需要每次腿启动时重扫或监听 git HEAD——低成本修复已记录待办,不影响当前测量。同类教训:lint 快照必须绑定引擎版本,否则新特性落地即误报。
