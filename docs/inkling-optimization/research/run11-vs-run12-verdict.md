@@ -32,3 +32,22 @@
 
 - 禁止在任一社区渠道引用 MMLU +24pp 数字
 - 禁止在 math500 对照落地前发布任何 "run1x 更优" 的总判
+
+## 10:40 更新——math500 红旗升级为发布级警报
+
+全指标重排(全部 n 满、coverage 1.0、同协议):
+
+| bench | base | run10-step12 | run11-step16 |
+|---|---|---|---|
+| math500 | 78.0% | **92.8%** | 79.6% ⚠️ |
+| MMLU n500 | 57.6%(noparse 160) | 86.6%(noparse 0) | 81.8%(noparse 1) |
+| humaneval | 84.15% | 84.76% | 84.15% |
+
+**constraints 配方在 math500 回归 13.2pp、MMLU 回归 4.8pp**,humaneval 打平——这不是噪声。但同时它换来 ifeval +6pp、gsm8k +2pp、loopstress 清零、思考长度 -73%。
+
+**关键判别**(run12 math500 腿已入队 55-math500-run12):
+- 若 run12 math500 ≈ run11(~79-80%):constraints 第一轮就是回归源;run12 第二轮(termination 修复目标)无罪但也没能救回
+- 若 run12 math500 明显低于 run11:第二轮恶化,run12 不应发布
+- 若 run12 math500 显著高于 run11:第二轮部分修复,发布天平倒向 run12
+
+**新第三选项浮出水面**:run10-step12 本身是质量野兽(math500 +14.8pp、MMLU +29pp 即便扣 noparse 口径也有真实增量),缺的是 ifeval/termination。**发布裁决可能不是 run11 vs run12 而是 "run10-step12 + 修复 termination 的最小 run"**——即 run12 设计目标的正确基座也许从来是 run10 而不是 run11。等 run12 math500 落地 + run10-step16 mainstream 三腿(queue 82)一起裁决。
