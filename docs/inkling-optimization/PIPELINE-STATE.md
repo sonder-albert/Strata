@@ -1398,3 +1398,9 @@ drafting 无需训练即有预测力,Ouro 综合征不成立。详细判读在 r
 - **判决**:单 loop pass 的 hidden state 在 Inkling fixed-3-pass、无 all-depth supervision 的成品 checkpoint 上,对未来 1-2 token 的预测力远低于可用水位——Floodgates 论文自证的前提条件(all-depth supervision 训练塑造)在 Inkling 上不成立。**mask-slot 探针作为 zero-shot 推理期手段死刑,与 LoopCD 死刑同族(跨-pass 表示是功能性的,不可插值)。**
 - **残余活路(仅训练侧)**:Floodgates 的真正资产不是"单 pass 预测力"而是"LoRA-on-mask-slots + deep-KV 复用"训练配方(单卡 4-15h,31-121M 参数)。门 A 关闭的是免训练路线,不关闭训练路线——draft 对齐阶段排期时重估(优先级仍按用户序:架构魔改 → infra → draft 最后)。
 - nd1 变体腿 rc=-15 取消(全长腿已给出判决,降本变体冗余)。
+
+## 2026-12-05 12:55 Floodgates 门 A 线性探针:GRAY 弱正面(与门 B 互补,路线变纯训练问题)
+
+- **证据**:`research/floodgates-gateA-linear-probe.md`(gsm8k harvest 300 链 ridge 探针,frag-level 80/20 划分防泄漏)。浅层 pass 状态对未来 token 编码显著超 unigram(k=2 layer2 top1 33% vs 基线 7.8%),但即使最终 hidden 在 k=8 也只 12%——多远未来信息天然稀薄。
+- **判决含义**:zero-shot 死刑(门 B CLOSED)不动摇;训练路线**不被否决但也没有任何免费性**——它是 LoRA 重塑表示能否补偿 Inkling 缺失 all-depth supervision 的纯训练问题,排期维持用户优先级(draft 对齐最后)。若立项,建议配方加 early-depth 监督补偿项。
+- 工具 `tools/floodgates_linear_probe.py` 入库,可复用于其他 pass 表示探针。
