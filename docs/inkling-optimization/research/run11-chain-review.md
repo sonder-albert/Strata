@@ -65,3 +65,14 @@
 3. **P1-4 全灭报警**——与 1 同一个 needs_human 机制,顺带做。
 4. **P1-1 step12-pass/step16-fail 分支**——不修的安全退化是"停火等人",可接受但要知道;修则同时澄清 passes() 是否应含 ifeval/loopstress。
 5. P2-4 幂等点火一行检查,顺手做。
+
+---
+
+## 附:MMLU base vs run11 +24pp 的口径核查(2026-12-05 leader)
+
+**表面数字**:base 57.6%(288/500)→ run11 81.8%(409/500),+24.2pp。
+**口径陷阱**:`noparse` base=160/500 vs run11=1/500;`termination_rate` base=53.6% vs run11=100%;`cap_hit` base=232 vs run11=0。
+**判读**:这不是同口径对比——base 有 46% 的样本被 token cap 截断(thinking 冗长),截断的生成几乎全部 noparse,noparse 按错计。run11 的"思考废话腰斩"特性让 100% 生成完整终止,所以 MMLU 增量里**混合了两个真实但不同的效应**:(a) 完成率效应(termination 53.6→100,机械性提升解析率);(b) 真实知识/推理增量(未知)。
+**strict 口径重估**:如果硬算"双方都终止的样本上的准确率"才有可比性,但 base 的 53.6% 终止子集不是随机抽样(长题/难题更倾向截断),纠偏不可直接做。
+**结论**:**MMLU +24pp 不能作为能力增量引用**,社区报告里必须写口径。可引用说法:"MMLU 完成率校正前的表观增益 +24pp,主要由思考长度压缩带来的生成完整率提升驱动(53.6%→100% termination),真实知识增量需要 iso-termination 重测"。若需要干净的 MMLU 数字,base 需要更长 gen cap 重跑一轮(noparse 应趋近 run11 水平)。
+**与其它 bench 的一致性**:gsm8k strict(+2pp 小)、ifeval strict(+6pp 中)、math500(+1.6pp 小)、loopstress(8.3%→0 大但机制直接)、think tokens(941→256 中位,-73%)——这些口径都干净。MMLU 是唯一失真的。
