@@ -1442,3 +1442,9 @@ drafting 无需训练即有预测力,Ouro 综合征不成立。详细判读在 r
 - 复查 12-02 的 `/tmp/timeline_probe.json`:`ink_argmax_prob` 占 23% + `ink_argmax_part_reduce_m` 12.7% + `ink_rms_norm` 7.4%,56% 未覆盖。归因机制缺陷实锤(runner.h:4238-4248):**每段时长记在段内第一个 pipeline 名下**——unembed GEMV 的尾部时间被算进 argmax,glue kernel 的等待被算进段首核。这类数据无法区分"kernel 本身慢"与"段内并发组尾部等待",**用于 fusion 候选排序会产生系统性错排**。
 - 裁决:小内核融合排序的前置测量**必须用 timeline-collect 腿(在队)的新数据**,且分析时按段重组而非按段首归因。旧数据只保留一个有效信号:verify 窗 argmax/unembed 段确实是大头(与流量模型一致),方向不变。
 - EFPROF/INK_EARLY_FLUSH 旧账核对:判决门早已冻结(enc/gpu≥15% 才启用),efprof_reprobe 腿仍在队未落地——llm.asm top5 第 5 项不是新工作,等队列自然到达。
+
+## 2026-12-05 16:35 Loom Attention(2611.30634)审计落地(Avicenna):推理线关闭,训练线降级为低优先 sidecar 候选
+
+- 报告 `docs/inkling-optimization/research/loom-attention-audit.md`(全文深读,代码已开源 github.com/Caiyun-AI/LoomFormer)。
+- **判决(对照用户"小规模训练提升性能"假设)**:有条件成立但不服务本项目主线——① "3×"是训练算力效率不是推理加速,论文 GPU 上推理吞吐反而 84.6-92.3%,对 M1 Max DRAM-bound decode 方向为负;② 忠实 LoomMHA 无法嫁接成品 checkpoint(端口投影/M 状态/FFN_M 写通道/V-from-M 在 Inkling attention 无对应物),唯一现实路径是 zero-init 矩阵记忆 sidecar + 小规模续训,与 LoRA 严格同族——那它就必须和 ctrlgate/depthkv 竞争同一份训练预算,而后两者已有正向证据;③ looped 架构是论文零覆盖区,M 跨深度累积语义在 3-pass 共享权重下未定义。
+- **裁决**:推理线关闭(不移植 kernel);训练线不进当前 adopt 队列,归档为"若 ctrlgate/depthkv 双双失败后的备选 sidecar 方向"。不做任何实验投入。
