@@ -1404,3 +1404,10 @@ drafting 无需训练即有预测力,Ouro 综合征不成立。详细判读在 r
 - **证据**:`research/floodgates-gateA-linear-probe.md`(gsm8k harvest 300 链 ridge 探针,frag-level 80/20 划分防泄漏)。浅层 pass 状态对未来 token 编码显著超 unigram(k=2 layer2 top1 33% vs 基线 7.8%),但即使最终 hidden 在 k=8 也只 12%——多远未来信息天然稀薄。
 - **判决含义**:zero-shot 死刑(门 B CLOSED)不动摇;训练路线**不被否决但也没有任何免费性**——它是 LoRA 重塑表示能否补偿 Inkling 缺失 all-depth supervision 的纯训练问题,排期维持用户优先级(draft 对齐最后)。若立项,建议配方加 early-depth 监督补偿项。
 - 工具 `tools/floodgates_linear_probe.py` 入库,可复用于其他 pass 表示探针。
+
+## 2026-12-05 13:00 llm.asm baremetal 审计落地(Bernoulli):方向互证 + top-5 可执行项
+
+- 报告 `docs/inkling-optimization/research/llmasm-baremetal-audit.md`(x86 裸机 LLM 栈 c0372a5 全读)。
+- 判决:与 Metal 引擎高度同构,mmap→NoCopy、单 CB 融合派发、fused MoE、SWA ring 等 Strata 已实现对应物,**不重复立项**。prefetcht0/hugepage/SMP/VRAM 范式不适用统一内存。
+- **ADOPT 项 #1 已现场核销**:`.strata` pack 格式 64B 对齐 + tensor span 紧凑(pack_index.py align=64 实锤)——llm.asm 的 .asmbin 对齐心法我们已持有。
+- 剩余待查项(未核销):① dequant→requant 冗余转换扫描 ② KV 分页池化 ③ dispatch 网格均衡 ④ INK_EARLY_FLUSH 对照。②③④ 依赖 timeline-collect 腿(在队)落地后立项,① 可纯静态做。
