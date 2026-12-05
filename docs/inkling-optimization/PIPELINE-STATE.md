@@ -1391,3 +1391,10 @@ drafting 无需训练即有预测力,Ouro 综合征不成立。详细判读在 r
 - INK_NGRAM_MOD default ON. Worst case is a rejected chain == plain behavior because
   verification is provenance-agnostic greedy copy_spec.
 
+
+## 2026-12-05 12:20 Floodgates 门 A 判决落地:CLOSED(推理期无训练 mask-probe 死刑)
+
+- **证据**:`/tmp/fg_probe_full.json`(100 请求 gsm8k+代码散文混合,greedy parallel4 gen256 ctx4096,verdict 协议在设计文档预先冻结)。matched=15134(超 min-evidence 200 门 75×),**h1=0.115(死刑线 <0.36)**,h2=0.077;参照 dspark pos1 accept=0.6115。
+- **判决**:单 loop pass 的 hidden state 在 Inkling fixed-3-pass、无 all-depth supervision 的成品 checkpoint 上,对未来 1-2 token 的预测力远低于可用水位——Floodgates 论文自证的前提条件(all-depth supervision 训练塑造)在 Inkling 上不成立。**mask-slot 探针作为 zero-shot 推理期手段死刑,与 LoopCD 死刑同族(跨-pass 表示是功能性的,不可插值)。**
+- **残余活路(仅训练侧)**:Floodgates 的真正资产不是"单 pass 预测力"而是"LoRA-on-mask-slots + deep-KV 复用"训练配方(单卡 4-15h,31-121M 参数)。门 A 关闭的是免训练路线,不关闭训练路线——draft 对齐阶段排期时重估(优先级仍按用户序:架构魔改 → infra → draft 最后)。
+- nd1 变体腿 rc=-15 取消(全长腿已给出判决,降本变体冗余)。
