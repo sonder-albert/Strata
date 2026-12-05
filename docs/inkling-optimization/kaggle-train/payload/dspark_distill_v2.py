@@ -368,9 +368,9 @@ def export_mtp(m, path):
         sd[p + 'self_attn.k_proj_ctx.weight'] = l.k_proj_ctx.weight.data.bfloat16()
         sd[p + 'self_attn.v_proj_ctx.weight'] = l.v_proj_ctx.weight.data.bfloat16()
         sd[p + 'self_attn.o_proj.weight'] = l.o_proj.weight.data.bfloat16()
-        sd[p + 'self_attn.q_norm.weight'] = l.q_norm.weight.data.bfloat16()
-        sd[p + 'self_attn.k_norm.weight'] = l.k_norm.weight.data.bfloat16()
-        sd[p + 'self_attn.k_norm_ctx.weight'] = l.k_norm_ctx.weight.data.bfloat16()
+        sd[p + 'self_attn.q_norm.weight'] = l.q_norm.data.bfloat16()
+        sd[p + 'self_attn.k_norm.weight'] = l.k_norm.data.bfloat16()
+        sd[p + 'self_attn.k_norm_ctx.weight'] = l.k_norm_ctx.data.bfloat16()
         sd[p + 'mlp.gate_proj.weight'] = l.gate_proj.weight.data.bfloat16()
         sd[p + 'mlp.up_proj.weight'] = l.up_proj.weight.data.bfloat16()
         sd[p + 'mlp.down_proj.weight'] = l.down_proj.weight.data.bfloat16()
@@ -534,8 +534,11 @@ def main():
                 print(f'[step {step}] loss {loss.item():.4f} ema {guard.ema:.4f} '
                       f'acc {acc.mean().item():.3f} run {run.item():.2f}/7 '
                       f'lr x{ws:.3f} ({time.time() - t0:.0f}s)', flush=True)
-            if step % 500 == 0:
-                export_mtp(model, os.path.join(WORK, 'mtp_ft_v2.safetensors'))
+            if step % 250 == 0:
+                try:
+                    export_mtp(model, os.path.join(WORK, 'mtp_ft_v2.safetensors'))
+                except Exception as ex:
+                    print(f'[warn] periodic export failed at step {step}: {ex}', flush=True)
             if step >= MAXSTEPS:
                 break
         if step >= MAXSTEPS:
