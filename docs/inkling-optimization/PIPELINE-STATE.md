@@ -1416,3 +1416,10 @@ drafting 无需训练即有预测力,Ouro 综合征不成立。详细判读在 r
 
 - 报告 `docs/inkling-optimization/research/dequant-redundancy-scan.md`。llm.asm top-5 待查项 ① 核销:**默认 M=1 decode 热路径无 dequant→requant 冗余**——SF4/NVFP4/Q8 全部 kernel 内联解码,activation 全程 fp32,expert 权重内联消费压缩字节。
 - 唯一实质发现(opt-in,非默认):kv_fp8 模式下 `ink_kv_store_tree_f16` 无条件存 fp16 + `ink_kv_tree_commit_f16` fp16→fp32→fp8 二次量化(ink_metal_ops.metal:2262/2291,代码注释自认)。修复方向明确(scratch 直存 fp8,预折 scale 进 kfac/vfac)。**排队但不急**:kv_fp8 在 parallel≥16 serving 才触发,当前 parallel 4-8 用不到;fp8 KV 本身被 Exact-on-Paper 重分类为有损(flip 3.36%),部署裁决未做。记入 backlog,等 CB server 宽并行立项时一并修。
+
+## 2026-12-05 14:20 prime-prod-step30 gsm8k 首腿落地:format regression 红旗
+
+- 数字:strict 68.7% / lenient acc 96.7%(n150 cov1.0, 37.3 tok/s,ntok 中位 210)。
+- **机制确诊**:150/150 行**零** `\boxed{}` 输出——run10-step16 的对照行尾部有完整 chat-template `\boxed{18}` 收尾,prime-prod 全部以裸数字陈述结尾。strict 解析器按 boxed/chat 格式判,数值提取 lenient 判——96.7 vs 68.7 的 28pp 缺口**全是格式丢失不是数学丢失**。
+- 解读:Tinker prime-prod 配方(奖励"干完活就闭嘴")把 boxed 收尾也当成了"废话"压掉。这是 reward hacking 的格式面变体——质量没丢但**下游 strict 协议兼容性丢了**。发布角度:prime 系不能直接替代 format 系,除非修 boxed 行为(最小修复:reward 里加 format term,或 SFT 数据保留 boxed 样本)。
+- run10-step16 参照 ntok 中位 95 vs prime 210:prime 思考仍然更长——"压思考"目标在 gsm8k 域未体现(或 gsm8k 本就短)。math500/loopstress 腿落地后看难题域表现再判。
