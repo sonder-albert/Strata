@@ -8471,3 +8471,43 @@ timeline-collect 重切(tl_collect.jsonl, 1931 帧):
   1. **run_graph 内部 chunked commit**:大 M 的编码耗时超过某个内部阈值后 encoder 分段提交,段间 host wait 出现,GPU 在每段末尾 drain 后空转 — 需对照 cx->run_graph 实现确认是否有 M 相关的分段
   2. **host 依赖边**:大 M 触发的某个 host-side 步骤(如 fp16 trunk concat cache 的 host 拼接、tree metadata 上传)在编码中途 blocking,把后续 dispatch 饿死
 - 下一步(需要 GPU 空闲窗口):INK_TPROF 粒度的 per-segment 计时,或临时把 run_graph 换成 encoder-never-split 对照版跑 M=64 单点。在 combo 腿跑完后安排微基准腿 `fwdm64-anatomy`。
+
+## 2026-12-06 00:15 — DeepSeek V4.1 Flash loop 适配社区实践核实(Yeta Labs)+ LoomFormer 底座事实修正
+
+### 事实修正: LoomFormer 底座不是 DeepSeek 系
+
+附录 D.2:LoomFormer 及全部对照(mHC/MUDDFormer/AttnRes)均为 **Llama 式 pre-norm dense Transformer**(RoPE/SwiGLU/RMSNorm,Pythia 规模套件 432M-2.8B)。无 MLA、无 MoE、无 DeepSeek 血缘。用户"底座类似 deepseek"的印象可能来自其 matrix memory 与 MLA latent 的表面相似——机制完全不同(MLA 是 KV 压缩投影,Loom 是跨 head 重布线的第二残差流)。此前结论不变。
+
+### Yeta Labs 2026-11-13: DeepSeek V4.1 Flash 的 loop 化持续学习(快照 research/papers/yeta-dsv41flash-continual-learning.html)
+
+推特社区所指的核心实践,全文核实。要点与对我们的意义:
+
+**1. 架构做法:在 dense 模型的 output+expert 层上叠 3 次循环,LoRA 只挂在循环层上**
+- 即"full model + looped top"方向,与 Relaxed Recursive Transformers(2410.20672,layer-wise LoRA 恢复 full 质量)相反——**RRT 用 loop 缩模型,Yeta 用 loop 加深度**。
+- 对 Inkling 的意义是**逆向确认**:Inkling 原生就是 looped core,RRT/Yeta 两头证据都指向"per-pass 适配参数是 loop 架构上正确的知识载体"——我们的 ctrlgate(pass 偏置)和 loomsidecar 设计方向与社区生产实践同构。ctrlgate 比 LoRA 更轻(零新算子),这是优势不是缺陷。
+
+**2. Drafter 协同训练是生产级结论,直接印证我们 dspark 蒸馏线**
+- 原文:"a model that keeps learning keeps moving away from what its drafter was trained on. So during continual learning we SFT the drafters too, on the same traces."
+- 我们的 dspark-distill v2/v3 管线正是这个模式;Yeta 在生产环境确认了必要性。**dspark 接受率问题不是边角料,是持续适配架构的一等公民**——这条经验支持 draft 对齐不应无限推迟到"最后",而是每次基座/适配更新后必须跟着重蒸馏。
+- 实际收益:他们明确说 -cl- 模型"不只是更准,还明显更快"(drafter 跟上工作负载分布)。
+
+**3. TTT-E2E(2512.23675):meta-learned 初始化 + 测试时 next-token 训练,用于行为/风格迁移**
+- 简单的 trace 不学新能力,只学"怎么做"——用 meta-learned init 做几步 next-token 更新就够。
+- 对我们的适用性评估:**轨迹采集管线的下游用途多了一条轻量路线**。我们正在采的 prompt/轨迹数据,除了蒸馏 drafter,风格类知识可走 TTT-E2E 式在线吸收而不必全量 RL。评级 B+(机制清晰但我们当前瓶颈不在风格迁移),入 mechanism-read 队列,不立项。
+
+**4. SAO(单 rollout 异步 RL)+ CompactionRL + 值函数一致性惩罚**
+- 长 agent rollout 的 RL 基建,惩罚项 r̃ = r − λ·Σmax(0,|V(s_after)−V(s_before)|−τ) 专治压缩丢细节。
+- 我们当前没有 agent fleet 场景,**不立项**,但与 run13 配方有关系:其"惩罚无进展而非惩罚长度"的精神与我们 12-05 的 math500 失败解剖结论(平坦长度惩罚错误)方向一致——停滞/回退检测有工业先例。
+
+**5. 结果数字**:CyberGym held-out,base 77.4% → memory 81.9% → continual learning 89.4%(+12pp,2.7× memory 增益)。5000 agents 全部收敛到相同已知漏洞的观察,印证了"同一权重=N 次采样同一研究者"——学习改变分布本身。
+
+### 行动项
+
+1. **ctrlgate/loomsidecar 继续**——社区生产证据强化方向信心,无设计变更。
+2. **dspark 重蒸馏触发器制度化**:每次基座或适配更新(repack/rebase/bias 变更)后,dspark 蒸馏腿自动入队——目前靠手工,draft 对齐"最后做"的正确解读是"适配链的最后一环",不是"可以不做"。
+3. RRT(2410.20672)精读入 mechanism-read:layer-wise LoRA 在 loop 块上的原始配方,与 ctrlgate 的可组合性值得确认(per-layer LoRA × per-pass bias 是否冲突)。
+4. TTT-E2E/SAO/CompactionRL 进 survey 档案,不立项。
+
+### 现场
+
+- combo 三腿:math500 腿已落 **93.4% (467/500), ntok 中位 251**(对照 run10-step16 mainstream 94.4%/217)——回归 1.0pp 在 ±噪声边缘,按预注册纪律**单腿不判决**,等 mmlu(在跑)+loopstress 两腿。

@@ -1,0 +1,937 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Continual learning for DeepSeek V4.1 Flash · Yeta Labs</title>
+    <meta name="description" content="How continual learning lifts DeepSeek V4.1 Flash from 77.4% to 89.4% on held-out CyberGym tasks, and how to turn it on with the Yeta platform.">
+    <meta name="author" content="Yeta Labs">
+    <link rel="canonical" href="https://yeta.ai/blog/continual-learning.html">
+    <meta name="color-scheme" content="light">
+    <meta name="theme-color" content="#f4f1e9">
+
+    <!-- Open Graph: LinkedIn, Slack, iMessage and most link previews -->
+    <meta property="og:type" content="article">
+    <meta property="og:site_name" content="Yeta Labs">
+    <meta property="og:locale" content="en_US">
+    <meta property="og:title" content="Continual learning for DeepSeek V4.1 Flash">
+    <meta property="og:description" content="How continual learning lifts DeepSeek V4.1 Flash from 77.4% to 89.4% on held-out CyberGym tasks, and how to turn it on with the Yeta platform.">
+    <meta property="og:url" content="https://yeta.ai/blog/continual-learning.html">
+    <meta property="og:image" content="https://yeta.ai/assets/og/continual-learning.png">
+    <meta property="og:image:type" content="image/png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="Continual learning for DeepSeek V4.1 Flash: 77.4% to 89.4% on CyberGym. Yeta Labs.">
+    <meta property="article:published_time" content="2026-11-13">
+    <meta property="article:author" content="Yeta Labs">
+    <meta property="article:section" content="Research">
+    <meta property="article:tag" content="Continual learning">
+    <meta property="article:tag" content="DeepSeek V4.1 Flash">
+    <meta property="article:tag" content="AI agents">
+
+    <!-- X -->
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:site" content="@yetalabs">
+    <meta name="twitter:title" content="Continual learning for DeepSeek V4.1 Flash">
+    <meta name="twitter:description" content="How continual learning lifts DeepSeek V4.1 Flash from 77.4% to 89.4% on held-out CyberGym tasks, and how to turn it on with the Yeta platform.">
+    <meta name="twitter:image" content="https://yeta.ai/assets/og/continual-learning.png">
+    <meta name="twitter:image:alt" content="Continual learning for DeepSeek V4.1 Flash: 77.4% to 89.4% on CyberGym. Yeta Labs.">
+
+    <link rel="alternate" type="application/rss+xml" title="Yeta Labs Blog" href="/blog/feed.xml">
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "BlogPosting",
+        "headline": "Continual learning for DeepSeek V4.1 Flash",
+        "description": "How continual learning lifts DeepSeek V4.1 Flash from 77.4% to 89.4% on held-out CyberGym tasks, and how to turn it on with the Yeta platform.",
+        "image": [
+          "https://yeta.ai/assets/og/continual-learning.png"
+        ],
+        "url": "https://yeta.ai/blog/continual-learning.html",
+        "mainEntityOfPage": {
+          "@type": "WebPage",
+          "@id": "https://yeta.ai/blog/continual-learning.html"
+        },
+        "datePublished": "2026-11-13",
+        "dateModified": "2026-11-13",
+        "articleSection": "Research",
+        "keywords": [
+          "continual learning",
+          "DeepSeek V4.1 Flash",
+          "LoRA",
+          "looped layers",
+          "test-time training",
+          "reinforcement learning",
+          "AI agents",
+          "CyberGym"
+        ],
+        "author": {
+          "@type": "Organization",
+          "name": "Yeta Labs",
+          "url": "https://yeta.ai/",
+          "logo": {
+            "@type": "ImageObject",
+            "url": "https://yeta.ai/assets/yeta-mark.svg"
+          },
+          "sameAs": [
+            "https://x.com/yetalabs"
+          ]
+        },
+        "publisher": {
+          "@type": "Organization",
+          "name": "Yeta Labs",
+          "url": "https://yeta.ai/",
+          "logo": {
+            "@type": "ImageObject",
+            "url": "https://yeta.ai/assets/yeta-mark.svg"
+          },
+          "sameAs": [
+            "https://x.com/yetalabs"
+          ]
+        },
+        "isPartOf": {
+          "@type": "Blog",
+          "@id": "https://yeta.ai/blog/",
+          "name": "Yeta Labs Blog"
+        }
+      }
+    </script>
+    <link rel="icon" href="/assets/yeta-mark.svg" type="image/svg+xml">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link
+      href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;600;700&amp;family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@500;600&amp;display=swap"
+      rel="stylesheet"
+    >
+    <link rel="stylesheet" href="/assets/blog.css">
+    <script>
+      document.documentElement.classList.add("js");
+    </script>
+  </head>
+  <body>
+    <svg class="svg-defs" aria-hidden="true" focusable="false">
+      <defs>
+        <filter id="pencil" x="-10%" y="-10%" width="120%" height="120%" color-interpolation-filters="sRGB">
+          <feTurbulence type="fractalNoise" baseFrequency="0.035" numOctaves="2" seed="4" result="wobble"/>
+          <feDisplacementMap in="SourceGraphic" in2="wobble" scale="3.2" xChannelSelector="R" yChannelSelector="G" result="drawn"/>
+          <feColorMatrix in="drawn" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  -1.1 -1.1 -1.1 0 2.9" result="dark"/>
+          <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="11" result="noise"/>
+          <feColorMatrix in="noise" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  2.1 0 0 0 -0.3" result="grain"/>
+          <feComposite in="dark" in2="grain" operator="arithmetic" k1="1" k2="-1" k3="0" k4="1" result="keep"/>
+          <feComposite in="drawn" in2="keep" operator="in"/>
+        </filter>
+        <filter id="pencil-long" x="-4%" y="-20%" width="108%" height="140%" color-interpolation-filters="sRGB">
+          <feTurbulence type="fractalNoise" baseFrequency="0.012" numOctaves="2" seed="9" result="wobble"/>
+          <feDisplacementMap in="SourceGraphic" in2="wobble" scale="2.6" xChannelSelector="R" yChannelSelector="G" result="drawn"/>
+          <feColorMatrix in="drawn" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  -1.1 -1.1 -1.1 0 2.9" result="dark"/>
+          <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="23" result="noise"/>
+          <feColorMatrix in="noise" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  2.1 0 0 0 -0.3" result="grain"/>
+          <feComposite in="dark" in2="grain" operator="arithmetic" k1="1" k2="-1" k3="0" k4="1" result="keep"/>
+          <feComposite in="drawn" in2="keep" operator="in"/>
+        </filter>
+        <filter id="grain" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+          <feColorMatrix in="SourceGraphic" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  -1.1 -1.1 -1.1 0 2.9" result="dark"/>
+          <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="5" result="noise"/>
+          <feColorMatrix in="noise" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  2.1 0 0 0 -0.3" result="grain"/>
+          <feComposite in="dark" in2="grain" operator="arithmetic" k1="1" k2="-1" k3="0" k4="1" result="keep"/>
+          <feComposite in="SourceGraphic" in2="keep" operator="in"/>
+        </filter>
+        <filter id="rough" x="-10%" y="-20%" width="120%" height="140%">
+          <feTurbulence type="fractalNoise" baseFrequency="0.04" numOctaves="2" seed="2" result="wobble"/>
+          <feDisplacementMap in="SourceGraphic" in2="wobble" scale="3" xChannelSelector="R" yChannelSelector="G"/>
+        </filter>
+        <symbol id="yeta-mark" viewBox="0 0 364 364">
+          <g fill="#262622">
+            <path d="M32 37 169 127v197l-37-23V148L32 89V37Z"/>
+            <path d="m332 37-137 90v197l37-23V148l100-59V37Z"/>
+            <path d="m32 131 67 43v42l-67-42v-43Z"/>
+            <path d="m332 131-67 43v42l67-42v-43Z"/>
+          </g>
+        </symbol>
+        <path id="star" d="M0 -12 3.5 -3.8 12.4 -3.8 5.3 1.6 7.6 10.2 0 5 -7.6 10.2 -5.3 1.6 -12.4 -3.8 -3.5 -3.8Z"/>
+      </defs>
+    </svg>
+
+    <header class="site-header shell">
+      <a class="brand" href="/" aria-label="Yeta Labs home">
+        <svg class="brand-mark" aria-hidden="true" focusable="false"><use href="#yeta-mark"/></svg>
+        <span>Yeta Labs</span>
+      </a>
+      <nav aria-label="Primary navigation">
+        <a class="nav-wide" href="/#platform">Platform</a>
+        <a class="nav-wide" href="/models/">Models</a>
+        <a class="nav-wide" href="/#pricing">Pricing</a>
+        <a href="/blog/">Blog</a>
+        <a
+          class="x-link nav-wide"
+          href="https://x.com/yetalabs"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Yeta Labs on X (opens in a new tab)"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24h-6.657l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231 5.45-6.231Zm-1.161 17.52h1.833L7.084 4.126H5.117L17.083 19.77Z"/>
+          </svg>
+          <span>@yetalabs</span>
+        </a>
+        <a class="btn btn-primary btn-small" href="https://platform.yeta.ai">
+          Open platform <span aria-hidden="true">&#8599;</span>
+        </a>
+      </nav>
+    </header>
+
+    <main>
+      <article>
+        <header class="post-hero">
+          <div class="post-head shell">
+            <a class="kicker" href="/blog/">Research</a>
+            <h1>Continual learning for DeepSeek V4.1 Flash</h1>
+            <p class="dek">
+              We ran more than 5,000 agents on the same model, and they all
+              ended up in the same place. Continual learning lets DeepSeek V4.1
+              Flash build on what its agents have already found, and it's now
+              live on the Yeta platform.
+            </p>
+            <ul class="post-meta">
+              <li><time datetime="2026-11-13">November 13, 2026</time></li>
+              <li>Yeta Labs</li>
+              <li>10 min read</li>
+            </ul>
+          </div>
+        </header>
+
+        <div class="post-body shell">
+          <div class="prose">
+            <p class="lede">
+              Over three days, we ran more than 5,000 agents on DeepSeek V4.1
+              Flash against Chrome, FFmpeg and the Linux kernel. Between them
+              they found 13 vulnerabilities, and every one was already known: a
+              duplicate, or already fixed at tip of tree.
+            </p>
+            <p>
+              The interesting part isn't the bugs. It's that the agents all
+              found the same ones.
+            </p>
+
+            <h2 id="same-place">Every agent ends up in the same place</h2>
+            <p>
+              We varied the prompts. It didn't matter. However an agent was told
+              to start, it eventually ended up in the same place as every other
+              agent.
+            </p>
+            <p>
+              In hindsight, that's what you should expect.
+            </p>
+            <p class="pull">
+              Five thousand agents on the same weights aren't five thousand
+              researchers. They're one researcher, sampled five thousand times.
+            </p>
+            <p>
+              A prompt changes where an agent starts, but not what the model
+              finds most likely. So every agent drifts toward the same
+              high-probability answers, which are usually the ones someone else
+              has already found. Adding agents just adds duplicates.
+            </p>
+            <p>
+              Human teams don't work like this. Once someone has solved a
+              problem, everyone knows, and nobody spends the next week solving
+              it again. They build on it and go further. We wanted the fleet to
+              do the same.
+            </p>
+          </div>
+
+          <figure class="figure">
+            <div class="figure-pair">
+              <div class="panel sketch-card">
+                <p class="panel-title">Without learning</p>
+                <svg class="sketch draw-on-view" viewBox="0 0 440 330" role="img" aria-labelledby="fig1a-title">
+                  <title id="fig1a-title">Seven agents wander from the surface and all converge on the same known bug. Deeper code paths are never reached.</title>
+                  <text class="art-label" x="220" y="18" text-anchor="middle">5,000+ agents</text>
+                  <g class="ink">
+                    <path class="dashed" d="M20 214C120 212 300 216 420 213"/>
+                    <path class="draw soft" pathLength="1" d="M70 42C50 80 110 90 96 118S170 140 205 160"/>
+                    <path class="draw soft" pathLength="1" style="--d: 80ms" d="M120 42C140 70 92 92 128 112S150 150 207 163"/>
+                    <path class="draw soft" pathLength="1" style="--d: 160ms" d="M170 42C150 66 196 82 172 104S210 130 212 153"/>
+                    <path class="draw soft" pathLength="1" style="--d: 40ms" d="M220 42C236 70 200 96 226 118S214 140 220 152"/>
+                    <path class="draw soft" pathLength="1" style="--d: 120ms" d="M270 42C290 64 244 84 262 106S232 136 229 154"/>
+                    <path class="draw soft" pathLength="1" style="--d: 200ms" d="M320 42C300 76 350 92 312 116S262 140 234 160"/>
+                    <path class="draw soft" pathLength="1" style="--d: 60ms" d="M370 42C392 80 330 92 344 120S280 150 235 164"/>
+                    <circle class="fill-sheet" cx="70" cy="36" r="6"/>
+                    <circle class="fill-sheet" cx="120" cy="36" r="6"/>
+                    <circle class="fill-sheet" cx="170" cy="36" r="6"/>
+                    <circle class="fill-sheet" cx="220" cy="36" r="6"/>
+                    <circle class="fill-sheet" cx="270" cy="36" r="6"/>
+                    <circle class="fill-sheet" cx="320" cy="36" r="6"/>
+                    <circle class="fill-sheet" cx="370" cy="36" r="6"/>
+                    <circle class="fill-sheet" cx="220" cy="168" r="14"/>
+                    <path d="M213 161l14 14M227 161l-14 14"/>
+                    <circle class="dashed" cx="110" cy="270" r="9"/>
+                    <circle class="dashed" cx="205" cy="292" r="9"/>
+                    <circle class="dashed" cx="320" cy="268" r="9"/>
+                    <circle class="dashed" cx="392" cy="290" r="9"/>
+                  </g>
+                  <text class="art-label strong" x="244" y="174">already known</text>
+                  <text class="art-label" x="24" y="240">deeper code</text>
+                  <text class="art-label" x="250" y="320" text-anchor="middle">never reached</text>
+                </svg>
+              </div>
+
+              <div class="panel sketch-card">
+                <p class="panel-title green">With continual learning</p>
+                <svg class="sketch draw-on-view" viewBox="0 0 440 330" role="img" aria-labelledby="fig1b-title">
+                  <title id="fig1b-title">The same agents reach the known bug by a more direct route, then keep going into deeper code paths the base model never reached.</title>
+                  <text class="art-label" x="220" y="18" text-anchor="middle">5,000+ agents</text>
+                  <g class="ink">
+                    <path class="dashed" d="M20 214C120 212 300 216 420 213"/>
+                    <path class="draw soft" pathLength="1" d="M70 42C86 96 160 128 206 161"/>
+                    <path class="draw soft" pathLength="1" d="M120 42C128 92 176 132 208 157"/>
+                    <path class="draw soft" pathLength="1" d="M170 42C172 90 204 124 213 154"/>
+                    <path class="draw soft" pathLength="1" d="M220 42C216 90 224 124 220 154"/>
+                    <path class="draw soft" pathLength="1" d="M270 42C266 90 236 124 227 154"/>
+                    <path class="draw soft" pathLength="1" d="M320 42C312 92 264 132 232 157"/>
+                    <path class="draw soft" pathLength="1" d="M370 42C354 96 280 128 234 161"/>
+                    <path class="draw accent" pathLength="1" style="--d: 700ms" d="M211 179C186 210 140 226 118 262"/>
+                    <path class="draw accent" pathLength="1" style="--d: 780ms" d="M218 182C224 220 198 250 205 284"/>
+                    <path class="draw accent" pathLength="1" style="--d: 740ms" d="M226 180C262 212 316 234 332 270"/>
+                    <path class="draw accent" pathLength="1" style="--d: 820ms" d="M231 176C282 192 352 202 390 234"/>
+                    <circle class="fill-sheet" cx="70" cy="36" r="6"/>
+                    <circle class="fill-sheet" cx="120" cy="36" r="6"/>
+                    <circle class="fill-sheet" cx="170" cy="36" r="6"/>
+                    <circle class="fill-sheet" cx="220" cy="36" r="6"/>
+                    <circle class="fill-sheet" cx="270" cy="36" r="6"/>
+                    <circle class="fill-sheet" cx="320" cy="36" r="6"/>
+                    <circle class="fill-sheet" cx="370" cy="36" r="6"/>
+                    <circle class="fill-sheet" cx="220" cy="168" r="14"/>
+                    <path d="M213 161l14 14M227 161l-14 14"/>
+                    <circle class="fill-sheet after-draw" cx="205" cy="290" r="6"/>
+                    <circle class="fill-sheet after-draw" cx="394" cy="238" r="6"/>
+                    <use class="fill-green after-draw" href="#star" transform="translate(113 274)"/>
+                    <use class="fill-green after-draw" href="#star" transform="translate(337 282)"/>
+                  </g>
+                  <text class="art-label strong" x="244" y="174">found sooner</text>
+                  <text class="art-label" x="24" y="240">deeper code</text>
+                  <text class="art-label green after-draw" x="113" y="314" text-anchor="middle">new ground</text>
+                  <text class="art-label green after-draw" x="337" y="320" text-anchor="middle">new ground</text>
+                </svg>
+              </div>
+            </div>
+            <figcaption>
+              <b>Figure 1.</b> A sketch of what changed, not a plot of real
+              trajectories. Without learning, agents wander to the same known
+              bugs and stop there. With continual learning, they reach those
+              bugs sooner and keep going.
+            </figcaption>
+          </figure>
+
+          <div class="prose">
+            <h2 id="a-little-learning">A little learning goes a long way</h2>
+            <p>
+              So we let the model learn. With a small amount of continual
+              learning on the fleet's own traces, the agents got through the
+              familiar ground faster, then kept going into code the base model
+              never reached. Along the way they turned up two new critical
+              vulnerabilities.
+            </p>
+            <p>
+              The rest of this post covers how the learning works: where new
+              knowledge lives inside the model, the two ways we train it in, and
+              how we decide which one to use.
+            </p>
+
+            <h2 id="looped-layers">Where new knowledge lives: looped layers</h2>
+            <p>
+              The obvious way to keep teaching a model is to attach LoRA
+              adapters and keep training them. We do something slightly
+              different. We loop DeepSeek V4.1 Flash's output and expert layers
+              three times, and attach the LoRA adapters to those looped layers
+              instead of directly to the original ones.
+            </p>
+          </div>
+
+          <figure class="figure">
+            <div class="figure-pair figure-arch">
+              <div class="panel sketch-card">
+                <p class="panel-title">LoRA on the layers</p>
+                <svg class="sketch" viewBox="-5 0 350 380" role="img" aria-labelledby="fig2a-title">
+                  <title id="fig2a-title">LoRA adapters attached directly to every layer of the model, from layer 1 up to the output and expert layers.</title>
+                  <g class="ink">
+                    <path d="M170 66V38M164 45l6-8 6 8"/>
+                    <rect class="fill-sheet" x="60" y="70" width="220" height="58" rx="6"/>
+                    <path d="M170 128v18"/>
+                    <rect class="fill-sheet" x="60" y="146" width="220" height="40" rx="6"/>
+                    <path class="dashed" d="M170 190v32"/>
+                    <rect class="fill-sheet" x="60" y="226" width="220" height="40" rx="6"/>
+                    <path d="M170 266v14"/>
+                    <rect class="fill-sheet" x="60" y="280" width="220" height="40" rx="6"/>
+                    <path d="M170 344v-20M164 331l6-8 6 8"/>
+                    <rect class="fill-green" x="36" y="89" width="50" height="20" rx="4"/>
+                    <rect class="fill-green" x="36" y="156" width="50" height="20" rx="4"/>
+                    <rect class="fill-green" x="36" y="236" width="50" height="20" rx="4"/>
+                    <rect class="fill-green" x="36" y="290" width="50" height="20" rx="4"/>
+                  </g>
+                  <text class="art-tag" x="61" y="103" text-anchor="middle">LoRA</text>
+                  <text class="art-tag" x="61" y="170" text-anchor="middle">LoRA</text>
+                  <text class="art-tag" x="61" y="250" text-anchor="middle">LoRA</text>
+                  <text class="art-tag" x="61" y="304" text-anchor="middle">LoRA</text>
+                  <text class="art-label" x="170" y="24" text-anchor="middle">next token</text>
+                  <text class="art-label strong" x="178" y="105" text-anchor="middle">output + expert layers</text>
+                  <text class="art-label strong" x="178" y="172" text-anchor="middle">layer N</text>
+                  <text class="art-label strong" x="178" y="252" text-anchor="middle">layer 2</text>
+                  <text class="art-label strong" x="178" y="306" text-anchor="middle">layer 1</text>
+                  <text class="art-label" x="170" y="368" text-anchor="middle">tokens in</text>
+                </svg>
+              </div>
+
+              <div class="panel sketch-card">
+                <p class="panel-title green">LoRA on the looped layers</p>
+                <svg class="sketch" viewBox="345 0 350 380" role="img" aria-labelledby="fig2b-title">
+                  <title id="fig2b-title">The output and expert layers run three times in a loop, and a LoRA adapter sits on those looped layers. The layers below have no adapters.</title>
+                  <g class="ink">
+                    <path d="M526 52V38M520 45l6-8 6 8"/>
+                    <rect class="dashed" x="416" y="54" width="220" height="58" rx="6"/>
+                    <rect class="dashed" x="408" y="62" width="220" height="58" rx="6"/>
+                    <rect class="fill-sheet" x="400" y="70" width="220" height="58" rx="6"/>
+                    <path class="accent" d="M624 118c46 4 50-46 10-48"/>
+                    <path class="accent" d="M644 62l-11 8 12 6"/>
+                    <path d="M510 128v18"/>
+                    <rect class="fill-sheet" x="400" y="146" width="220" height="40" rx="6"/>
+                    <path class="dashed" d="M510 190v32"/>
+                    <rect class="fill-sheet" x="400" y="226" width="220" height="40" rx="6"/>
+                    <path d="M510 266v14"/>
+                    <rect class="fill-sheet" x="400" y="280" width="220" height="40" rx="6"/>
+                    <path d="M510 344v-20M504 331l6-8 6 8"/>
+                    <rect class="fill-green" x="376" y="89" width="50" height="20" rx="4"/>
+                  </g>
+                  <text class="art-tag" x="401" y="103" text-anchor="middle">LoRA</text>
+                  <text class="art-label" x="526" y="24" text-anchor="middle">next token</text>
+                  <text class="art-label strong" x="518" y="105" text-anchor="middle">output + expert layers</text>
+                  <text class="art-label green" x="664" y="126" style="font-size: 26px">&#215;3</text>
+                  <text class="art-label strong" x="510" y="172" text-anchor="middle">layer N</text>
+                  <text class="art-label strong" x="510" y="252" text-anchor="middle">layer 2</text>
+                  <text class="art-label strong" x="510" y="306" text-anchor="middle">layer 1</text>
+                  <text class="art-label" x="510" y="368" text-anchor="middle">tokens in</text>
+                </svg>
+              </div>
+            </div>
+            <figcaption>
+              <b>Figure 2.</b> Left: adapters added directly to the model.
+              Right: the output and expert layers run three times, and the
+              adapters sit on the looped layers.
+            </figcaption>
+          </figure>
+
+          <div class="prose">
+            <p>
+              Compared with adding LoRA directly, LoRA on the looped layers is
+              more likely to:
+            </p>
+            <ol>
+              <li>
+                <strong>Retain knowledge.</strong> What it learns is still there
+                after more learning.
+              </li>
+              <li>
+                <strong>Reason with that knowledge.</strong> It uses what it
+                learned as a step in new reasoning, instead of only reciting it.
+              </li>
+              <li>
+                <strong>Transfer style.</strong> It picks up how a trace was
+                done, its habits and behaviors, and not just what it found.
+              </li>
+            </ol>
+            <p>
+              For agents, the second one matters most. Recalling an answer only
+              helps with the same question. Knowing why it's the answer, and
+              applying that to the next problem, is what moves an agent onto new
+              ground.
+            </p>
+            <p>
+              Looping layers and giving them their own LoRA isn't a new idea on
+              its own. Relaxed Recursive Transformers<sup><a href="#ref-rrt">5</a></sup>
+              loop a shared block and use layer-wise LoRA to recover the quality
+              of the full model. We use the idea in the other direction: instead
+              of shrinking a model, we add depth on top of a full one. Our
+              working explanation is that the loop gives new knowledge extra
+              depth to compute with, rather than forcing it into the same
+              weights the base model already relies on.
+            </p>
+
+            <h2 id="two-ways">Two ways to learn, and a model that picks</h2>
+            <p>
+              Not every trace teaches the same kind of thing. Some teach a
+              behavior: a better way to use a tool, or the shape of a good
+              report. Others contain a new capability: the agent reached
+              something the model couldn't reliably reach before. These need
+              different training, so we run two methods and let a small decision
+              model choose between them.
+            </p>
+          </div>
+
+          <figure class="figure">
+            <div class="flow">
+              <div class="flow-node flow-narrow sketch-card">
+                <p class="flow-title">Traces from the fleet</p>
+                <p>Every finished task, with the agent's full trace.</p>
+              </div>
+              <svg class="flow-arrows sketch" viewBox="0 0 760 56" aria-hidden="true" focusable="false">
+                <g class="ink">
+                  <path d="M380 4c-2 14 2 30 0 42"/>
+                  <path d="M373 39l7 10 7-10"/>
+                </g>
+              </svg>
+              <div class="flow-node flow-narrow sketch-card">
+                <p class="flow-title">joey-1 decides</p>
+                <p class="flow-q">New behavior, or new capability?</p>
+              </div>
+              <svg class="flow-arrows sketch" viewBox="0 0 760 70" aria-hidden="true" focusable="false">
+                <g class="ink">
+                  <path d="M380 4C380 40 180 26 178 60"/>
+                  <path d="M171 52l7 10 8-9"/>
+                  <path d="M380 4C380 40 580 26 582 60"/>
+                  <path d="M575 51l7 10 7-10"/>
+                </g>
+              </svg>
+              <div class="flow-branches">
+                <div class="flow-node sketch-card">
+                  <p class="flow-tag">simple: style &amp; behavior</p>
+                  <p class="flow-title">TTT-E2E</p>
+                  <ul class="flow-steps">
+                    <li>Meta-learned starting point</li>
+                    <li>Next-token learning on the trace</li>
+                    <li>No rewards, no rollouts</li>
+                  </ul>
+                </div>
+                <div class="flow-node sketch-card">
+                  <p class="flow-tag">complex: new capability</p>
+                  <p class="flow-title">RL with SAO</p>
+                  <ul class="flow-steps">
+                    <li>Trace becomes up to 10 RL environments</li>
+                    <li>Single-rollout async updates</li>
+                    <li>Compaction-aware reward</li>
+                  </ul>
+                </div>
+              </div>
+              <svg class="flow-arrows sketch" viewBox="0 0 760 70" aria-hidden="true" focusable="false">
+                <g class="ink">
+                  <path d="M178 6C180 40 378 26 380 58"/>
+                  <path d="M582 6C580 40 382 26 380 58"/>
+                  <path d="M373 50l7 10 7-10"/>
+                </g>
+              </svg>
+              <div class="flow-node flow-narrow sketch-card">
+                <p class="flow-title">Looped LoRA + drafter SFT</p>
+                <p>The adapters learn, and the speculative drafter keeps pace.</p>
+                <p class="hand flow-sink">&#8634; back to the fleet</p>
+              </div>
+            </div>
+            <figcaption>
+              <b>Figure 3.</b> The continual learning loop. joey-1 routes each
+              finished task to one of two training methods. Both write into the
+              LoRA on the looped layers, and the drafter is fine-tuned on the
+              same traces.
+            </figcaption>
+          </figure>
+
+          <div class="prose">
+            <h3 id="joey-1">joey-1 routes each task</h3>
+            <p>
+              <a href="https://www.baseten.co/blog/decisions-for-a-penny-introducing-joey-1">joey-1</a><sup><a href="#ref-joey">6</a></sup>
+              is Baseten's open-weight 2B decision model. Instead of generating
+              text, it answers a structured question with a label and a
+              confidence, in a single forward pass. For every finished task,
+              joey-1 decides whether the trace is simple, useful for
+              transferring style and behavior, or complex, useful for learning a
+              new capability. It's small and fast enough to run on every task
+              the fleet finishes.
+            </p>
+
+            <h3 id="ttt-e2e">Simple tasks: TTT-E2E</h3>
+            <p>
+              For style and behavior, we use End-to-End Test-Time Training
+              (<span class="nw">TTT-E2E</span>).<sup><a href="#ref-ttt">2</a></sup> <span class="nw">TTT-E2E</span> treats
+              learning from context as continual learning, and it has two loops:
+            </p>
+            <ul>
+              <li>
+                <strong>An inner loop, at test time.</strong> The model keeps
+                training on what it reads with next-token prediction,
+                compressing it into its weights. For us, what it reads is a
+                trace.
+              </li>
+              <li>
+                <strong>An outer loop, at training time.</strong> The
+                initialization those updates start from is meta-learned.
+                Training runs end to end through the inner loop, taking
+                gradients of gradients, so the starting weights are the ones
+                that learn the most from a few steps on a new trace.
+              </li>
+            </ul>
+            <p>
+              The meta-learning is the "end-to-end" part: the model isn't just
+              fine-tuned at test time, it's trained to be good at being
+              fine-tuned. All the expensive work happens in the outer loop,
+              ahead of time. At test time there are no rewards and no rollouts,
+              just a few next-token steps on the trace, so it's cheap enough to
+              run on every simple task.
+            </p>
+
+            <h3 id="rl">Complex tasks: RL environments, SAO and compaction</h3>
+            <p>
+              New capabilities take more than imitation. When joey-1 marks a
+              task as complex, we convert its trace into up to 10 RL
+              environments, each a checkable task built from what the trace
+              accomplished, and train the LoRA on them with reinforcement
+              learning.
+            </p>
+            <p>
+              The optimizer is SAO, Single-rollout Asynchronous
+              Optimization.<sup><a href="#ref-sao">3</a></sup> Instead of
+              sampling a group of rollouts per prompt like GRPO, SAO updates the
+              policy from each rollout as it arrives, and trains a value model
+              alongside it. That suits environments that are created on the fly
+              and rollouts that run long.
+            </p>
+            <p>
+              Long rollouts bring a second problem: they don't fit in context. A long
+              agent run can go far past even a 1M-token window, so the
+              agent periodically compacts its history into a summary and carries
+              on from there. We train compaction with
+              CompactionRL,<sup><a href="#ref-crl">4</a></sup> which builds
+              compaction into the RL rollouts and optimizes the summaries along
+              with the task.
+            </p>
+            <p>
+              We add one more term. Because SAO trains a value model, we can ask
+              it how promising the agent's position looks just before a
+              compaction and just after. A faithful summary shouldn't change the
+              answer much. If the value estimate moves significantly, the summary
+              has probably dropped or invented something that matters, so we
+              reduce the reward:
+            </p>
+            <div class="formula sketch-card" role="math" aria-label="r tilde equals r minus lambda times the sum over compactions k of the maximum of zero and the absolute difference between V of s k after and V of s k before, minus tau">
+              <var>r&#771;</var><span class="op">=</span><var>r</var><span class="op">&minus;</span><var>&lambda;</var>&nbsp;&middot;&nbsp;<span style="font-size: 1.2em">&Sigma;</span><sub><var>k</var></sub>&nbsp;max(0,&nbsp;|<var>V</var>(<var>s</var><sub><var>k</var></sub><sup>after</sup>)<span class="op">&minus;</span><var>V</var>(<var>s</var><sub><var>k</var></sub><sup>before</sup>)|<span class="op">&minus;</span><var>&tau;</var>)
+            </div>
+            <p>
+              Here <var>s</var><sub><var>k</var></sub><sup>before</sup> and
+              <var>s</var><sub><var>k</var></sub><sup>after</sup> are the agent's
+              state just before and just after its <var>k</var>-th compaction,
+              <var>V</var> is the value model, <var>&tau;</var> sets how big a
+              shift counts as significant, and <var>&lambda;</var> sets how hard
+              to penalize it.
+            </p>
+            <p>
+              On long runs, the detail that matters is often tiny: one file
+              path, one flag, one approach that already failed. A summary that
+              loses it sends the agent back to rediscover it. The penalty
+              teaches the model to write summaries that keep it.
+            </p>
+
+            <h3 id="drafters">Keeping the drafter in step</h3>
+            <p>
+              We serve DeepSeek V4.1 Flash with speculative decoding: a small
+              drafter proposes tokens, and the full model verifies them. A
+              drafter only speeds things up when it predicts what the model is
+              about to say, and a model that keeps learning keeps moving away
+              from what its drafter was trained on. So during continual
+              learning we SFT the drafters too, on the same traces. The drafter
+              learns the workload alongside the model, and that workload gets
+              processed much faster.
+            </p>
+
+            <h2 id="results">Results on CyberGym</h2>
+            <p>
+              CyberGym<sup><a href="#ref-cybergym">1</a></sup> is built from
+              1,507 known vulnerabilities in 188 open-source projects. Each task
+              gives the agent a description of a vulnerability and the
+              vulnerable source code, and asks for a proof of concept that
+              triggers it. So it measures <strong>reproducing known
+              vulnerabilities</strong>, not discovering new ones. That's a much
+              easier problem to define and to score, which is exactly what
+              makes it a clean test of whether learning helps.
+            </p>
+            <p>
+              We split the benchmark. The agents run 800 tasks, and those
+              become the experience to learn from: continual learning trains on
+              their traces, and the memory baseline is built from the same runs.
+              Every score below is on held-out CyberGym tasks that were never
+              used for learning or for memory, so no model is graded on a task
+              it has already seen.
+            </p>
+            <p>
+              With Codex as the agent harness, DeepSeek V4.1 Flash solves 77.4%
+              of the held-out tasks with no learning. With a memory built from
+              the 800 learning tasks, it solves 81.9%. With continual learning
+              on those same 800, it solves 89.4%: 12 points over the base model,
+              and 7.5 over memory.
+            </p>
+          </div>
+
+          <figure class="figure">
+            <div class="chart sketch-card">
+              <p class="chart-title">CyberGym, held-out tasks</p>
+              <p class="chart-sub">Share of held-out tasks solved by DeepSeek V4.1 Flash, with Codex as the agent harness</p>
+              <div class="bars" aria-hidden="true">
+                <div class="bar-row">
+                  <span class="bar-label">Base model <small>no learning</small></span>
+                  <span class="bar-track" tabindex="0">
+                    <span class="bar" style="--v: 77.4"></span>
+                    <span class="bar-tip" style="--v: 77.4">Base model, no learning: <b>77.4%</b></span>
+                  </span>
+                  <span class="bar-value">77.4%</span>
+                </div>
+                <div class="bar-row">
+                  <span class="bar-label">With memory <small>built from 800 other tasks</small></span>
+                  <span class="bar-track" tabindex="0">
+                    <span class="bar" style="--v: 81.9"></span>
+                    <span class="bar-tip" style="--v: 81.9">With memory built from the 800 learning tasks: <b>81.9%</b>, up 4.5 points</span>
+                  </span>
+                  <span class="bar-value">81.9% <small>+4.5 pts</small></span>
+                </div>
+                <div class="bar-row">
+                  <span class="bar-label">Continual learning <small>on 800 other tasks</small></span>
+                  <span class="bar-track" tabindex="0">
+                    <span class="bar is-learned" style="--v: 89.4"></span>
+                    <span class="bar-tip" style="--v: 89.4">With continual learning: <b>89.4%</b>, up 12.0 points over the base model and 7.5 over memory</span>
+                  </span>
+                  <span class="bar-value">89.4% <small>+12.0 pts</small></span>
+                </div>
+              </div>
+              <div class="axis" aria-hidden="true">
+                <div class="axis-ticks">
+                  <span style="left: 0">0</span>
+                  <span style="left: 25%">25</span>
+                  <span style="left: 50%">50</span>
+                  <span style="left: 75%">75</span>
+                  <span style="left: 100%">100%</span>
+                </div>
+              </div>
+              <div class="visually-hidden">
+              <table>
+                <caption>Share of held-out CyberGym tasks solved by DeepSeek V4.1 Flash with Codex as the agent harness</caption>
+                <thead>
+                  <tr><th scope="col">Setting</th><th scope="col">Tasks solved</th></tr>
+                </thead>
+                <tbody>
+                  <tr><th scope="row">Base model, no learning</th><td>77.4%</td></tr>
+                  <tr><th scope="row">With memory built from the 800 learning tasks</th><td>81.9%</td></tr>
+                  <tr><th scope="row">With continual learning on the 800 learning tasks</th><td>89.4%</td></tr>
+                </tbody>
+              </table>
+              </div>
+            </div>
+            <figcaption>
+              <b>Figure 4.</b> All scores are on held-out tasks that were never
+              used for learning or memory. Memory and continual learning get
+              exactly the same experience, from the same 800 tasks; they differ
+              only in what they do with it.
+            </figcaption>
+          </figure>
+
+          <div class="prose">
+            <h3 id="memory">Why learning beats memory</h3>
+            <p>
+              Memory is the obvious alternative: keep notes from past runs and
+              put the relevant ones in front of the agent. It helps, adding 4.5
+              points on held-out tasks. Continual learning adds 12, more than
+              two and a half times as much, from the same 800 tasks of
+              experience. We think three things
+              explain the gap.
+            </p>
+            <ol>
+              <li>
+                <strong>Memory has to be retrieved. Learning is always on.</strong>
+                A note only helps if the right one is pulled in, and the agent
+                has to decide what to look up before it knows what it needs.
+                What's in the weights shapes every step, including the ones
+                nobody thought to look up.
+              </li>
+              <li>
+                <strong>Memory tells. Learning changes behavior.</strong>
+                Reading that an approach worked isn't the same as being able to
+                carry it out. This is where the looped layers earn their keep:
+                the model reasons with what it learned and transfers the style
+                of what worked, instead of matching old notes to a new problem.
+              </li>
+              <li>
+                <strong>Memory competes for context.</strong> Notes from 800
+                tasks cost tokens on every call, and on long runs they get
+                summarized away at the next compaction. Learned weights take up
+                no context, and there's nothing to compact.
+              </li>
+            </ol>
+            <p class="pull">
+              Memory is a lookup. Continual learning is practice.
+            </p>
+
+            <h2 id="platform">Continual learning on the Yeta platform</h2>
+            <p>
+              Continual learning is live on the
+              <a href="https://platform.yeta.ai">Yeta platform</a>, and it's
+              opt-in. To use it:
+            </p>
+            <ol>
+              <li>
+                Turn on the <strong>continual learning</strong> toggle in
+                <strong>Data Retention</strong>.
+              </li>
+              <li>
+                Send your requests to a model named
+                <code>&lt;model&gt;-cl-&lt;name&gt;</code>, for example
+                <code>deepseek-v4.1-flash-cl-agents</code>.
+              </li>
+            </ol>
+            <p>
+              We only record data when both are true. Everything else stays
+              zero data retention:
+            </p>
+            <table class="retention">
+              <caption class="visually-hidden">When the Yeta platform records request data</caption>
+              <thead>
+                <tr>
+                  <td></td>
+                  <th scope="col"><code>&lt;model&gt;-cl-&lt;name&gt;</code></th>
+                  <th scope="col">Any other model name</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Continual learning on</th>
+                  <td class="is-recorded">Recorded for continual learning</td>
+                  <td>Zero data retention</td>
+                </tr>
+                <tr>
+                  <th scope="row">Continual learning off</th>
+                  <td>Zero data retention</td>
+                  <td>Zero data retention</td>
+                </tr>
+              </tbody>
+            </table>
+            <p>
+              If the toggle is off, or a request uses any model name other than
+              <code>&lt;model&gt;-cl-&lt;name&gt;</code>, every request to
+              GLM 5.3 Flash and DeepSeek stays ZDR, exactly as before: nothing
+              is stored.
+            </p>
+            <p>
+              And because we fine-tune the drafter along with the model, a
+              <code>-cl-</code> model doesn't just get better at your workload as
+              it learns. It gets much faster at it too.
+            </p>
+
+            <h2 id="takeaway">What we're taking away</h2>
+            <p>
+              Scale isn't diversity. More copies of the same model buy more
+              samples from the same distribution, and the likely part of that
+              distribution is usually where someone has already looked. More
+              agents and better prompts didn't change that for us, and on
+              CyberGym a memory of past runs got about a third as far as
+              learning did. What worked was letting the model learn from what it
+              had already done, so the next agent starts where the last one left
+              off.
+            </p>
+            <p>
+              If you run agent fleets and want them to learn on the job, we'd
+              like to hear from you.
+            </p>
+            <div class="post-cta">
+              <a class="btn btn-primary" href="https://platform.yeta.ai">
+                Open the platform <span aria-hidden="true">&#8599;</span>
+              </a>
+              <a class="btn" href="/cdn-cgi/l/email-protection#5e36371e273b2a3f703f37612d2b3c343b3d2a631d31302a37302b3f327b6c6e323b3f2c30373039">
+                Talk to us <span aria-hidden="true">&#8594;</span>
+              </a>
+            </div>
+
+            <section class="refs" aria-labelledby="refs-title">
+              <h2 id="refs-title">References</h2>
+              <ol>
+                <li id="ref-cybergym">
+                  Z. Wang, T. Shi, J. He, M. Cai, J. Zhang, D. Song.
+                  <cite>CyberGym: Evaluating AI Agents' Real-World Cybersecurity
+                  Capabilities at Scale.</cite> ICLR 2026.
+                  <a href="https://arxiv.org/abs/2506.02548">arXiv:2506.02548</a>
+                </li>
+                <li id="ref-ttt">
+                  A. Tandon et al. <cite>End-to-End Test-Time Training for Long
+                  Context.</cite> 2025.
+                  <a href="https://arxiv.org/abs/2512.23675">arXiv:2512.23675</a>
+                </li>
+                <li id="ref-sao">
+                  <cite>Single-Rollout Asynchronous Optimization for Agentic
+                  Reinforcement Learning.</cite> 2026.
+                  <a href="https://arxiv.org/abs/2607.07508">arXiv:2607.07508</a>
+                </li>
+                <li id="ref-crl">
+                  Y. Li, Z. Hou, Y. Jing, J. Tang, Y. Dong.
+                  <cite>CompactionRL: Reinforcement Learning with Context
+                  Compaction for Long-Horizon Agents.</cite> 2026.
+                  <a href="https://arxiv.org/abs/2607.05378">arXiv:2607.05378</a>
+                </li>
+                <li id="ref-rrt">
+                  S. Bae, A. Fisch, H. Harutyunyan, Z. Ji, S. Kim, T. Schuster.
+                  <cite>Relaxed Recursive Transformers: Effective Parameter
+                  Sharing with Layer-wise LoRA.</cite> 2024.
+                  <a href="https://arxiv.org/abs/2410.20672">arXiv:2410.20672</a>
+                </li>
+                <li id="ref-joey">
+                  Baseten. <cite>Decisions for a penny: introducing joey-1.</cite>
+                  2026.
+                  <a href="https://www.baseten.co/blog/decisions-for-a-penny-introducing-joey-1">baseten.co</a>
+                </li>
+              </ol>
+            </section>
+          </div>
+        </div>
+      </article>
+    </main>
+
+    <footer class="shell">
+      <span class="footer-brand">
+        <svg class="brand-mark" aria-hidden="true" focusable="false"><use href="#yeta-mark"/></svg>
+        <span>Yeta Labs</span>
+      </span>
+      <div>
+        <a href="https://platform.yeta.ai">platform.yeta.ai</a>
+        <a href="/models/">Models</a>
+        <a href="/guides/">Guides</a>
+        <a href="/blog/">Blog</a>
+        <a href="/cdn-cgi/l/email-protection#8ee6e7cef7ebfaefa0efe7"><span class="__cf_email__" data-cfemail="432b2a033a2637226d222a">[email&#160;protected]</span></a>
+        <a
+          class="x-link"
+          href="https://x.com/yetalabs"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Yeta Labs on X (opens in a new tab)"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24h-6.657l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231 5.45-6.231Zm-1.161 17.52h1.833L7.084 4.126H5.117L17.083 19.77Z"/>
+          </svg>
+          <span>@yetalabs</span>
+        </a>
+        <span class="footer-sign">sketched in 2026</span>
+      </div>
+    </footer>
+
+    <script data-cfasync="false" src="/cdn-cgi/scripts/5c5dd728/cloudflare-static/email-decode.min.js"></script><script>
+      // Draw the figure sketches as they scroll into view.
+      (() => {
+        const targets = [...document.querySelectorAll(".draw-on-view")];
+        if (!("IntersectionObserver" in window)) {
+          targets.forEach((element) => element.classList.add("is-drawn"));
+          return;
+        }
+        const observer = new IntersectionObserver(
+          (entries) => {
+            entries.forEach((entry) => {
+              if (!entry.isIntersecting) return;
+              entry.target.classList.add("is-drawn");
+              observer.unobserve(entry.target);
+            });
+          },
+          { rootMargin: "0px 0px -15% 0px" }
+        );
+        targets.forEach((element) => observer.observe(element));
+      })();
+    </script>
+  </body>
+</html>
