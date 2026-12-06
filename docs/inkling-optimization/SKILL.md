@@ -9818,3 +9818,10 @@ v6 判决落地当天即可直接进入实现的接口级预设计,十个章节�
 4. **FFN 实体扩展条件触发**:+1.2M 参数、E 仅 +4.2%,仅当 attention-only diversity 不足才启用。
 5. selftest 新增 S4-S9,S6 针对 checkpoint 重算与 EMA buffer 交互的污染复发风险(v6 已修同类 bug)。
 触发矩阵:v6 A-win 组合直接进全量 v7;A-parity+坍缩归因只重试一次 adapter 激活判别实验;健康归因下的 negative = 干净机制负面 DROP。
+
+## 2026-12-07 03:20 — wave71 文献扫描(research/wave71-fresh-scan-2026-12-07.md)
+
+1. **CE-rate sharpness 校准(2612.04869)ADOPT,零训练性价比第一**:温度 1.5 下 greedy 草稿实测比自回归更慢、采样草稿 1.94x;sharpness 校准一次跨树宽迁移(<1% 损耗),10-20 条 prompt 砍 target calls 10-14%。我方 drafter 默认 greedy、target temp 0.6-0.9——sharpness/温度扫描排入实验队列(GPU 空闲后),需要引擎侧 drafter 温度旋钮(检查是否已有 env 通路,无则小改+门禁测试)。
+2. **CurveK(2612.05252)ADAPT**:免训练在线 k 选择,parallel≥2 的 batch 维 D-cut 泛化;parallel-spec A/B 落地后接 INK_SPEC_NDT。
+3. **expert dedup 假设降级先验负面**:DuoMI 存在前提(必须 MI 正则制造跨 round 复用)+ 扩散 MoE 不迁移(hidden 正交)+ 自测 Jaccard 0.27-0.50 三方一致——CB 设计的 routing-entropy 边际成本模型因此更加关键(它本来就不依赖 dedup);expert-id trace 仪器化转作 falsification+路由预测器数据。
+4. 勘误:wave69 "ReFit"=2612.00644 标题 SpecRouter,同一论文。空车道诚实记录:小 batch CB 调度/训练免费双赢/Apple decode 系统。
