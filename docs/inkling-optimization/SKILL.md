@@ -10279,3 +10279,30 @@ q 向量现在与 k/v 一并捕获(capture 内存仍是 pass-through 旁路,不�
   只是必要条件之一,base 通路不存在/功能特异化训练内生两大障碍仍在。此测试的真正价值是**排除了"数学上
   根本不可能"这一档**:若未来训练线真立项,base 宽度先验 ~700/2304,且不需要为输入侧 compressibility 担心。
   登记为训练线远期参考,不改任何 fixed-checkpoint 线的规划。
+
+## 2026-12-07 10:00 — wave78 社区扫描落地:LOON 入精读队列,draft 选型信号重估,Loom 零跟进维持
+
+subagent 报告 `research/wave78-community-scan.md`(HF/arxiv/github 一手核验):
+
+**精读队列(优先级序)**:
+1. **LOON(2612.05572)**:移动 NPU 跨 round 流水线自投机——与我们跨 pass 流水线方向正面重叠,
+   防新颖性收窄的第一优先;
+2. **Final-Loop Mixtures(2612.04683)**:末 loop 双分支并行+学习 gate 混合——"宽度换深度"的
+   pass 预算设计新参照(2→3 loop 增益递减 -4.9%→-1.1% ppl 是其动机数据);
+3. **DLA(2612.02990)**:跨 loop KV 均值+低秩 contrast 分解——LLA 同族不同机制,
+   进 KV 压缩对照矩阵;
+4. **Shallow Training Deep Gains(2612.03067)**:浅层 reward 微调迁移深 loop 部署(6 个 looped 模型
+   实证几乎全胜)——RL/对齐阶段成本模型的直接输入:不必按部署深度付训练钱。
+
+**draft 选型信号重估**(draft 对齐阶段的前置情报):
+- 社区实测分歧:Unbound v3.1 用户嫌 dspark 慢手工换回 DFlash2(5060Ti 单点未复核);
+  `algr-net/Inkling-2-Mini-dspark-long-algr`(12-05)长 prompt 微调 drafter 已成 inkling-kernels 默认。
+  我们的 dflash2-p0 GRAY 定案(引擎健康但 depth-1 接受率衰减)与此互证——draft 对齐阶段开工时
+  先评 algr 长 prompt 微调配方是否可移植。
+- **Floodgates 管线完整度超预期**:训练/数据/bench 全套 + 7 个 pretrained drafter(无 Inkling)——
+  draft 阶段的脚手架现成,适配仍需自训。
+- Unbound v3.1(11-30,Prime add-on 治思考复读)未评——drafter 组合变化影响基准可比性,
+  若 draft 选型重估时一并纳入。
+
+**零增量确认**:Loom attention 零引用零复现(HF 上 "loom" 是 AMD ROCm 推理栈,同名无关);
+GLM-5.4 技术报告未落地(arXiv 零命中,z.ai blog 无 PDF)——两条 watch 线维持不投入。
