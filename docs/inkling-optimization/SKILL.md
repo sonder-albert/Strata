@@ -9840,3 +9840,9 @@ stage-2 预设计的完整实现,v6 判决落地当天即可点火。**leader �
 4. **验收三层**:Monte Carlo 分布保真(vLLM 式,决定性)+ 配对统计 + bench canary。
 **实现已开工**(Ampere 子代理):drafter 采样+β 锐化旋钮(INK_DSPARK_SAMPLED/BETA)、q readback、verify 重写、solo+merged 门控放开、Monte Carlo+mock 回归。默认 OFF 逐位兼容。后续接 CE-rate sharpness 校准(β 扫描)。
 **dspark v2 遗产复核**:Kaggle output 确认 v2 只有 distill_windows.npz(mtp_ft 随 export 崩溃蒸发,无权重可评)——rescue 下载(~1h 剩余,52%)的真正价值= v3 的 8135 窗弹药补齐;v1 mtp_ft(635MB)已取回备用。v3 点火排队在 loom 之后,数据集需分卷(22GB>20GB 限制)。
+
+## 2026-12-07 04:20 — run15 acceptance 三腿落地(部分):H4/H6 边际 FAIL,math500 是决胜腿
+
+- H5 gsm8k strict **0.94 PASS**(≥0.93);H4 ifeval strict **29.1% FAIL**(门 30%,差 0.9pp,n=529/541 覆盖 98%——缺口 12 行为 timecap 截断);H6 loopstress **1/24(span32x3)FAIL**(run14 是 0/24,轻微回退)。
+- **ifeval cap 事故处置记录**:acceptance dropfile 里 ifeval cap_min=150 是笔误(run14 实需 224min),leader 提前布置 01h 续跑 dropfile(cap 300 + --resume)在原腿超时后自动插队,2.3 分钟完成剩余 12 行——判决链零返工。教训:cap_min 应随实测历史自动校准,手改队列文件对 running orchestrator 内存无效(已固化的运维事实)。
+- math500 腿 02:19 起跑(cap 400min),H1/H2/H2b/H2c/H3 全部取决于它——verdict ETA ~03:45-04:00。watcher/mainstream 链就位。若 H1+H2+H2c 过:mainstream 套件自动入队,H4/H6 两个边际 FAIL 按预注册树语义复核(原树文本是 H1+H2+H2c 决定挑战资格,H4/H5/H6 是"remaining gates before release decision"——若 H4/H6 FAIL,挑战成功但释放被否决,判决语义届时在 verdict 报告中写清楚)。
