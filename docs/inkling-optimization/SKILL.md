@@ -9514,3 +9514,19 @@ H1 94.4% PASS / H2 ntok274 FAIL / H3 L5 85.8% PASS / H4 31.4% PASS / H5 95.3% PA
 
 **磁盘审计**:删除 run13/run14 的 `-sq10.strata` 前 repack 中间包(34.9GB;repack 为 artifact-of-record,
 seed0+adapter 归档可确定性复现),收割链 45GB 中间产物空间确保。
+
+---
+
+## 2026-12-06 (晚) loom v5 流式日志首证 — base 臂 mem 实测,headattn 风险定量确认
+
+loomstream 实时捕获(不依赖 kernel 完结)首批训练数据:
+- **[mem] step 0: peak 10.91GB / current 6.62GB / headroom 仅 3.65GB**(base 臂,无任何 patch)
+- step 0 loss 2.6089(base 臂 loss anchor)
+- T4 bf16 inductor 编译跳过警告(dequant chain torch.compile 在 T4 上走 fallback,一次性的,非每步重编译)
+
+**判决含义**:base 臂(零 patch)峰值已 10.91GB,v5 的 headattn 臂**没有** checkpoint 修复
+(修复在 v6 payload,12-12 才发射),其读路径 autograd saves 按审计算术约 +9GB——
+**v5 的 headattn/headattn-topn 两臂即使排到也几乎确定 OOM,不会产生有效数据**。
+这反向验证了发射前审计的必要性:v6(带 checkpoint+快照修复)才是真正的判决跑,
+v5 截尾数据按预注册本来就只作参考。sidecar/headcar/base/lora 四臂若跑完仍有对照价值
+(矩阵记忆 vs 参数量控制),但 head 级判决全部押在 v6。
