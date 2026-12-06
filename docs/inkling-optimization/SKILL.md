@@ -9243,3 +9243,30 @@ tapdump 采集代码;但 0.011/0.029/0.176 的单调梯度本身就支持该解�
 含义不同,单调结构不会这么干净)。npz 是 deflate 压缩的 12.7GB float 阵列
 (压缩率仅 7%,hidden state 不可压——蒸馏数据产品应直接写未压缩 mmap 格式,
 本次流式解析花了 ~10min CPU 是格式税)。
+
+## 2026-12-06 20:45 — Kaggle 周配额危机:loomsidecar 缩范围保判决 + depthkv 主动删除
+
+**配额实况**:`get_accelerator_quota_statistics` 实测已用 **18263s/21600s(84.5%)**,
+剩 ~3337s,刷新 12-12。消耗大头是本周一连串 stale-kernel error run(每次 17 分钟
+加载+死亡,v1 loader 死/v2 OOM/v3 selftest 假阴性)——**这些死亡不是免费的,
+它们烧了六臂实验本身需要的配额**。教训固化:Kaggle kernel 上线前必须本地
+ast+干跑+逻辑审查三轮,云上 debug 的代价是配额不是时间。
+
+**裁决(loom 优先原则的执行)**:
+1. loomsidecar 缩范围:100 步/臂(原 500)+ 臂序改为判决相关优先
+   (base/lora/headattn/headattn-topn/sidecar/headcar)——配额死在尾部时,
+   用户 steer 的两个 head 变体和 lora 对照已经完成,判决数据仍有效。
+   总预算 ~2600s(含 1100s 加载)在剩余配额内。v5 已 push。
+2. depthkv kernel 主动 delete(配额角度它本周没有任何跑完的可能;
+   12-12 刷新后重推——dkvv6chain watchdog 保留,届时自动复活)。
+   delete 后槽位释放,loom v5 push 成功。
+3. stage-1 判决的统计影响标注:100 步 loss 曲线分离度比 500 步弱,
+   LoRA-family 分化在 b4s512 下 ~100 步内可见(设计文档原有依据);
+   若曲线未分离,判决为"数据不足"而不是"打平",配额刷新后补 500 步确认轮——
+   预注册解读规则相应修正,**不允许把配额截断的阴性结果当机制否决**。
+
+**CB server v2 增补**(LoopAhead 源码审查):draft 源统一(dspark/copy-prop/
+floodgates 三源树形合并)+ wavefront measure-first。关键发现:LoopAhead 的
+"training-free"真正干活的是 ngram automaton(=我们的 copy-prop),不是早退
+logits——与我们的 pass-exit probe(1.1% 一致率)交叉验证。copy-prop 方向
+获得独立外部证据支持。
