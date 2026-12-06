@@ -9825,3 +9825,7 @@ v6 判决落地当天即可直接进入实现的接口级预设计,十个章节�
 2. **CurveK(2612.05252)ADAPT**:免训练在线 k 选择,parallel≥2 的 batch 维 D-cut 泛化;parallel-spec A/B 落地后接 INK_SPEC_NDT。
 3. **expert dedup 假设降级先验负面**:DuoMI 存在前提(必须 MI 正则制造跨 round 复用)+ 扩散 MoE 不迁移(hidden 正交)+ 自测 Jaccard 0.27-0.50 三方一致——CB 设计的 routing-entropy 边际成本模型因此更加关键(它本来就不依赖 dedup);expert-id trace 仪器化转作 falsification+路由预测器数据。
 4. 勘误:wave69 "ReFit"=2612.00644 标题 SpecRouter,同一论文。空车道诚实记录:小 batch CB 调度/训练免费双赢/Apple decode 系统。
+
+## 2026-12-07 03:40 — loom v7 payload 实现落地(kaggle-loomsidecar-v7/,镜像 payload-v7/)
+
+stage-2 预设计的完整实现,v6 判决落地当天即可点火。**leader 独立复核 PASS**:selftest S1-S9 全过(EMA fp32 精确更新/STE 未选位梯度/commitment 对 read_q+gate 零泄漏/λ_open 死锁防护/温度重启上限与状态机/checkpoint 状态往返);**回归金标准:--write-keys frozen --no-key-rmsnorm 下 dense+topn 两臂 12 步 loss 序列、最终参数、最终输出与 v6 逐位一致(diff 0.000e+00)**——v7 是严格的 v6 超集,frozen 模式即 v6。三变体冒烟 PASS(含 headattn-ffn:180 实体/36 FFN 注册表)。实现纪律性取舍(均合理):v7 配方由 --v7-recipe 一键开启(默认关闭保逐位兼容);pass_emb 零初始化(梯度来自 commitment);FFN 实体不入 commitment/EMA;Gumbel 噪声修了一个 Python 优先级 NaN bug(S8 锁定)。点火路径:v6 判决 → A-win 组合按触发矩阵决定子实验 → kernel.py 从 payload-v7 重建(与 v6 同一 watchdog 机制,但**必须等 v6 判决,不得提前点火稀释预注册**)。
