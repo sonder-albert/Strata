@@ -8853,3 +8853,19 @@ base 58/0.9333)——release candidate = step16。stall 项全程零触发(16×2
 零非零 stall ratio):训练内思考随步进增长(60→435 mean)但未出现 8-gram×3 或
 200 词无信号窗口——模型在训练分布上不学空转。这是如实记录,不解释为变量无效;
 H1 判决在 math500 难度分布上,不在训练池。
+
+### run13 收割完成与暴露解剖(08:42-08:50)
+
+- step16 sq10repack 落盘(9.9GB)+ 验收三腿(gsm8k n150 boxed/loopstress/ifeval n541)
+  已投 eval_dropdir,orchestrator 自取。pipeline 干净退出。merged scratch 已清。
+- **暴露解剖(必须带进 H1 判读)**:16 步 × 256 = 4096 条训练 rollout 上,
+  stall/ngram_rep/format/completion **全部零触发**。cap_hit 全程 0.0。
+  think_tok mean 60.4→401.7 自然增长(brevity 松手)。结论:**这一轮 RL 在训练分布上
+  实际上是 run12 的近似重复**——stall 变量在训练内没有梯度贡献。这不是实现失败
+  (detector 数学离线验证完整,真实触发条件在 math500 难度分布的失败轨迹上),
+  但它意味着 run13-step16 vs run12-step16 的差异只能来自:(a) 训练动态的
+  RNG/续训路径差异,(b) hidden-gate 选择。验收判读时若 H1 改善,归因必须诚实
+  面对"stall 项在训练内未参与定价"这个事实——预注册判读树的"H1 不过 →
+  代理不对应真无进展"分支不成立,真正对应的解读是"触发条件不进训练分布"。
+  备选后续(留给 leader):loop-mix 池加难(让 cap/重复真的发生,暴露通道打开)
+  或验收后解剖 math500 失败轨迹的 stall_ratio 分布验证探测器覆盖。
