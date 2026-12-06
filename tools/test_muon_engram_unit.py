@@ -1,4 +1,4 @@
-"""CPU unit tests for the Muon optimizer + EngramAdapter exactly as shipped in the
+"""CPU unit tests for the Sparrow (wave29 Muon-family) optimizer + EngramAdapter as shipped in the
 kaggle/aistudio cloud payloads. Catches numerical regressions BEFORE burning paid
 GPU hours (A800 costs real money; a broken optimizer discovered at hour 3 is the
 worst-case outcome). Run: python3 test_muon_engram_unit.py
@@ -14,9 +14,9 @@ torch.manual_seed(0)
 
 def test_muon_ns_orthonormal():
     """Newton-Schulz output must be semi-orthogonal: X^T X ~= I (for the transposed-normalized case)."""
-    from train_engram_cloud import Muon
+    from train_engram_cloud import _zeropower_ns
     G = torch.randn(64, 32)
-    X = Muon.zeropower_ns(G, steps=5)
+    X = _zeropower_ns(G, steps=5)
     # after NS, singular values should be pushed toward 1
     svs = torch.linalg.svdvals(X.float())
     mean_sv = svs.mean().item()
@@ -25,10 +25,10 @@ def test_muon_ns_orthonormal():
 
 
 def test_muon_step_shapes_and_finite():
-    from train_engram_cloud import Muon
+    from train_engram_cloud import Sparrow
     mats = [torch.nn.Parameter(torch.randn(16, 8) * 0.1) for _ in range(3)]
     vecs = [torch.nn.Parameter(torch.randn(8) * 0.1)]
-    opt = Muon(mats, lr=1e-2)
+    opt = Sparrow([{'params': mats, 'kind': 'spectral'}], lr=1e-2)
     for it in range(5):
         for p in mats:
             p.grad = torch.randn_like(p)
@@ -42,7 +42,7 @@ def test_muon_step_shapes_and_finite():
 def test_muon_converges_toy():
     """Muon should descend a quadratic matrix-factorization loss vs AdamW on same budget.
     (Not a speed claim — just a sanity check that updates correlate with descent.)"""
-    from train_engram_cloud import Muon
+    from train_engram_cloud import Sparrow
     torch.manual_seed(1)
     target = torch.randn(32, 16)
     A = torch.randn(64, 32) * 0.3
@@ -51,7 +51,7 @@ def test_muon_converges_toy():
     # simpler toy: minimize ||W - target||^2 directly
     W_muon = torch.nn.Parameter(torch.randn(32, 16) * 0.5)
     W_adam = torch.nn.Parameter(W_muon.detach().clone())
-    muon = Muon([W_muon], lr=5e-2)
+    muon = Sparrow([{'params': [W_muon], 'kind': 'spectral'}], lr=5e-2)
     adam = torch.optim.AdamW([W_adam], lr=5e-2)
     init = (W_muon - target).pow(2).mean().item()
     for it in range(200):
