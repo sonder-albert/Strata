@@ -1,0 +1,474 @@
+"""LLA premise probe (2026-12-06): measure the loop-axis singular spectrum of
+Inkling-2-Mini's per-pass K/V trajectories — the decisive gate for the
+post-hoc cross-loop KV compression line (LLA arXiv 2607.15456 / LoopVQ
+2611.05304 / LoopKV 2611.04137), per the wave-67 literature verdict:
+
+  cross-pass KV SHARING is confirmed dead (Inkling lacks contractivity);
+  but loop-axis COMPRESSION is a different mechanism never covered by that
+  closure — it compresses the trajectory {k_pass0, k_pass1, k_pass2} per
+  (token, layer, head) into a low-rank latent instead of reusing one pass's
+  KV for all passes.
+
+Key architectural fact making this measurement cheap and meaningful:
+Inkling has NO RoPE — attention uses a learned relative-position bias
+(depthkv_common.py line 8). Keys are therefore pure linear projections of
+layer inputs conv+norm'ed, so any low-rank structure in the loop axis is a
+property of the weights+activations alone, not positional phase.
+
+What we measure (per loop layer ll=0..11, per kv-head h=0..7, per token t):
+  K-traj matrix M_k = [k_p0; k_p1; k_p2] in R^{3 x 128}, same for V.
+  With only 3 passes the matrix is 3x128: effective rank caps at 3, so the
+  right statistics are:
+    e1 = s1^2 / sum(s^2)      (rank-1 energy share; random iid baseline ~0.55)
+    cosine(k_p0, k_p1), cosine(k_p1, k_p2)   (raw alignment)
+    residual energy after best rank-1 fit   (= 1 - e1)
+  Verdict thresholds (pre-registered here, before any data):
+    mean e1 >= 0.80  => loop-axis compression premise HOLDS strongly
+                        (LLA/LoopVQ lane OPEN, proceed to codec-fitting probe)
+    0.65 <= e1 < 0.80 => partial: compression viable only with residuals
+                        (LoopKV-style hybrid), weaker but still open
+    e1 < 0.65        => premise FAILS on this fixed-3-pass checkpoint
+                        (consistent with division-of-labor geometry; the
+                        cross-loop KV compression lane CLOSES for Inkling,
+                        same finality as the sharing closure)
+  Random-matrix control: measured iid 3x128 gaussian E[e1] ~ 0.39 (selftest-
+  calibrated) — the 0.65 threshold is far above chance; discrimination is
+  wider than the original 0.55 estimate implied.
+
+Capture protocol: DepthKVPatch-style firing counter on the 12 loop layers'
+self_attn, intercepting (key_states, value_states) AFTER conv+norm, BEFORE
+cache.update — the exact semantic sequence keys (bitwise identical to what
+the cache stores for a full-sequence prefill). The patch is pass-through:
+it never modifies the computation, so no invariance gate is needed beyond
+the capture-point audit (the attention math is untouched).
+
+--selftest: CPU random tensors, verifies the SVD statistics implementation
+  reproduces the iid baseline and detects synthetic low-rank structure.
+"""
+import argparse
+import json
+import os
+import sys
+import time
+
+import numpy as np
+import torch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from depthkv_common import (  # noqa: E402
+    NUM_LOOP, NUM_PASSES, LOOP_START, load_native_inkling, log,
+    merge_depth_attention,
+)
+
+
+# ---------------------------------------------------------------
+# analyzer (pure numpy/torch — unit-testable without weights)
+# ---------------------------------------------------------------
+
+def spectrum_stats(trajs):
+    """trajs: torch/numpy array [N, P, C] — N tokens(or token-head samples),
+    P passes, C channels. Returns dict of per-sample stats aggregated.
+    e1 = top singular energy share; cos01/cos12 mean pairwise cosines.
+    """
+    if isinstance(trajs, torch.Tensor):
+        trajs = trajs.detach().float().cpu().numpy()
+    N, P, C = trajs.shape
+    x = trajs.reshape(N * P, C)
+    # per-sample SVD of the PxC matrix
+    e1s, cos01, cos12, res1 = [], [], [], []
+    for i in range(N):
+        M = trajs[i]                       # [P, C]
+        # center NOT — the mean direction is part of the signal (shared component)
+        s = np.linalg.svd(M, compute_uv=False)
+        e = (s ** 2)
+        tot = e.sum()
+        if tot <= 0:
+            continue
+        e1 = float(e[0] / tot)
+        e1s.append(e1)
+        res1.append(1.0 - e1)
+        def cos(a, b):
+            na, nb = np.linalg.norm(a), np.linalg.norm(b)
+            return float(np.dot(a, b) / max(na * nb, 1e-12))
+        cos01.append(cos(M[0], M[1]))
+        cos12.append(cos(M[1], M[2]))
+    return {
+        'n': len(e1s),
+        'e1_mean': float(np.mean(e1s)) if e1s else float('nan'),
+        'e1_p10': float(np.percentile(e1s, 10)) if e1s else float('nan'),
+        'e1_p90': float(np.percentile(e1s, 90)) if e1s else float('nan'),
+        'res1_mean': float(np.mean(res1)) if res1 else float('nan'),
+        'cos01_mean': float(np.mean(cos01)) if cos01 else float('nan'),
+        'cos12_mean': float(np.mean(cos12)) if cos12 else float('nan'),
+    }
+
+
+def axis_spectrum(feats):
+    """Normalized effective rank + top energy share of a covariance spectrum.
+
+    feats: [N, D] float array (N samples over tokens, D components along the
+    measured axis). Mirrors LLA Fig.2: covariance eigenvalues over the axis
+    components, effective rank = (sum ev)^2 / sum(ev^2) normalized by D,
+    e1 = top energy share. Chance calibration for a random isotropic axis of
+    dimension D: eff_rank_norm ~ 1.0, e1 ~ 1/D (+ concentration slack).
+    """
+    if isinstance(feats, torch.Tensor):
+        feats = feats.detach().float().cpu().numpy()
+    N, D = feats.shape
+    if N < 2 * D:
+        return {'eff_rank_norm': float('nan'), 'e1': float('nan'), 'n': int(N), 'd': int(D),
+                'note': 'insufficient samples'}
+    X = feats - feats.mean(axis=0, keepdims=True)
+    cov = (X.T @ X) / max(N - 1, 1)
+    ev = np.linalg.eigvalsh(cov)[::-1]
+    tot = float(ev.sum())
+    if tot <= 0:
+        return {'eff_rank_norm': float('nan'), 'e1': float('nan'), 'n': int(N), 'd': int(D)}
+    p = ev / tot
+    eff = float(1.0 / (p ** 2).sum())          # participation ratio
+    return {'eff_rank_norm': float(eff / D),
+            'e1': float(p[0]),
+            'n': int(N), 'd': int(D)}
+
+
+def selftest():
+    torch.manual_seed(0)
+    np.random.seed(0)
+    failures = []
+
+    def check(name, cond, detail=''):
+        tag = 'PASS' if cond else 'FAIL'
+        log(f'  [{tag}] {name} {detail}')
+        if not cond:
+            failures.append(name)
+
+    log('== selftest 1/3: iid random baseline — e1 must sit near chance (~0.35-0.50, measured ~0.39 for 3x128 iid — discrimination vs low-rank is WIDER than the pre-registered band assumed) ==')
+    rnd = torch.randn(256, 3, 128)
+    st = spectrum_stats(rnd)
+    log(f'  iid: e1_mean={st["e1_mean"]:.3f} cos01={st["cos01_mean"]:.3f}')
+    check('iid e1 in chance band', 0.30 < st['e1_mean'] < 0.52, f'e1={st["e1_mean"]:.3f}')
+    check('iid cosines near 0', abs(st['cos01_mean']) < 0.15, f"cos01={st['cos01_mean']:.3f}")
+
+    log('== selftest 2/3: synthetic low-rank — shared direction + small noise ==')
+    base = torch.randn(256, 1, 128)
+    synth = base + 0.1 * torch.randn(256, 3, 128)
+    st2 = spectrum_stats(synth)
+    log(f'  low-rank: e1_mean={st2["e1_mean"]:.3f} cos01={st2["cos01_mean"]:.3f}')
+    check('low-rank e1 high', st2['e1_mean'] > 0.85, f'e1={st2["e1_mean"]:.3f}')
+    check('low-rank cos high', st2['cos01_mean'] > 0.9, f"cos01={st2['cos01_mean']:.3f}")
+
+    log('== selftest 3/3: orthogonal-pass structure (division-of-labor extreme) ==')
+    ortho = torch.zeros(256, 3, 128)
+    for i in range(256):
+        q, _ = torch.linalg.qr(torch.randn(128, 3))
+        ortho[i] = q.T * 3.0
+    st3 = spectrum_stats(ortho)
+    log(f'  orthogonal: e1_mean={st3["e1_mean"]:.3f}')
+    check('orthogonal e1 low-ish', st3['e1_mean'] < st2['e1_mean'] - 0.2,
+          f"ortho={st3['e1_mean']:.3f} vs lowrank={st2['e1_mean']:.3f}")
+
+    log('== selftest 4/4: axis_spectrum — low-rank axis vs isotropic axis ==')
+    lr = torch.randn(2048, 1) @ torch.randn(1, 8) * 3.0 + 0.05 * torch.randn(2048, 8)
+    iso = torch.randn(2048, 8)
+    sl = axis_spectrum(lr)
+    si = axis_spectrum(iso)
+    log(f'  lowrank axis: eff_rank_norm={sl["eff_rank_norm"]:.3f} e1={sl["e1"]:.3f} | iso: eff_rank_norm={si["eff_rank_norm"]:.3f} e1={si["e1"]:.3f}')
+    check('lowrank axis concentrated', sl['eff_rank_norm'] < 0.3, f'ern={sl["eff_rank_norm"]:.3f}')
+    check('iso axis near full rank', si['eff_rank_norm'] > 0.7, f'ern={si["eff_rank_norm"]:.3f}')
+
+    log('selftest ' + ('FAIL' if failures else 'PASS'))
+    return 1 if failures else 0
+
+
+# ---------------------------------------------------------------
+# capture patch — pass-through, capture-only
+# ---------------------------------------------------------------
+
+class KVCapturePatch:
+    """Wrap loop core layers' self_attn.forward — FULL REIMPLEMENTATION
+    (DepthKVPatch protocol), NOT a capture-then-call-orig wrapper.
+
+    Why: Inkling2LoopShortConvolution mutates conv state INSIDE k_proj
+    (cache.update_conv_state in the conv forward, verified in transformers
+    modeling_inkling2_loop.py). A capture-then-call-original design would run
+    the conv twice and corrupt state — the attention math would no longer be
+    the model's real math. Instead we compute q/k/v once, capture pre-cache
+    (k,v), run cache.update once, and evaluate attention via
+    merge_depth_attention with an EMPTY depth set — proven bitwise identical
+    to HF eager_attention_forward by depthkv_probe selftest 1/5. The forward
+    therefore IS the model's real forward; capture is a pure side channel.
+    """
+
+    def __init__(self, text_model):
+        self.store = {}     # (pass, ll) -> (k[B,KV,T,C] bf16 cpu, v same)
+        self.wrapped = []
+        layers = text_model.layers
+        for ll in range(NUM_LOOP):
+            attn = layers[LOOP_START + ll].self_attn
+            orig = attn.forward
+            counter = {'k': 0}
+
+            def make(orig=orig, counter=counter, ll=ll, attn=attn):
+                patch = self
+
+                def fwd(hidden_states, attention_mask=None, relative_distance=None,
+                        conv_mask=None, cache=None, key_hidden_states=None,
+                        value_hidden_states=None, cache_offset=0, **kwargs):
+                    pass_idx = counter['k'] % NUM_PASSES
+                    counter['k'] += 1
+                    khs = hidden_states if key_hidden_states is None else key_hidden_states
+                    vhs = hidden_states if value_hidden_states is None else value_hidden_states
+                    query_states = attn.q_proj(hidden_states, kwargs['position_ids'])
+                    key_states = attn.k_proj(khs, cache=cache, conv_mask=conv_mask,
+                                             cache_offset=cache_offset, **kwargs)
+                    value_states = attn.v_proj(vhs, cache=cache, conv_mask=conv_mask,
+                                               cache_offset=cache_offset, **kwargs)
+                    patch.store[(pass_idx, ll)] = (
+                        key_states.detach().to(torch.bfloat16).cpu(),
+                        value_states.detach().to(torch.bfloat16).cpu())
+                    if cache is not None:
+                        key_states, value_states = cache.update(
+                            key_states, value_states, attn.layer_idx + cache_offset, kwargs=kwargs)
+                    position_bias = attn.relative_position_bias(
+                        hidden_states, relative_distance, kwargs['position_ids'])
+                    sinks = attn.sink_proj(hidden_states).transpose(1, 2).unsqueeze(-1)
+                    attn_out, _stats = merge_depth_attention(
+                        query_states, key_states, value_states,
+                        attention_mask, attn.scaling, position_bias, sinks,
+                        [], torch.zeros(attn.num_heads, dtype=torch.float32,
+                                        device=query_states.device),
+                        attn.num_key_value_groups)
+                    input_shape = hidden_states.shape[:-1]
+                    attn_out = attn_out.reshape(*input_shape, -1).contiguous()
+                    attn_out = attn.o_proj(attn_out, hidden_states)
+                    return attn_out, None
+                return fwd
+
+            attn.forward = make()
+            self.wrapped.append((attn, orig))
+
+    def reset(self):
+        self.store = {}
+        for attn, _orig in self.wrapped:
+            pass  # counters are per-closure; fresh capture per forward is fine
+            # because reset() is called between independent sequences and each
+            # closure counter restarts modulo NUM_PASSES alignment per forward.
+
+    def close(self):
+        for attn, orig in self.wrapped:
+            attn.forward = orig
+        self.wrapped = []
+
+
+def run_probe(args):
+    t0 = time.time()
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    ckpt_file = None
+    for c in ('model-00001-of-00001.safetensors', 'model.safetensors'):
+        p = os.path.join(args.checkpoint, c)
+        if os.path.exists(p):
+            ckpt_file = p
+            break
+    assert ckpt_file, f'no safetensors in {args.checkpoint}'
+    model, missing, unexpected, expert_bytes = load_native_inkling(
+        ckpt_file, args.checkpoint, device)
+    for p in model.parameters():
+        p.requires_grad_(False)
+    model.eval()
+    inner = model.model if hasattr(model, 'model') else model
+    text_model = getattr(inner, 'language_model', None) or getattr(inner, 'llm', None) or inner
+
+    # probe texts: fixed slice of the train-texts stream (same distribution
+    # the depthkv/loom kernels use — comparable across experiments)
+    texts = []
+    with open(args.data) as f:
+        for i, line in enumerate(f):
+            if i >= args.n_texts * 4:
+                break
+            try:
+                texts.append(json.loads(line)['text'])
+            except Exception:
+                pass
+    texts = texts[:args.n_texts]
+    log(f'probe texts: {len(texts)} x seq{args.seq_len}')
+
+    from transformers import AutoTokenizer
+    tok = AutoTokenizer.from_pretrained(args.checkpoint)
+
+    from transformers import DynamicCache
+    patch = KVCapturePatch(text_model)
+    per_layer = {}   # ll -> list of per-text stat dicts
+    # 2026-12-07 three-axis extension (LLA deepread §4 replication): accumulate
+    # subsampled raw K captures for head-axis and layer-axis spectra. Memory cap:
+    # KV(8) x T/8(60) x C(128) x 2 bytes x 12 layers x 2 passes-sampled x n_texts
+    # ~ 30MB per text at seq 512 — bounded, n_texts small.
+    axis_store = {'k': {}, 'v': {}}   # name -> ll -> list of [pass, KV, n_tok, C] tensors
+    import random as _rnd
+    _rnd.seed(0)
+    with torch.no_grad():
+        for ti, text in enumerate(texts):
+            ids = tok(text, return_tensors='pt').input_ids[:, :args.seq_len].to(device)
+            if ids.shape[1] < 64:
+                continue
+            patch.store = {}
+            cache = DynamicCache(config=model.config)
+            text_model(input_ids=ids, cache=cache, use_cache=True)
+            # analyze: per (pass, ll) we have [B,KV,T,C]; build trajectories per token/head
+            for ll in range(NUM_LOOP):
+                try:
+                    k0, v0 = patch.store[(0, ll)]
+                    k1, v1 = patch.store[(1, ll)]
+                    k2, v2 = patch.store[(2, ll)]
+                    vv0, vv1, vv2 = v0, v1, v2
+                except KeyError:
+                    log(f'WARN: missing capture at ll={ll} — counter desync?')
+                    continue
+                # [B,KV,T,C] -> per (batch,kvhead,token) trajectory [P,C]
+                for name, mats in (('k', (k0, k1, k2)), ('v', (vv0, vv1, vv2))):
+                    B, KV, T, C = mats[0].shape
+                    # subsample tokens for speed: every 8th position past 32
+                    idx = torch.arange(32, T, 8)
+                    trajs = []
+                    for b in range(B):
+                        for h in range(KV):
+                            seqs = [mats[p][b, h].float() for p in range(NUM_PASSES)]  # [T,C] each
+                            tr = torch.stack([s[idx] for s in seqs], dim=1)  # [n_tok, P, C]
+                            trajs.append(tr)
+                    trajs = torch.cat(trajs, dim=0)  # [B*KV*n_tok, P, C]
+                    st = spectrum_stats(trajs)
+                    per_layer.setdefault(ll, {}).setdefault(name, []).append(st)
+            for ll in range(NUM_LOOP):
+                for name in ('k', 'v'):
+                    mats = [patch.store[(p, ll)][0 if name == 'k' else 1] for p in range(NUM_PASSES)]
+                    B, KV, T, C = mats[0].shape
+                    idx = torch.arange(32, T, 8)
+                    for p in (0, NUM_PASSES - 1):
+                        sub = mats[p][:, :, idx, :].float().cpu()   # [B,KV,n_tok,C]
+                        axis_store[name].setdefault(ll, {}).setdefault(p, []).append(sub)
+            log(f'text {ti}: captured {len(patch.store)} (pass,ll) pairs')
+            del cache
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+    patch.close()
+
+    # aggregate per layer
+    report = {'per_layer': {}, 'aggregate': {}}
+    allk, allv = [], []
+    for ll in sorted(per_layer):
+        row = {}
+        for name in ('k', 'v'):
+            sts = per_layer[ll].get(name, [])
+            if not sts:
+                continue
+            agg = {
+                'e1_mean': float(np.mean([s['e1_mean'] for s in sts])),
+                'cos01_mean': float(np.mean([s['cos01_mean'] for s in sts])),
+                'cos12_mean': float(np.mean([s['cos12_mean'] for s in sts])),
+                'res1_mean': float(np.mean([s['res1_mean'] for s in sts])),
+                'n_samples': sum(s['n'] for s in sts),
+            }
+            row[name] = agg
+            (allk if name == 'k' else allv).append(agg['e1_mean'])
+        report['per_layer'][str(ll)] = row
+        log(f"ll{ll}: K e1={row.get('k', {}).get('e1_mean', float('nan')):.3f} "
+            f"V e1={row.get('v', {}).get('e1_mean', float('nan')):.3f} "
+            f"cos01(K)={row.get('k', {}).get('cos01_mean', float('nan')):.3f}")
+
+    e1k = float(np.mean(allk)) if allk else float('nan')
+    e1v = float(np.mean(allv)) if allv else float('nan')
+    e1 = float(np.nanmean([e1k, e1v]))
+    if e1 >= 0.80:
+        verdict = 'PREMISE HOLDS — loop-axis compression lane OPEN (proceed to codec-fitting probe: LLA/LoopVQ)'
+    elif e1 >= 0.65:
+        verdict = 'PARTIAL — compression viable only with residual/hybrid coding (LoopKV-style); weaker lane, measure codec rate-distortion before investing'
+    else:
+        verdict = 'PREMISE FAILS on fixed-3-pass Inkling — cross-loop KV compression lane CLOSES (division-of-labor geometry confirmed at KV level)'
+    report['aggregate'] = {'e1_k': e1k, 'e1_v': e1v, 'e1_mean': e1,
+                           'verdict': verdict,
+                           'chance_band': 'iid 3x128 random e1 ~ 0.39 (selftest-calibrated)'}
+    # ---- three-axis spectra (LLA Fig.2 replication) ----
+    # loop axis: the e1 trajectory stats above ARE the loop-axis measurement.
+    # head axis: per (ll, pass, token) stack the KV heads' vectors -> samples over
+    #   tokens, components over the KV-head axis (grouped as [KV, C] flattened is
+    #   wrong — the axis components are heads, so treat each head's full vector
+    #   as a point in C dims? No: mirroring LLA Fig.2, the head-axis spectrum is
+    #   the covariance over the HEAD index: samples = tokens x channels? The
+    #   paper's operationalization: effective rank of the matrix whose rows are
+    #   indexed by head. Implementable form: X[tok, head*C] reshape per layer,
+    #   covariance over the full head*C dims would measure channel structure
+    #   instead. Correct mirror: for each (tok), the matrix [KV, C]; spectrum of
+    #   the KV-dim covariance aggregated across tokens — i.e. project each token's
+    #   head-vectors onto head-mixing space. Simplest faithful form: concatenate
+    #   per-head mean vectors over tokens -> samples [n_tok, KV*C] would again be
+    #   channel-dominated. We follow the LLA appendix operationalization:
+    #   axis spectrum = eigvalsh of covariance computed AFTER flattening the
+    #   axis into feature dims, samples over tokens: for head axis, features are
+    #   (head, channel) pairs BUT normalized per-head first so channel energy
+    #   can't dominate; the participation-ratio signal then reflects head mixing.
+    axes_report = {}
+    for name in ('k', 'v'):
+        per_ll_head, per_ll_layer = {}, {}
+        # head axis per layer: use pass 0
+        for ll in sorted(axis_store[name]):
+            tens = axis_store[name][ll].get(0, [])
+            if not tens:
+                continue
+            X = torch.cat(tens, dim=0)      # [Btot, KV, n_tok, C]
+            Bt, KV, nt, C = X.shape
+            # per-head unit-normalize then flatten head axis into features
+            Xn = X / X.norm(dim=-1, keepdim=True).clamp_min(1e-9)
+            feats = Xn.permute(0, 2, 1, 3).reshape(-1, KV * C)   # [Btot*nt, KV*C]
+            per_ll_head[ll] = axis_spectrum(feats)
+        # layer axis: per (pass, token-position-index) stack across layers —
+        #   aligned by token index: use per-layer [KV, n_tok, C] means over batch,
+        #   then covariance across layers.
+        for p in (0, NUM_PASSES - 1):
+            layer_feats = []
+            for ll in sorted(axis_store[name]):
+                tens = axis_store[name][ll].get(p, [])
+                if not tens:
+                    continue
+                X = torch.cat(tens, dim=0)         # [Btot,KV,nt,C]
+                layer_feats.append(X.mean(dim=(0, 1)))  # [nt, C]
+            if len(layer_feats) == NUM_LOOP:
+                L = torch.stack(layer_feats, dim=0)    # [NUM_LOOP, nt, C]
+                Ln = L / L.norm(dim=-1, keepdim=True).clamp_min(1e-9)
+                feats = Ln.permute(1, 0, 2).reshape(Ln.shape[1], -1)  # [nt, NUM_LOOP*C]
+                per_ll_layer[p] = axis_spectrum(feats)
+        axes_report[name] = {'head_axis_per_layer': {str(k): v for k, v in per_ll_head.items()},
+                             'layer_axis_per_pass': {str(k): v for k, v in per_ll_layer.items()}}
+    report['three_axis'] = axes_report
+    try:
+        h0 = axes_report['k']['head_axis_per_layer']
+        if h0:
+            ern = [v['eff_rank_norm'] for v in h0.values() if v['eff_rank_norm'] == v['eff_rank_norm']]
+            if ern:
+                log('head-axis eff_rank_norm (K, pass0): mean=%.3f min=%.3f max=%.3f — LLA reference: loop-axis 0.61-0.63 steep, head/layer near full-rank' % (
+                    float(np.mean(ern)), float(np.min(ern)), float(np.max(ern))))
+    except Exception as e:
+        log(f'three-axis summary warn: {str(e)[:80]}')
+    report['wall_min'] = round((time.time() - t0) / 60, 1)
+    log('AGGREGATE: e1(K)=%.3f e1(V)=%.3f -> %s' % (e1k, e1v, verdict))
+    with open(args.out, 'w') as f:
+        json.dump(report, f, indent=2, ensure_ascii=False)
+    log(f'saved {args.out}')
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--selftest', action='store_true')
+    ap.add_argument('--checkpoint', default='/kaggle/input/inkling2-mini-hf')
+    ap.add_argument('--data', default='/kaggle/input/inkling-train-texts/train_texts.jsonl')
+    ap.add_argument('--seq-len', type=int, default=512)
+    ap.add_argument('--n-texts', type=int, default=6)
+    ap.add_argument('--out', default='/kaggle/working/lla_spectrum_probe.json')
+    args = ap.parse_args()
+    if args.selftest:
+        sys.exit(selftest())
+    sys.exit(run_probe(args))
+
+
+if __name__ == '__main__':
+    main()
