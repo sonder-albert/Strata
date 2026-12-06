@@ -114,14 +114,22 @@ L_commit = β · mean over S of || k_e(t) − sg(q_{t,h}) ||²
 
 ### 3.1 两阶段 warmup + gate 开放排程(接口级伪代码)
 
+> **wave73 修订(2026-12-07,v6 数据落地前;依据 `wave73-dsa-recipe-deepdive.md` 的 DSA/NSA/ST-MoE PDF 逐句核验,R1–R9 全表在该文档 §5)**
+> 本节及以下 §3.2/§4 按修订后版本执行;被替换的原表述保留在注释行内以便追溯。
+> 修订要点:(1) warmup 期**存在** dense 参照——router 自己的 dense softmax 分布,detach 后即可作 KL target,原稿"不存在独立 dense 参照"的注释错误;(2) DSA/NSA/MoD 三家工业级硬选择系统全部刻意绕开裸 STE,我们的 phase-2 必须加 selected-set KL,纯 STE 降级为对照臂;(3) Gumbel 噪声 σg0 从 0.5 砍到 0.1(ST-MoE §3.2:jitter 噪声降质量);(4) router 学习率分两阶段(warmup 1e-3 级 → joint 期降约两个数量级,DSA 10⁻³→7.3×10⁻⁶ 直译)。
+
 **为什么是显式排程而不是依赖梯度自发**:预注册 stage-2 输入 8(delta-AttnRes/MHAR 先例)+ DenseFormer+ 教训(硬稀疏模块训练不稳、必须拉长 warmup,扫描注 3)+ 一个 v6 已暴露的结构性死锁——**router 的 task 梯度穿过 gate_inject,gate=0 时 router 无信号;gate 的 escape 又依赖随机梯度噪声**。显式排程把 escape 从噪声中解耦:
 
 ```
 超参(确认轮可调,默认值带依据):
-  W   = 50   # warmup 步数(DSA 两阶段直译,预注册输入 1;DenseFormer+ warmup 教训)
+  W   = 200  # warmup 步数(修订 R1:原稿 50;DSA warmup 1000 步量级,我们数据量小取 200,
+             # 确认轮扫 {50,200,500})
   G   = 20   # gate 开放 ramp 步数,W 的前段内完成
   τ0  = 2.0  # 初始 softmax 温度(探索)
-  σg0 = 0.5  # Gumbel 噪声初始强度(训练期注入,eval 恒为零)
+  σg0 = 0.1  # Gumbel 噪声初始强度(修订 R3:原稿 0.5;ST-MoE §3.2 证据 jitter 降质量,
+             # DSA/NSA 完全无噪声——探索靠温度退火而非噪声)
+  lr_router_warmup = 1e-3   # 修订 R4(原稿未分阶段)
+  lr_router_joint  = 1e-5   # 联合期降约两个数量级(DSA 7.3e-6 直译量级)
 
 λ_open(t)  = clamp(t / G, 0, 1)            # gate 开放系数
 τ(t)       = τ0 → 1.0 线性退火 over warmup
@@ -135,18 +143,47 @@ L_commit = β · mean over S of || k_e(t) − sg(q_{t,h}) ||²
 Phase 1(t < W,dense warmup):
   前向恒为 dense softmax(无硬选择),温度 τ(t),logits 加 Gumbel 噪声 σg(t)
   router 经 λ_open 已开的注入路径接收 task 梯度
-  # 注意:此处不额外加 KL 项——v7 不存在独立于 router 的 dense 参照,
-  # "KL 对齐"的落地语义是 warmup 期用 dense 前向训练 router 本身,
-  # 使 phase 2 硬选择启动时选中实体分布已接近 dense 质量分布(而非随机键下的均匀噪声)
+  # 修订 R1(替换原"无 KL"注释):warmup 期 dense 参照天然存在——router 的 dense
+  # softmax 分布本身。此阶段 router 吃 task 梯度即等价于 DSA warmup 的 dense-align;
+  # 不需要显式 KL 项,dense 前向 + task loss 就是参照系本身
 
 Phase 2(t ≥ W,联合训练):
   topn 臂切硬选择 + STE(公式与 v6 相同:w = sparse.detach() − dense.detach() + dense)
   σg = 0,τ = 1,λ_open = 1
+  # 修订 R2(新增,核心件):router 另吃 selected-set KL——
+  #   L_idx = D_KL( sg[p_dense] ‖ p_router )   只在 top-16 选中集上重归一化后计算
+  # target 为同一前向中 dense softmax 在选中集上的限制分布(detach);
+  # router 输入 detach,router 只吃 KL 不吃 task loss(DSA Eq.4 直译:
+  # 防止 task 梯度把 router 拖向任务相关但选择质量退化的方向)。
+  # STE 降级为 write 端辅助通路,不再是 router 的主梯度来源。
+  # **必须增设对照臂 topn-pure-ste(无 KL,预算形态:与主臂同 screening 轮,
+  # 每判决组合下 arm 数 +1)**:Yin et al. 2019(1903.05662)的
+  # 渐近偏差批评在"冻结实体+STE"设定下无文献误差界,该对照臂是判别
+  # "KL 必要"vs"STE 够用"的唯一实验证据,缺失则 negative 结果无法归因。
 ```
 
 与 zero-gated 注入的交互顺序:**λ_open 排程在外,gate_inject 训练在内**——λ_open 是 loss 无关的确定性系数(不参与 autograd),gate_inject 仍是自由参数。λ_open 完成 ramp 后机制退化为 v6 形态 + 已预热的 router,因此 warmup 不改变机制的稳态语义,只改变到达稳态的路径。
 
 ### 3.2 load-balancing aux loss:降级为可选小系数正则
+
+> **wave73 修订 R5:本节整条 aux loss 方案作废替换。** aux-loss-free bias 更新(DeepSeek 2408.15664 Algorithm 1 + 2412.19437 Eq.16)取代 Switch 式 `L_aux` 成为唯一二线防坍缩手段;α=0.01 的启用路径删除。理由:两家 DeepSeek 工业系统均在 aux loss 与质量间测得负相关并转向无 aux 设计;偏差项只进 top-N 选择、不进加权值,因此不污染实体检索的内容寻址语义。
+
+**修订后方案:bias 更新(二线,温度重启无效时启用)**
+
+```
+每实体维护标量偏置 b_i(只加进 router logits 用于 top-N 选择,不进入加权权重——
+选择受偏置影响,读取权重仍是纯净的内容相似度)
+eval 边界更新:
+  e_i = 实体 i 被选频率 − 均值频率(超载为正)
+  b_i −= u · sign(e_i)      # u = 1e-3(2412.19437 γ=0.001 直译)
+  # sign 版而非比例版:避免频率噪声直接放大成 logits 抖动
+监控量 MaxVio = max_i(被选频率)/(均值频率) 作为触发与复原依据(§4)
+```
+
+~~原稿(作废,留档):预注册输入 2 原样写入 `L_aux = N·Σf_i·P_i`(Fedus 2022)……~~
+原论证中仍成立的部分保留:实体检索语境下实体无容量约束,均匀化压力与深度轴路由自发集中化证据反向拉扯——这正是 aux-loss-free(只压极端不均,不强迫均匀)比 Switch aux(目标即均匀)更适配本场景的机理原因。
+
+## [留档] 原 §3.2 全文
 
 预注册输入 2 原样写入 `L_aux = N·Σf_i·P_i`(Fedus 2022);wave70 修正(wave70 Q3,证据:MoD 深度轴硬路由无 aux loss 也训稳,router 为标量打分+容量约束):
 
@@ -178,6 +215,14 @@ STE 锁死的因果链(wave70 Q3):router 过自信 → 选择分布熵坍缩 →
 ---
 
 ## 4. 坍缩防护与监控埋点
+
+> **wave73 修订 R7(监控增强)**:在既有熵监控之外增加两项——
+> (1) **MaxVio**(被选频率最大值/均值,Loss-Free Balancing 2408.15664 §4.1 的量),bias 更新(§3.2 修订版)的触发与复原依据;
+> (2) **per-token 选中实体的 pass 分布直方图**(pass-1/2/3 实体各占多少)——这是"深度/pass 轴路由自发集中化"是否在我们架构上复现的采集口,mHC ~2 有效流先例(2609.05309)的对应证据;若集中化出现,它同时是部署形态(减小 N/裁剪实体表)的输入。
+
+> **wave73 修订 R8(判决解读必备引证)**:**2607.14427 是 looped 架构上学习型 per-token 路由的已发表失败先例**,任何 v7 negative 判决的解读节必须引用并对照——若我们的失败模式与其同型(路由未激活/退化),说明这是 looped 架构的系统性难点而非我们实现缺陷;若 bias/KL 改造后仍 negative 且模式同型,顺承证据链闭合,机制应降级而非再加补丁。
+
+> **wave73 修订 R9(新颖性措辞纪律)**:对外写作(报告/HF/论文)的新颖性 claim 必须三轴同现——"cross-(layer, pass, head) exact-entity retrieval with hard top-N selection"。单独说 "depth-axis routing" 或 "cross-layer reuse" 均已被占:MoDA(2603.15619)占了跨层 depth attention 概念(稠密无路由),MLI(2611.03768)占了跨层复用 top-k 选择(推理期、无学习——注意 MLI 的冗余性实测同时是我们动机的强佐证,引用时应双面使用)。
 
 ### 4.1 训练期不变量
 
