@@ -9359,3 +9359,37 @@ merged-verify 路径把 taps_out 接到 verrow dump 同款 JSONL 落盘,工程�
 **补充 loom v6 状态**:kernel.py 本地重建验证通过——五个 payload(含新的
 run_loom_singleproc/sparrow_ndim)gzip 解压后与本地逐字节一致,v5 subprocess 循环已确认
 不在嵌入的 run.py 中。push_watchdog_v6(screen loomv6push)配额窗口检测已武装。
+
+## 2026-12-06 21:00 — ★run14 math500 判决:termination 修复确认,H1+H3 双过;verbosity 成本是下一战场
+
+canonical math500(n500,cov 1.0,temp0.6+chat0.9,同口径全家可比):
+
+| 指标 | run11-step16 | run13-step16 | **run14-hardpool-step16** | run10-step16(发布候选) |
+|---|---|---|---|---|
+| acc | 79.6% | 85.8% | **94.4%** | 94.4% |
+| L5 acc | 塌方 | 67.9% | **85.8%**(+17.9pp vs run13) | 85.8% |
+| ntok 中位 | — | 243 | 274 | 217 |
+| cap-hit | — | — | **0/500**(max 1970) | 0/500 |
+
+**判读树裁决(预注册 research/run14-preregistration.md)**:
+- H1 acc≥90%:**PASS**(94.4,平 run10-step16 系列最佳)
+- H3 L5≥75%:**PASS**(85.8,塌方区完全修复)
+- H2 ntok 中位≤200:**FAIL**(274,超 37%)
+- H5 gsm8k strict 95.3% PASS(系列最高);H6 loopstress 0/24 PASS(think_tok 中位 502 偏长)
+- 落点:**H1+H3 双过 → termination 修复路线确认**;H2 不过 → run15 候选 = ntok-aware advantage shaping(预注册原文分支)
+
+**verbosity 解剖(比 H2 表面数字更有信息量)**:
+- 正确题 ntok 中位 252 vs **错误题 1152**——冗长几乎全部集中在做不出的题上磨;
+  不是全面通胀,是"无果研磨"型浪费。数学上这是 termination 病理的降级形态:
+  从"永不停止"(run11 时代 cap-hit)退化为"最终会停但停太晚"。
+- 对 run15 设计的直接输入:ntok-aware shaping 的惩罚面应瞄准**错误轨迹的长度**
+  (correct 轨迹长思考必须免罚,否则牺牲的就是 H1 本身)。GRPO advantage 里
+  wrong-but-long 已经天然拿 0,shaping 要加的是"同样是 0,长的更负"的序关系——
+  这与纯结果奖励不冲突,是组内序细化。
+
+**发布候选裁决**:run10-step16 维持(同 acc、ntok 少 21%、ifeval 系已验证);run14
+不入谱系发布位,但其配方(难池暴露+纯结果奖励)确认为 termination 修复的正确训练机制,
+run15 在此基础上加 shaping。run14 checkpoint 保留作 run15 起点候选(也可从 run11-step16
+重训——析因链连续性决策留给 run15 预注册)。
+
+**H4 ifeval 待补**:resume 腿 20:58 起跑(241/541 已有进度),落地后补档。
