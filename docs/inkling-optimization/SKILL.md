@@ -9184,3 +9184,34 @@ QUEUED 中)。
 coverage_of 加 .jsonl 行数统计分支 → evalorch9 重启,run14-gsm8k 腿立即开跑。
 注意 anatomy 重采腿覆盖过原始文件的事实在 12:50 条目已标注,现数据为第三次采样
 (同 protocol,失败模式稳定性已在两次采样间交叉验证:4gram 信号一致)。
+
+## 2026-12-06 19:50 — arXiv 12月批收割:LoopAhead(2611.40037)+ Speculative Loop(2612.00989)
+
+**LoopAhead**(武大,training-free,SGLang,有代码 github.com/whucs21Mzy/loopahead):
+looped transformer 自投机框架,六个 looped checkpoint 上 greedy 加速 **3.75-7.97×**
+(对照 LoopSpec 2.94-7.09×、WFD、RACER、NGRAM、SSSD 全赢)。核心机制:
+1. **多尺度早退读出**:q1/q2 浅层 loop 出口 logits(Huginn: 第 4/12 次迭代后读出,
+   final 在 32 次后)——loop 模型的中间迭代天然产出可用 logits,无需训练
+2. **online draft automaton**:验证未完成时就先把 first-stage top-k 预测编进草稿树,
+   树随验证进展动态修正(verification-aware tree update)
+3. **block wavefront pipeline**:浅层验证选出的序列状态一起推进剩余 loop,草稿与
+   验证流水线重叠——**这正是 CB server v2 设计里 merged verify 的激进版**
+4. 树预算:8 nodes/depth6(Ouro/Huginn)或 16/12,batch-invariant deterministic kernels
+
+**对 Inkling 的适配评估**:
+- Inkling 是 prelude+3-pass core+coda,比 Huginn 32 次迭代浅得多,早退收益空间小,
+  但 **pass1/pass2 出口 logits 的 draft 价值可直接测量**(我们已有 depth-tap 基础设施)
+- 与 dspark/DFlash2 的关系:**训练免费 vs 训练对齐的两条路线**——LoopAhead 路线
+  零训练成本,且 draft 质量随 loop 深度自然分级;dflash 接受率低的痛点(社区抱怨)
+  或许不是对齐问题而是**自投机本来就够用**
+- Metal 落地障碍:tree verification 需要 batch tree attention kernel,我们目前只有
+  linear chain verify——wavefront/block 编排可以借鉴,树结构留到 kernel 就绪后
+- **下一步(不依赖 GPU)**:读 LoopAhead 的 readout/automaton 实现,评估 pass1 出口
+  logits 在 Inkling 上的 draft 质量(离线静态分析:现有 tapdump 数据可算 pass1-argmax
+  与 final-argmax 的一致率——这是零成本 GO/NO-GO 测量)
+
+**Speculative Loop**(2612.00989):draft depth 经验分析,vLLM 上 1.83-1.93×,给出
+draft-state 复用的充分条件。作为 LoopAhead 的 baseline 参照价值大于直接价值。
+
+其它新条目(仅登记不动工):LoopD 已在前批收割;LoopDrive/BiLoopFormer/IGGLoop
+是 vision/驾驶领域;Mixture of Looped Modalities 多模态。
