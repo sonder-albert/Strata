@@ -42,7 +42,7 @@ The report is useful because upstream `docs/TEST_REQUESTS.md` actively lacks rar
 | Prompt | 4K/16K/32K prompt tok/s where memory permits | `PENDING` |
 | Long context | needle R1-R4 style checks at 4K/32K/128K if feasible | `PENDING` |
 | Sampling quality | MT-Bench/Arena-hard subset or equivalent | `PENDING` |
-| Quality canary | GSM8K/MATH-500 subset top-1 consistency for changed inference paths | `PENDING` |
+| Quality canary | GSM8K/MATH-500 subset top-1 consistency for changed inference paths | **MEASURED 2026-12-04/05** (run10-format-step16-sq10repack: MMLU 0.868 n=500; MATH-500 0.944 n=500 cov 1.0; HumanEval pass@1 0.866 142/164 — see §3.3) |
 | Failure evidence | failed/cancelled requests, memory pressure, swap, throttling | **partial** (near-tie + costscan divergences analyzed, see §3.2) |
 
 ### 3.1 Prior measurements (2026-11-28, pre-serve-stack, provenance-staged)
@@ -176,3 +176,20 @@ Limits:
 2. ~~Sampled-spec real-device A/B~~ — LANDED 2026-12-07 (§3.2).
 3. D-cut interaction with sampled chains is unresolved; do not present combined results as production-ready.
 4. Exact CI notification cause is only partly resolved: historical `cancelled` checks appear to be concurrency supersession, while the newest pushes currently have zero check-runs recorded; this must be stated accurately rather than blamed on title prefix.
+
+### 3.3 Canonical quality canaries (run10-format-step16-sq10repack, canonical eval protocol)
+
+Measured through the serialized GPU eval pipeline before the mainstream5 sweep;
+these are the canary baselines the CB-server activation gates must not regress:
+
+| Bench | Result | n | Coverage | Artifact |
+|---|---|---|---|---|
+| MMLU canonical (chat 0.9, reasoning) | **0.868** | 500 | full (noparse counted) | `/tmp/mmlu_run10-format-step16-sq10repack_n500.json` |
+| MATH-500 canonical | **0.944** | 500 | 1.0 | `/tmp/math500_run10-format-step16-sq10repack.json` |
+| HumanEval canonical | **pass@1 0.866** (142/164) | 164 | full | `/tmp/humaneval_run10-format-step16-sq10repack.json` |
+
+Reference point for the termination-attractor problem: the unbound-v3 pack on the
+same MMLU protocol scored 0.762 with **cap_hit 108/500** — over a fifth of its rows
+truncated at the generation cap. run10-format-step16's 0.868 with 0 cap hits is the
+evidence that RL termination shaping (not base capability) is what the mainstream5
+sweep is stress-testing on longer-horizon benches (BFCL/GPQA/LCB/MT-Bench/RULER).
