@@ -193,3 +193,22 @@ same MMLU protocol scored 0.762 with **cap_hit 108/500** — over a fifth of its
 truncated at the generation cap. run10-format-step16's 0.868 with 0 cap hits is the
 evidence that RL termination shaping (not base capability) is what the mainstream5
 sweep is stress-testing on longer-horizon benches (BFCL/GPQA/LCB/MT-Bench/RULER).
+
+### 3.4 Mainstream sweep leg 1 — BFCL v4 AST (2026-12-07, run10-format-step16-sq10repack)
+
+Tool-calling correctness on the canonical protocol (chat-template effort 0.9, temp 0.6,
+parallel-4 production serve configuration, coverage 1.000, 2382s wall):
+
+| Metric | Value |
+|---|---|
+| Overall accuracy | **0.7917** (475/600) |
+| multiple (multi-function select) | 0.800 (160/200) |
+| simple_python | 0.787 (315/400) |
+| undecodable output | 93/600 (15.5%) — dominant failure class, parse-side not capability |
+| wrong_call | 32/600 (5.3%) |
+| not_run | 0 |
+
+Reading: the failure mass is concentrated in undecodable outputs (malformed JSON/AST)
+rather than wrong-function selection — consistent with the termination/formatting
+shaping being the binding constraint, not tool semantics. Remaining legs (MT-Bench,
+GPQA, LCB, RULER-4K) land in this section as they complete.
