@@ -10000,3 +10000,26 @@ d2_gate(调度层微批填隙)移植评估立项合法。注意 3.3% 的上限�
 2. **prefill 净税真实存在(Tq128_E864:+69%)**:naive 实现下 sparse 比 dense 还贵(topk 选择+gather 的 launch 链比一次稠密 GEMM 长)——**稀疏的经济性只能靠融合 kernel(score+topk+gather 单 kernel)实现,naive 组合数学上是负收益**。floor(dense-scan+16-行 gather 无 topk 选择)在 E864 反而比 dense 便宜(-22μs),说明 gather 本身不亏、亏的是选择逻辑——融合 kernel 的设计目标因此明确:消除选择阶段 launch,保留 gather 结构。
 3. 对 v7 设计的约束更新:训练期(MLX/PyTorch naive 组合)按 +30-70% prefill 开销预算;推理期价值假设不变(decode 豁免)。**不得用 naive 实现的 prefill 数字论证稀疏无效**——那是实现税不是架构税。
 4. 附带:spec-cost-table 拟合已落地(R²=0.943,n=567):merged verify 成本 = 25.6ms 固定 + 13.2ms×rows + 11.7ms×nspec + 14.6ms×pf_rows。per_row 13.2ms 与 costscan solo 14.7ms 互证,这个成本模型可直接进 CurveK 先验与 cb-server v2 调度器。
+
+## 2026-12-07 05:25 — CurveK/在线深度自适应方向终审 CLOSED(零 GPU 成本,生产 verrow 反演)
+
+wave71 的 CurveK ADAPT 判决落地前先做了理论天花板核算——**这条路径根本不需要烧卡**。
+数据:`/tmp/pspec_base.verrow.jsonl`(生产 parallel=4 merged verify 真实流量,2276 verify 行,
+1018 条重建链)+ 今晨 spec-cost-table 拟合成本模型(25.6ms 固定 + 13.2ms/row + 11.7ms/nspec,R²=0.943)。
+
+**survival 分析(conditional acceptance,修正删节偏差)**:
+i=0: 0.731(n=1018) → i=1: 0.105(n=638) → i=2: 0.672(n=67) → i=3: 0.800(n=45)。
+注意 i=1 的 0.105 是真实的深链断崖——生产流量上第二个草稿 token 九成被拒。
+期望收益:E[tok|k=1]=1.73,E[tok|k=7]=1.90——深度从 1 加到 7 只多 10% token。
+
+**吞吐核算(成本模型代入)**:
+k=1: 27.2 tok/s 等效(1.00x);k=2: 20.4(0.75x);k=7: 8.9(0.33x)。
+**per-cycle oracle(每链独立选最优 k,任何自适应政策的理论上界): 仅 28.25 vs k=1 的 27.17 = +4.0%。**
+
+**判决:CurveK 及一切"在线 draft-length 自适应"方向在 Inkling parallel serving 上 CLOSED。**
+三层理由:(1) oracle 上限 +4% 不抵实现复杂度;(2) q37 EMAK 先例(并行正确性交互+更慢)
+与 dcut 终审(-7.7%)是同族失败的两次重复,不是偶然;(3) i=1 接受率 0.105 的结构性断崖
+意味着该治的是 **draft 第二步对齐**(训练侧 dspark v2/v3 蒸馏已在管线)而不是调度侧选 k。
+wave71 ADAPT 判决按本证据正式降级为 CLOSED;tier 静态表(4,4,2,1)在非自适应类里已接近最优,
+唯一残余改进是 verify_row_cap 的 budget sharing(已在)。**研究方法教训:成本模型+真实分布
+的零卡天花板核算应先于任何"在线自适应"实现——这次省下的至少 2 引擎工作日+1 轮 A/B。**
