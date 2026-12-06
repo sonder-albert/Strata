@@ -9453,9 +9453,9 @@ run14 的教训(快照漂移)在管道层的应用。
 
 ---
 
-## 2026-12-06 (晚) wave60 文献扫描 — 12-04..12-06 新到论文
+## 2026-12-06 (晚) wave65 文献扫描 — 12-04..12-06 新到论文
 
-扫描方法:arXiv listing `looped transformer`/`recurrent depth`/`cross-head attention` 按提交日期,一手摘要落盘 `research/wave60-sources/`,完整判决在 `research/wave60-survey.md`。
+扫描方法:arXiv listing `looped transformer`/`recurrent depth`/`cross-head attention` 按提交日期,一手摘要落盘 `research/wave60-sources/`,完整判决在 `research/wave65-survey-2026-12-06.md`。
 
 **判决汇总**(扫描前先对照已 settle 清单过滤):
 - **2611.40948 "What Survives a Loop?"** — 深度历史读取 vs 加法残差,4-pass 训练同规模对比:encoder +10.23pp / decoder +0.96pp。收敛证据:loom headattn 臂正是该机制族的 head 级泛化;decoder 增益小符合"跨 pass 读比 pass 内读更重要"的因果 decode 约束。登记为 loom 判决报告的独立旁证,**不改计划**
