@@ -10396,3 +10396,36 @@ output 层——不是训练有素的预测映射,offset 分支起点有效性�
 串行深度是否值得"成真问题(FLM 方向立项有据);厚则 Inkling 未到深度收益递减区,FLM 线关闭。
 与既有 pass-exit probe 不重复:那个测 readout agreement(1.1%),这个测困惑度边际信息。
 若训练线重启:progressive loss 递进权重 w_l=2l/(L(L+1)) 必须继承(8/8 设置优于均匀)。
+
+## 2026-12-07 14:00 — Kaggle 配额燃烧验尸:四条 run 全灭,教训三条,12-12 发射清单确认
+
+周配额实测 `time_used` 140639s / `total_time_allowed` 108000s(30h)——**超额燃烧 30%**,
+刷新时间 2026-12-12 00:00 UTC(台北 08:00,API `quotaRefreshTime` 一手确认)。
+四条 run 的死因分布:
+
+1. **loomsidecar v5(6.1h)**:base 臂 100 步跑完(loss 2.6089→2.3836, salvageable 参考),
+   lora 臂 rc=2 死亡——死因即已修复的复合投影发现 bug;v6 已修并重排队。
+2. **depthkv-adapt(零 GPU 消耗)**:**kernel 类型死锁**——该 slug 历史上是 notebook 类型,
+   后续以 script 元数据推送的版本被平台当 notebook 执行,nbconvert 解析 Python 源
+   0 步死亡(NotJSONError,7.4s)。v7 改正:**全新 slug `inkling-depthkv-adapt-v2` +
+   script 元数据**,绕开类型继承。教训:**换 slug 才能换 kernel_type,老 slug 的类型
+   是永久性的**。
+3. **engram-graft(5.3h,12-05 已验尸)**:31.6GB fp16 tables 流式下载烧光 session,
+   训练零步;车道冻结至 tables 上 Kaggle dataset(20GB/dataset 上限,需分卷)。
+4. **dspark-distill-v2(ERROR,产物存在)**:`distill_windows.npz` 7.9GB 训练窗口数据
+   在产物里——draft 对齐阶段的原料没有死,只是 run 本身失败;正在收割(screen dspfetch)。
+
+**12-12 发射清单(全部 blob 级验证通过,selftest 全绿)**:
+| kernel | slug | 内容 | 状态 |
+|---|---|---|---|
+| loom v6 | inkling-loomsidecar-adapt | lora 修复+单进程六臂 250 步 | blob 验证 OK |
+| depthkv v7 | inkling-depthkv-adapt-v2(新 slug) | C 臂 adapt | blob 验证 OK |
+| lla-probe | inkling-lla-spectrum-probe | loop/head/layer 三轴谱+prototype R²+**DLA 双臂**+**pass-margin** | blob 验证 OK |
+
+并发上限 2 槽:loom v6 与 depthkv v7 先撞线,lla-probe 排第三(watchdog 重试机制兜底)。
+TPU 配额(72000s)完全未用——torch_xla 移植成本未评估,记为候选车道。
+
+**Tinker 车道状态回答**(用户问"tinker 利用起来了吗"):**已充分利用且已到顶**——
+prime-prod 30 步生产 run 已完成(step30 adapter 已落地+SQ10 repack+canonical eval),
+run13/14/15 三代配方迭代完毕,run15-wronglong 在主流 bench 上输给 run10(bfcl/gpqa 报告)。
+Tinker 的剩余价值在 draft/对齐阶段的配方修正后再启用,当前无未消耗的 Tinker 任务。
