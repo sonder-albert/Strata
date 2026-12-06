@@ -124,3 +124,16 @@ LoRA 折叠后推理零成本;headattn-topn 有非零但很小的成本(16 实�
 3. 成本:每 headattn 臂 +3 次 forward(~1-2 min T4),v6 预算内。
 
 kernel.py 已从 payload 重建(62KB);watchdog 点火时还会再重建一次(快照漂移纪律双保险)。
+
+---
+
+## 八、wave68 扫描结论并入(2026-12-07,数据落地前;不改判决数学,更新 stage-2 输入与解读约束)
+
+来源:`research/crosshead-vertical-attention-scan.md`(含 MCM/MCPA 精读补证)。
+
+**新颖性更新**:dense headattn 臂下修为 **LoFormer(2605.21646)近缘变体**——四点差异(per-head reader 分辨率、内容派生键、looped-pass 注册表、post-hoc 形态)。headattn-topn 与 looped-pass 注册表维持零命中。组合置信度 ~90%。LoFormer-L 正面结果=dense 臂外部阳性对照。
+
+**stage-2 设计输入追加(优先级插入第 4 条之前)**:
+
+4a. **键更新频率/EMA 系数扫描子实验**(LoFormer-D 死因驱动):LoFormer-D 的 token-dependent keys 使垂直 routing 失败——内容相关键在深度轴引入路由自举不稳定。stage-2 的可训练写端不得默认"键随梯度自由更新";必须扫描:EMA 系数 {0.9, 0.99, 0.999} × 键更新频率 {每步, 每 10 步, 每 100 步},并把"键冻结+值训练"作为对照臂。LoFormer-D 写入 related work 失败案例分析。
+4b. **sparse-free 出口的双重归因纪律**:若 dense≫topn,先查 dense 臂 diversity 探针 top5_share——dense 本身已高度集中(top5_share>0.5)而 topn 仍输,归因指向 STE 梯度失配而非长尾信息;dense 分布均匀而 topn 输,才是长尾实体携带真信息的证据。CARE(2605.20223)报告 dense 跨层 attention 权重坍缩到 1-2 层、与 mHC ~2 有效流互证——**深度轴路由自发集中化是三条独立证据同向的先验**,topn parity 时部署形态直接锁 sparse。
