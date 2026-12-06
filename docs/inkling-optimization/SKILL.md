@@ -9754,3 +9754,12 @@ loom-headattn-preregistration.md 第六节,仅判决触发后启用。
 3. **必须 preempt MoH/SwitchHead 混淆**:它们的 top-k 选的是 compute(谁激活),我们选的是 memory/communication(谁听谁说)——headattn-topn 的实体全部已算完,选择只影响路由不影响激活。审稿回应标准化。
 
 其余划界入库件:Talking-Heads 混的是单层 logits("往哪看"),我们混跨层输出实体("谁说了什么")——不同物种,一句对比即可;Loom 实体集 ≈ {attention head 输出}⊕{FFNM 支路},FFN 主体输出非实体(与我们一致);Merullo 2024 的跨层 head 通信回路可解释性证据是**动机证据**非竞争者;Mixture-of-Depths 证明深度轴硬路由+STE 可训(existence proof),负载均衡教训入 stage-2 配方。
+
+## 2026-12-07 00:15 — wave68 补证:MCM/MCPA 清算 + LoFormer 真最近邻(scan 文件已追加,置信度上修 ~90%)
+
+**假想敌清算**:MCPA(2603.11711)是纯可解释性方法非架构;memory-compression-head(2605.19874)是 token 轴 KV 压缩正交;"head 输出写外部 memory + top-k 检索"的想象最近邻**不存在**——除 LoFormer。
+
+**LoFormer(2605.21646)= dense headattn 臂的真正最近邻**:文献首个 (layer,head) 粒度、以 head 输出为值的垂直检索。四点差异:(a) 其键是 layer-static 可学习参数不派生自实体内容,我们是内容函数;(b) 其 reader 是每层共享旁路,我们 per-(token,query-head) 细一个 head 维;(c) 标准深度无 pass 维;(d) train-from-scratch 非 post-hoc。**LoFormer-L 正面结果 = dense 臂的外部阳性对照**。
+**LoFormer-D 警示**:token-dependent keys 使垂直 routing 失败——打击对象是 stage-2 可训练写端(第二个独立死因假说),stage-1 冻结随机键反而接近赢家形态。stage-2 配方加"键更新频率/EMA 系数扫描"子实验。
+
+**规则 B 新增约束**(数据落地前):(i) sparse-free 出口先验上修——CARE 报告 dense 跨层 attention 权重坍缩到 1-2 层,与 mHC ~2 有效流互证;若 dense≫topn 需双重归因,先查 dense 臂 diversity 探针 top5_share(dense 本身高度集中而 topn 仍输 → 梯度失配而非长尾信息);(ii) 组合置信度 85-90%→~90%,残存风险=全文不可达(arXiv 镜像对 2605.x ID 张冠李戴,写作阶段需在可通机器补真全文)+非英文文献未覆盖。

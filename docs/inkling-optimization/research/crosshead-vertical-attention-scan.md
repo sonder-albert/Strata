@@ -105,3 +105,49 @@ DWAtt(分类设定,小);FoundationaLM 的 AttnRes/BlockAttnRes:每个下游层�
 ### 附:检索覆盖记录(备查)
 
 检索轴:(a) vertical/inter-layer/cross-layer/depth-wise attention;(b) talking-heads/head-mixing/head-interaction/MoH;(c) Loom 2611.30634 全文;(d) recurrent/looped depth + sparse routing;(e) DSA/NSA top-k 非 token 轴迁移;(f) cross-pass attention over head outputs(零命中,查询本身确认无人区)。检索日期 2026-12-06。arXiv 全文获取仅 Loom 一篇(经镜像);其余为官方摘要+二级引用核验。
+
+
+---
+
+## MCM/MCPA 精读补证(2026-12-06,follow-up)
+
+**核实深度声明(必须先读)**:arXiv 主站对本机 GET 不通,镜像(cnoctave/alphaxiv)对 2605.x 新 ID 返回**张冠李戴**的错误 PDF(2605.21646 返回的是一篇 xAI 原型解释论文,2605.20223 返回的是 latent-action 论文)——全文精读**物理不可达**。以下结论基于多轮独立措辞的摘要/章节级 snippet 交叉验证(至少 3 个独立检索词命中同一架构描述),对四个二元问题足够,但**细粒度训练细节(如 LoFormer-D 失败归因)按摘要级证据对待**。若 v6 进入写作阶段,应在可通 arXiv 的机器上补一次真全文核对。
+
+### 0. 原 flag 的清算:MCM/MCPA 是什么
+
+- **MCPA (2603.11711) 确认为纯可解释性方法**(multi-heads composite attention propagation,注意力传播分解),不是架构,无检索机制——原扫描表中的"第二近"条目对它高估,降级为**无关**。
+- **memory-compression-head (2605.19874)** 确认为 token 轴 KV cache 压缩(MoE 式 head 选择用于压缩比分配),**正交**。
+- "head 输出写入外部 memory 槽 + top-k 检索"这一想象中的最近邻**在检索中不存在实体**:多轮检索均未命中任何把上游 head 输出当作内容可寻址实体检索的架构——除下述 LoFormer。原注 8a 的扣分前提部分解除。
+
+### 1. LoFormer (arXiv 2605.21646) —— 真正的最近邻,比原扫描承认的更近
+
+四个问题的精确回答:
+
+**(1) 键空间与我们的实体注册表是否语义等价?——部分等价,三个 decisive 差异。**
+等价的部分:实体单位确为 **(layer, head) 粒度的 attention head 输出**(K^l_h, V^l_h 按层按头),值 V^l_h = W_vl·x^l_h 是上游 head 输出的线性投影——**这是文献中第一个"跨层、head 粒度、以 head 输出为值"的垂直检索机制**,粒度上比 Loom(压缩进 dk 槽)更接近我们的精确实体注册表。
+差异 a:**键是 layer-static 可学习参数,不从实体内容派生**(LoFormer-L/CAQ);我们 stage-1 的键虽是随机投影+detach,但仍是**实体内容的函数**。LoFormer 的内容依赖性只走 query 侧(q^l_t per-token)。
+差异 b:**垂直检索的 reader 是每层一个共享 GAU/CAU 旁路**(输出切分给本层各 head),不是每个下游 head 独立检索——我们是 per-(token, query-head) 检索,选择分辨率细一个 head 维。
+差异 c:标准深度,无 pass 维;train-from-scratch 一体化,非 post-hoc adapter。
+
+**(2) 硬 top-k + STE?——否,两臂都没有。**
+LoFormer-L/CAQ 是**全 dense soft** 垂直 attention(对所有上游 layer-head 实体);LoFormer-D 的稀疏是**轴对齐静态二值 mask**(非学习、非内容相关、无 STE)。因此"学习的硬 top-N 实体选择"在他们的框架内不存在——**对 headattn-topn 新颖性零威胁**。
+
+**(3) looped/recurrent?——否,标准深度 decoder-only。**
+
+**(4) dense vs sparse 沿深度轴的经验证据?——有,且方向微妙。**
+- LoFormer-L(dense soft,static keys)**有效**:垂直增益 + 参数减少,且几乎免费共享 KV cache。
+- LoFormer-D(token 依赖键)**失败/复杂化**:作者自己报告 token-dependent keys 使垂直 routing 复杂化、效果变差——**这是"内容相关键沿深度轴"的第一个负面数据点**。注意它的打击对象是我们的 **stage-2 可训练写端**,不是 stage-1:stage-1 的冻结随机键反而更接近赢家 LoFormer-L 的 static-keys 形态。这把预注册"随机写端混淆"的不对称性又往回拉了一格(与正文中 Loom qm/km ablation 的约束方向相反,见下条权衡)。
+
+### 2. CARE (arXiv 2605.20223) —— 层粒度 dense 垂直重组,距离更远但证据有用
+
+层粒度(非 head),dense soft,layer-static 查询,标准深度。关键经验发现:**dense 跨层 attention 的权重训练后坍缩到 1-2 层**(且对参数扰动的敏感度低于删除深层)——dense 深度轴混合**自发稀疏化/退化**的独立证据,与 mHC"实际只用 ~2 有效流"互证,**支持 top-N-cheap 假设**(规则 B 的 sparse-free 出口先验上修)。CARE 本身对新颖性无威胁(粒度更粗、无稀疏、无 per-token 内容键)。
+
+### 3. 判决修订
+
+- **dense headattn 单臂**:新颖性从"Loom 假设不行却未测的对照"**下修**为"LoFormer-L 的近缘变体"——差异剩 per-head reader 分辨率、内容派生键、looped-pass 注册表、post-hoc adapter 形态四点。写作必须同时 position against Loom **和 LoFormer**;好消息是 LoFormer-L 的正面结果构成 dense 臂的**外部阳性对照**(head 粒度垂直检索在标准深度已验证有用)。
+- **headattn-topn**:**零命中维持,且排除范围扩大**——本轮把"外部 memory 槽 + top-k 检索"这一最后疑点清空,top-N 实体检索沿深度轴在全文献确认无人区。
+- **looped-pass 实体注册表**:无人区维持。
+- **组合新颖性置信度:85-90% → 约 90%**(上修)。上修原因:原扣分项(MCM/MCPA 假想敌)清算后不存在;top-N 与 looped-pass 两个最强新颖性支柱的排除证据更全。残存 10% 风险全部来自:全文不可达的核实深度 + 非英文文献未覆盖。
+- **但对 v6 规则 B 的解读增加两条新约束**:
+  (i) **sparse-free 出口的先验上修**:CARE 的 dense 坍缩到 1-2 层 + mHC ~2 有效流 + LoFormer 无稀疏需求——若 topn ≈ dense,与三条独立证据同向,可放心锁部署形态;若 dense ≫ topn,现在需要**双重归因**:除预注册已有的 STE 梯度失配/熵坍缩外,加上"垂直检索本身倾向于集中化,top-16 可能不是瓶颈而是过度宽松"——应查 diversity 探针里 dense 臂的 top5_share,若 dense 本身就高度集中而 topn 仍输,归因指向梯度失配而非长尾信息。
+  (ii) **stage-2 可训练写端的警示升级**:LoFormer-D 的 token-dependent-keys 失败是除梯度失配外的第二个独立死因假说(内容相关键在深度轴上引入路由自举不稳定);stage-2 的 VQ-VAE 式键更新配方应加入"键更新频率/EMA 系数扫描"子实验,并把 LoFormer-D 写进 related work 的失败案例分析。
