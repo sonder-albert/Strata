@@ -9983,3 +9983,20 @@ d2_gate(调度层微批填隙)移植评估立项合法。注意 3.3% 的上限�
 2. **greedy≈sampled 差 <1.5pp**:in-domain(Inkling 自身分布)上 T<1 时 drafter  sharpening 空间很小——CE-rate 论文的 1.94x 收益来自 out-of-domain 文本(Llama drafter 对别家 target)。β 校准收益预期下调,但校准实验成本也低(10-20 prompt),仍值得做,优先级降一档。
 3. **采样模式下 spec 默认 ON 的现状在开放生成流量上是净亏损**——但这是 solo 口径,生产是 parallel=4 merged verify(verify 行被多槽摊薄,盈亏平衡点大幅左移)。**禁止用此表外推生产配置**;parallel 口径的答案在 spec-cost-table 腿(在跑)的 rows 分布拟合里。
 4. CurveK(在线 k 选择)价值重估上升:同一引擎上 acc 83%→25% 跨 workload 摆动,k=7 固定深度在低端是灾难。k 必须随 accepted-depth 直方图在线收缩——wave71 的 ADAPT 判决被本机数据加强。
+
+## 2026-12-07 05:10 — loom gather microbench 全量落地:naive 稀疏 gather prefill 净税确认,decode 可豁免
+
+`tools/bench/loom_gather_microbench.json`(M1 Max,MLX fp16,12 heads×128dim,topk=16,E=entity 数,Tq=query token 数):
+
+| shape | dense | sparse(top16) | floor | 稀疏净税 |
+|---|---|---|---|---|
+| Tq1_E216 | 342μs | 344μs | 303μs | +2μs(≈0) |
+| Tq1_E864 | 306μs | 352μs | 302μs | +46μs |
+| Tq32_E864 | 318μs | 445μs | 331μs | +127μs |
+| Tq128_E864 | 420μs | 710μs | 398μs | +291μs(+69%) |
+
+**判读**:
+1. **decode(Tq=1)净税 ≈ 0-46μs/token**:对比当前 decode ~17ms/token 的整体预算,loom 稀疏路由的 host 侧算术成本可豁免(0.3%);即使 dense 扫全注册表也只有 ~300μs。**loom v6/v7 的 decode 经济性不是问题**——印证 12-06 预判"稠密 scan 亚 MB 级 launch-bound"。
+2. **prefill 净税真实存在(Tq128_E864:+69%)**:naive 实现下 sparse 比 dense 还贵(topk 选择+gather 的 launch 链比一次稠密 GEMM 长)——**稀疏的经济性只能靠融合 kernel(score+topk+gather 单 kernel)实现,naive 组合数学上是负收益**。floor(dense-scan+16-行 gather 无 topk 选择)在 E864 反而比 dense 便宜(-22μs),说明 gather 本身不亏、亏的是选择逻辑——融合 kernel 的设计目标因此明确:消除选择阶段 launch,保留 gather 结构。
+3. 对 v7 设计的约束更新:训练期(MLX/PyTorch naive 组合)按 +30-70% prefill 开销预算;推理期价值假设不变(decode 豁免)。**不得用 naive 实现的 prefill 数字论证稀疏无效**——那是实现税不是架构税。
+4. 附带:spec-cost-table 拟合已落地(R²=0.943,n=567):merged verify 成本 = 25.6ms 固定 + 13.2ms×rows + 11.7ms×nspec + 14.6ms×pf_rows。per_row 13.2ms 与 costscan solo 14.7ms 互证,这个成本模型可直接进 CurveK 先验与 cb-server v2 调度器。
