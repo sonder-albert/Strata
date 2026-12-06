@@ -180,6 +180,80 @@ class ContrastGram:
         return out
 
 
+# ---------------------------------------------------------------
+# pass-margin probe (Final-Loop Mixtures deepread 2612.04683, Fig.14 port)
+# ---------------------------------------------------------------
+
+def pass_margin_nll(hidden, norm_fn, unembed_w, ids, skip_positions=32, chunk=64):
+    """Teacher-forced next-token NLL of a hidden-state tensor read through the
+    shared readout (final norm + unembed) — the logit-lens half of FLM Fig.14.
+
+    hidden: [B, T, C] float tensor (one pass's loop-block output)
+    norm_fn: the model's final norm module (called as norm(h))
+    unembed_w: [V, C] unembedding weight matrix
+    ids: [B, T] input ids; NLL of predicting ids[:, t+1] from position t,
+         averaged over t >= skip_positions.
+    Returns (mean_nll, n_positions). Chunked over time to cap memory
+    (vocab 201k x fp32 logits is the dominant allocation).
+    """
+    return _pass_margin_nll_impl(hidden, norm_fn, unembed_w, ids,
+                                 skip_positions, chunk, softcap=0.0)
+
+
+def _pass_margin_nll_impl(hidden, norm_fn, unembed_w, ids, skip_positions, chunk, softcap):
+    """Implementation. softcap applies the model's final_logit_softcapping
+    (tanh) to match HF forward semantics exactly."""
+    B, T, C = hidden.shape
+    total_nll, total_n = 0.0, 0
+    device = hidden.device
+    for t0 in range(0, T - 1, chunk):
+        t1 = min(t0 + chunk, T - 1)
+        h = hidden[:, t0:t1, :].float()
+        h = norm_fn(h)
+        logits = h @ unembed_w.float().T          # [B, tc, V]
+        if softcap:
+            logits = softcap * torch.tanh(logits / softcap)
+        # log-softmax NLL of the NEXT token
+        lsm = torch.log_softmax(logits, dim=-1)
+        tgt = ids[:, t0 + 1:t1 + 1].unsqueeze(-1)  # [B, tc, 1]
+        nll = -lsm.gather(-1, tgt).squeeze(-1)     # [B, tc]
+        # positions: absolute t index = t0 + i; count only t >= skip_positions
+        pos = torch.arange(t0, t1, device=device)
+        mask = (pos >= skip_positions).float().unsqueeze(0)  # [1, tc]
+        total_nll += float((nll * mask).sum().item())
+        total_n += int(mask.sum().item()) * B
+        del logits, lsm, nll
+    return (total_nll / max(total_n, 1), total_n)
+
+
+class PassMarginHook:
+    """Forward hook on the LAST loop-core layer capturing its output once per
+    pass. Pass alignment: the physical layer modules are reused across passes,
+    called exactly NUM_PASSES times per model forward in pass order — counter
+    modulo NUM_PASSES (same assumption as KVCapturePatch, verified there).
+    Output extraction is robust to tensor-or-tuple returns.
+    """
+
+    def __init__(self, text_model):
+        self.counter = 0
+        self.hiddens = {}   # pass_idx -> [B,T,C] bf16 cpu
+        layer = text_model.layers[LOOP_END - 1]
+
+        def hook(module, args, output):
+            h = output[0] if isinstance(output, (tuple, list)) else output
+            if not isinstance(h, torch.Tensor):
+                return
+            p = self.counter % NUM_PASSES
+            self.counter += 1
+            # keep only the capture, on cpu, bf16 — [B,T,C] is tiny
+            self.hiddens[p] = h.detach().to(torch.bfloat16).cpu()
+
+        self.handle = layer.register_forward_hook(hook)
+
+    def close(self):
+        self.handle.remove()
+
+
 def axis_spectrum(feats):
     """Normalized effective rank + top energy share of a covariance spectrum.
 
@@ -350,6 +424,27 @@ def selftest():
     log(f'  isotropic contrasts: top16_energy={t16i:.3f}')
     check('isotropic contrast not compressible at 16', t16i < 0.45, f'top16={t16i:.3f}')
 
+    log('== selftest 7/7: pass_margin_nll — hidden aligned with targets must beat random hidden ==')
+    V, C7, T7 = 500, 32, 96
+    torch.manual_seed(1)
+    emb = torch.randn(V, C7)
+    ids7 = torch.randint(0, V, (1, T7))
+
+    def ident_norm(h):
+        return h
+    # hidden that perfectly predicts the next token: position t carries emb[ids[t+1]]
+    good = torch.zeros(1, T7, C7)
+    good[0, :-1, :] = emb[ids7[0, 1:]]
+    nll_good, ng = _pass_margin_nll_impl(good, ident_norm, emb, ids7, skip_positions=8, chunk=32, softcap=0.0)
+    nll_rand, nr = _pass_margin_nll_impl(torch.randn(1, T7, C7), ident_norm, emb, ids7,
+                                         skip_positions=8, chunk=32, softcap=0.0)
+    log(f'  aligned nll={nll_good:.3f} vs random nll={nll_rand:.3f} (n={ng})')
+    check('aligned hidden low nll', nll_good < 1.0, f'nll={nll_good:.3f}')
+    check('random hidden high nll', nll_rand > nll_good + 3.0, f'rand={nll_rand:.3f}')
+    # skip_positions: positions before skip must not be counted
+    nll_skip, n_skip = _pass_margin_nll_impl(good, ident_norm, emb, ids7, skip_positions=T7 - 5, chunk=32, softcap=0.0)
+    check('skip_positions shrinks count', n_skip < ng // 2, f'n={n_skip} vs {ng}')
+
     log('selftest ' + ('FAIL' if failures else 'PASS'))
     return 1 if failures else 0
 
@@ -472,6 +567,33 @@ def run_probe(args):
 
     from transformers import DynamicCache
     patch = KVCapturePatch(text_model)
+    # 2026-12-07 pass-margin probe (FLM 2612.04683 Fig.14 port): capture the
+    # loop-block output once per pass; after each text's forward, read each
+    # pass's hidden through the shared readout (final norm + unembed + softcap)
+    # and measure teacher-forced NLL. This is the width-vs-depth question's
+    # Inkling measurement: thin pass2->pass3 margin opens FLM-style width
+    # allocation as a literature-backed alternative; thick margin closes it.
+    # Bias note (declared in the report): logit-lens underestimates early-pass
+    # information because it skips the unshared output layers (18-23) — margins
+    # are a LOWER bound on the true stop-early counterfactual, but the pass
+    # ORDERING is the decision-relevant quantity and is unbiased by monotone
+    # readout mismatch.
+    pm_hook = PassMarginHook(text_model)
+    # resolve readout: text_model.norm + top-level lm_head (renamed from
+    # model.llm.unembed by the loader)
+    norm_mod = getattr(text_model, 'norm', None)
+    lm_head = getattr(model, 'lm_head', None) or getattr(inner, 'lm_head', None)
+    if lm_head is None and hasattr(model, 'get_output_embeddings'):
+        lm_head = model.get_output_embeddings()
+    softcap = float(getattr(getattr(model, 'config', None), 'final_logit_softcapping', 0.0) or
+                    getattr(getattr(getattr(model, 'config', None), 'text_config', None), 'final_logit_softcapping', 0.0) or 0.0)
+    pass_margin_rows = []   # per-text dicts
+    if norm_mod is None or lm_head is None:
+        log('WARN pass-margin: norm or lm_head unresolved — probe arm disabled')
+        pm_hook.close()
+        pm_hook = None
+    else:
+        log(f'pass-margin armed: softcap={softcap}')
     per_layer = {}   # ll -> list of per-text stat dicts
     # 2026-12-07 three-axis extension (LLA deepread §4 replication): accumulate
     # subsampled raw K captures for head-axis and layer-axis spectra. Memory cap:
@@ -582,6 +704,27 @@ def run_probe(args):
                         r2 = prototype_r2_scores(s_real, s_prot)
                         proto_r2.setdefault(ll, {}).setdefault(p, {}).setdefault(h, []).append(r2)
             log(f'text {ti}: captured {len(patch.store)} (pass,ll) pairs')
+            # ---- pass-margin evaluation (zero extra forward passes) ----
+            if pm_hook is not None and len(pm_hook.hiddens) == NUM_PASSES:
+                row = {'text': ti}
+                uw = lm_head.weight
+                for p in range(NUM_PASSES):
+                    h = pm_hook.hiddens[p].float().to(device)
+                    nll, npos = _pass_margin_nll_impl(
+                        h, norm_mod, uw, ids, skip_positions=32, chunk=64,
+                        softcap=softcap)
+                    row[f'p{p}_nll'] = nll
+                    row['n_positions'] = npos
+                    del h
+                row['margin_12'] = row['p1_nll'] - row['p0_nll'] if 'p1_nll' in row else float('nan')
+                row['margin_23'] = row['p2_nll'] - row['p1_nll'] if 'p2_nll' in row else float('nan')
+                pass_margin_rows.append(row)
+                if ti == 0:
+                    log('pass-margin text0: p0=%.3f p1=%.3f p2=%.3f | margin12=%.3f margin23=%.3f' % (
+                        row['p0_nll'], row['p1_nll'], row['p2_nll'],
+                        row['margin_12'], row['margin_23']))
+                pm_hook.hiddens = {}
+                pm_hook.counter = 0
             del cache
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
@@ -749,6 +892,33 @@ def run_probe(args):
         }
         log('prototype R2: mean=%.3f p10=%.3f p90=%.3f (LT-MLA r1 reference 0.758)' % (
             float(arr.mean()), float(np.percentile(arr, 10)), float(np.percentile(arr, 90))))
+    # ---- pass-margin aggregation (FLM Fig.14 Inkling measurement) ----
+    if pass_margin_rows:
+        p_nlls = {p: [r[f'p{p}_nll'] for r in pass_margin_rows if f'p{p}_nll' in r]
+                  for p in range(NUM_PASSES)}
+        m12 = [r['margin_12'] for r in pass_margin_rows]
+        m23 = [r['margin_23'] for r in pass_margin_rows]
+        pm_report = {
+            'per_pass_nll_mean': {f'p{p}': float(np.mean(v)) for p, v in p_nlls.items() if v},
+            'margin12_mean': float(np.mean(m12)),
+            'margin23_mean': float(np.mean(m23)),
+            'margin23_p10': float(np.percentile(m23, 10)),
+            'margin23_p90': float(np.percentile(m23, 90)),
+            'n_texts': len(pass_margin_rows),
+            'protocol': ('logit-lens: loop-block output per pass -> final norm + unembed '
+                         '+ softcap; teacher-forced next-token NLL, positions>=32. Bias: '
+                         'skips unshared output layers 18-23, so margins UNDERESTIMATE the '
+                         'stop-early counterfactual; pass ordering is decision-relevant.'),
+            'decision_rule': ('margin23/p2_nll thin (<~2-3% relative) => pass-3 serial depth '
+                              'questionable, FLM-style width allocation literature-backed; '
+                              'thick margin => fixed-3-pass not in diminishing-return zone, '
+                              'FLM lane closes for Inkling. FLM reference: 500M 4-loop plain '
+                              'final loop changed only 0.28% of predictions.'),
+        }
+        report['pass_margin'] = pm_report
+        rel = pm_report['margin23_mean'] / max(pm_report['per_pass_nll_mean'].get('p2', 1.0), 1e-9)
+        log('pass-margin AGGREGATE: margin12=%.3f margin23=%.3f (relative %.1f%% of p2 NLL)' % (
+            pm_report['margin12_mean'], pm_report['margin23_mean'], rel * 100))
     report['wall_min'] = round((time.time() - t0) / 60, 1)
     log('AGGREGATE: e1(K)=%.3f e1(V)=%.3f -> %s' % (e1k, e1v, verdict))
     with open(args.out, 'w') as f:
