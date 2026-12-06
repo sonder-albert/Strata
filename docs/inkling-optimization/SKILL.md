@@ -9808,3 +9808,13 @@ McClintock 实测复核:**(1) CLI 产线 coupon 是账户级死路**——产线
 1. **wave70 文献补扫**(research/headaxis-wave70-scan.md,arXiv 主站恢复可达后一手核验):**wave68 的 LoFormer(2605.21646)/CARE(2605.20223)为幻觉引文**——dense 臂"最近邻"重新空出,新颖性回修至 wave68 正文定位;2026Q4 head 轴检索式通信零新抢发;FFN 实体扩展有 delta-AttnRes 全文托底(MLP/attention 输出子空间互补);STE top-N 配方重定性(aux loss 降级可选,新增温度重启逃逸);意外收获:v6 实体定义本身已是 delta-form,无需减均值改造。erratum 已追加进 crosshead-scan 与预注册§九。
 2. **v7 stage-2 设计文档**(research/loom-v7-stage2-design.md,编写中):触发条件矩阵、EMA 写端扫描、DSA warmup+Gumbel+温度重启、RMSNorm 键、FFN 实体可选 arm、Metal 成本核算、T4 预算。v6 payload 全程零触碰(watchdog 点火纪律)。
 3. 运维顺手清理:ms-vigil 重复实例 3→1(周四遗留两份轮询白烧 API);run15 acceptance ifeval 173/541 进行中,verdict ETA ~04:30 不变。
+
+## 2026-12-07 02:50 — loom v7 stage-2 预设计完成(research/loom-v7-stage2-design.md,446 行)
+
+v6 判决落地当天即可直接进入实现的接口级预设计,十个章节全覆盖,wave70 修正全吸收。关键决策:
+1. **写端 shadow-EMA 节流键**:路由用滞后影子权重、commitment 梯度走真权重,默认慢更新 λ=0.999/F=100,frozen-keys 对照臂;键 RMSNorm 化零成本默认。
+2. **router 死锁修复**:λ_open 显式排程(纯 zero-gate 下 router 收不到信号的结构性死锁,v6 若 |g|max≈0 即此因)+ dense-warmup 50 步 + warmup-only Gumbel + **温度重启逃逸**(H̄<0.15 连续 2 边界触发,上限 3 次);aux loss 降级 α=0 可选。
+3. **字节账反直觉**:batch-1 decode 支配税是键打分 24-head 扇出(23MB)而非 V gather;dense 非融合 92MB/token 在 NO-GO 区(3.3-5.5% 税),top-16 仅 0.15-1.3%——部署形态若 A-win 基本锁 top-N;N 扫描价值在训练侧多样性归因而非部署成本。
+4. **FFN 实体扩展条件触发**:+1.2M 参数、E 仅 +4.2%,仅当 attention-only diversity 不足才启用。
+5. selftest 新增 S4-S9,S6 针对 checkpoint 重算与 EMA buffer 交互的污染复发风险(v6 已修同类 bug)。
+触发矩阵:v6 A-win 组合直接进全量 v7;A-parity+坍缩归因只重试一次 adapter 激活判别实验;健康归因下的 negative = 干净机制负面 DROP。
