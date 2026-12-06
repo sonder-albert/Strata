@@ -10429,3 +10429,44 @@ TPU 配额(72000s)完全未用——torch_xla 移植成本未评估,记为候选
 prime-prod 30 步生产 run 已完成(step30 adapter 已落地+SQ10 repack+canonical eval),
 run13/14/15 三代配方迭代完毕,run15-wronglong 在主流 bench 上输给 run10(bfcl/gpqa 报告)。
 Tinker 的剩余价值在 draft/对齐阶段的配方修正后再启用,当前无未消耗的 Tinker 任务。
+
+## 2026-12-07 14:30 — LOON tile-quantization audit 落地:rows=8 甜区显著(-12.7ms),rows≥13 超线性待控变量
+
+零成本反演(`/tmp/spec_cost_table.json.*.verrow.jsonl`,nspec/pf 按拟合系数校正后按行数分桶,
+行数桶 n=3..113):
+
+| rows | n | 线性残差 |
+|---|---|---|
+| 5 | 64 | +11.3ms |
+| 6 | 113 | +5.2ms |
+| **8** | **113** | **−12.7ms** |
+| 9 | 55 | −6.1ms |
+| 10 | 111 | +0.9ms |
+| 16 | 37 | **+31.2ms** |
+
+**判读**:
+1. **rows=8 甜区在 n=113 上显著**——与 dcut-costscan 的 rows8 异常便宜观察互证,方向一致:
+   verify 行数为 8 时存在 kernel 路径/tile 对齐优势。verify_row_cap 分配(cap=16 默认)在
+   多槽均分时**应偏向 8 的倍数**(如 2 槽 ×4 行不如 1 槽 8 行轮换——但注意公平性权衡)。
+2. rows=16 的 +31ms 超线性**不是**tile 量子化的预期形态(16 也是 8 的倍数却更贵),
+   候选解释:rows>12 进入不同 tile bucket 路径,或高行数样本与 prefill 行混杂
+   (nspec/pf 校正的残余混杂)。**n=37 但单一 cell 来源,需控变量复测才能进设计**。
+3. 对 LOON 移植项 2 的结论:**搭车槽位设计的目标行数应锚定 8 而不是 16**——把 verify
+   行凑到 8 的净成本是负的(省钱),凑到 9-12 按线性付费,凑到 16 付超线性溢价。
+   真正的"空闲行"在 rows≡1-7 (mod 8) 时把行数补到 8:边际成本为负,免费额度明确。
+
+**loom gather microbench 的交叉约束不变**:搭车内容不得是中间 pass readout(fg-probe CLOSED)。
+
+## 2026-12-07 15:00 — wave79 扫描落地:零论文增量,但 tarat122 自蒸馏 draft 把 draft 对齐价值闭环
+
+subagent 报告 `research/wave79-scan.md`(HF/arXiv/GitHub 一手核验):
+- arXiv 窗口(12-04..12-07)零新增 looped-transformer 论文;既有判决无一推翻;
+  GLM-5.4 技术报告仍未落地;Loom attention 零社区跟进维持。
+- **最高价值发现:`tarat122/inkling-selfspec-p1-draft`——首个第三方 Inkling 1-pass
+  自蒸馏 draft**。H200 实测 **1.93× 加速且精度不降(84.0→85.3%)**,配方公开、预注册评估、
+  89.3% teacher-forced 一致率。判决影响:**draft 对齐"是否值得做"闭环——值得,且有公开配方
+  可移植**;优先级在 draft 阶段内上调。注意我们 i=1 接受率 0.105 的断崖意味着本机 dspark
+  现状离这个上限很远,draft 对齐的 headroom 比此前估计更大。
+- inkling-kernels 12-06 收敛 algr-dspark 单 drafter 全场景:DFlash2 回换是个案非趋势,
+  draft 选型信号再次指向 **algr 长 prompt 微调配方为第一评估对象**。
+- Gents-v3:RL 微调可零开销保留 DSpark head——draft head 与行为微调不冲突的证据。

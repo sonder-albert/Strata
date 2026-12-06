@@ -669,3 +669,16 @@ pipeline overlaps memory and compute implicitly). Attention-dispersion tax
 warning (§5.11: 3.8× degradation with more in-flight rounds): our merged-verify
 rows share one KV history, so we are structurally exempt — a genuine advantage
 over cross-round pipelines, keep it that way when pass-pipelining is designed.
+
+### LOON item 2 resolution (2026-12-07): tile-quantization audit — anchor at rows=8, not 16
+
+Residual analysis of production verify-row costs (spec_cost_table verrow records,
+nspec/pf-corrected, n=3..113 per bucket): rows=8 carries a −12.7ms residual against
+the linear model (n=113, corroborating the dcut-costscan anomaly), rows 9-12 are
+linear, rows=16 shows +31.2ms super-linearity (single-cell provenance, needs
+controlled replication before entering the design). Consequences:
+- verify_row_cap fair-share allocation should prefer multiples of 8 rows: padding
+  rows ≡1-7 (mod 8) up to 8 has NEGATIVE marginal cost — the free-ride budget is real.
+- Whatever rides the slack must not be intermediate-pass readout (fg-probe CLOSED).
+- rows=16 superlinearity, if replicated, caps merged-verify chain-depth allocation
+  at 8 rows/slot-pair even when the cap would allow more — measure before trusting.
