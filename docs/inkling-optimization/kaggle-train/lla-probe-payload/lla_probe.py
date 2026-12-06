@@ -69,13 +69,15 @@ def spectrum_stats(trajs):
     """trajs: torch/numpy array [N, P, C] — N tokens(or token-head samples),
     P passes, C channels. Returns dict of per-sample stats aggregated.
     e1 = top singular energy share; cos01/cos12 mean pairwise cosines.
+    mean_ratio (2026-12-07, DLA deepread 2612.02990 port) = energy share of the
+    cross-pass MEAN direction: ||mu||^2 * P / sum_p ||z_p||^2 — how much of the
+    trajectory energy lives in the structurally-lossless shared component.
     """
     if isinstance(trajs, torch.Tensor):
         trajs = trajs.detach().float().cpu().numpy()
     N, P, C = trajs.shape
-    x = trajs.reshape(N * P, C)
     # per-sample SVD of the PxC matrix
-    e1s, cos01, cos12, res1 = [], [], [], []
+    e1s, cos01, cos12, res1, mrs = [], [], [], [], []
     for i in range(N):
         M = trajs[i]                       # [P, C]
         # center NOT — the mean direction is part of the signal (shared component)
@@ -87,6 +89,11 @@ def spectrum_stats(trajs):
         e1 = float(e[0] / tot)
         e1s.append(e1)
         res1.append(1.0 - e1)
+        # mean-direction energy share (DLA mean bypass prior)
+        mu = M.mean(axis=0)
+        totvec = float((M ** 2).sum())
+        if totvec > 0:
+            mrs.append(float(P * (mu ** 2).sum() / totvec))
         def cos(a, b):
             na, nb = np.linalg.norm(a), np.linalg.norm(b)
             return float(np.dot(a, b) / max(na * nb, 1e-12))
@@ -100,7 +107,77 @@ def spectrum_stats(trajs):
         'res1_mean': float(np.mean(res1)) if res1 else float('nan'),
         'cos01_mean': float(np.mean(cos01)) if cos01 else float('nan'),
         'cos12_mean': float(np.mean(cos12)) if cos12 else float('nan'),
+        'mean_ratio_mean': float(np.mean(mrs)) if mrs else float('nan'),
+        'mean_ratio_p10': float(np.percentile(mrs, 10)) if mrs else float('nan'),
+        'mean_ratio_p90': float(np.percentile(mrs, 90)) if mrs else float('nan'),
     }
+
+
+# DLA (2612.02990) Helmert fixed basis for n=3 passes:
+#   row0 = mean direction (bypass, lossless)
+#   row1/row2 = the two zero-sum contrast directions.
+# Contrast compressibility is measured by the covariance spectrum of contrast
+# vectors across samples: if a few directions dominate, the p=16-style channel
+# bottleneck is viable WITHOUT any learning (fixed-basis arm of the ablation).
+HELMERT3 = np.array([
+    [1.0 / np.sqrt(3), 1.0 / np.sqrt(3), 1.0 / np.sqrt(3)],
+    [1.0 / np.sqrt(2), -1.0 / np.sqrt(2), 0.0],
+    [1.0 / np.sqrt(6), 1.0 / np.sqrt(6), -2.0 / np.sqrt(6)],
+], dtype=np.float64)
+
+
+class ContrastGram:
+    """Online Gram-matrix accumulator for contrast vectors, one slot per
+    contrast index (n-1 slots). Eigen-spectrum of Gram/N = covariance spectrum
+    of the contrast distribution -> participation-ratio effective rank and the
+    energy captured by the top-p directions (the DLA fixed-basis compressibility
+    prior). Bounded memory: (n-1) x C x C doubles, C=128 -> 128KB per slot.
+    """
+
+    def __init__(self, n_contrasts, channels):
+        self.grams = [np.zeros((channels, channels), dtype=np.float64)
+                      for _ in range(n_contrasts)]
+        self.counts = [0] * n_contrasts
+
+    def update(self, trajs):
+        """trajs: [N, P, C] float array. Computes Helmert contrasts per sample
+        and folds them into the Gram accumulators."""
+        if isinstance(trajs, torch.Tensor):
+            trajs = trajs.detach().float().cpu().numpy()
+        N, P, C = trajs.shape
+        assert P == 3, f'helmert3 expects P=3, got {P}'
+        # contrasts: for contrast j, a_j = sum_r S[r, j+1] * z_r  (skip row 0 = mean)
+        for j in (1, 2):
+            coef = HELMERT3[:, j]                      # [P]
+            a = np.einsum('p,npc->nc', coef, trajs)    # [N, C]
+            self.grams[j - 1] += a.T @ a
+            self.counts[j - 1] += N
+
+    def spectrum(self):
+        out = {}
+        for j, (g, n) in enumerate(zip(self.grams, self.counts)):
+            if n < 32:
+                out[f'contrast{j+1}'] = {'note': 'insufficient samples', 'n': int(n)}
+                continue
+            cov = g / n
+            ev = np.linalg.eigvalsh(cov)[::-1]
+            tot = float(ev.sum())
+            if tot <= 0:
+                out[f'contrast{j+1}'] = {'note': 'zero energy', 'n': int(n)}
+                continue
+            pvec = ev / tot
+            eff = float(1.0 / (pvec ** 2).sum())
+            D = len(ev)
+            cum = np.cumsum(pvec)
+            out[f'contrast{j+1}'] = {
+                'n': int(n), 'd': int(D),
+                'eff_rank_norm': float(eff / D),
+                'e1': float(pvec[0]),
+                'top16_energy': float(cum[min(15, D - 1)]),
+                'top32_energy': float(cum[min(31, D - 1)]),
+                'top64_energy': float(cum[min(63, D - 1)]),
+            }
+        return out
 
 
 def axis_spectrum(feats):
@@ -234,6 +311,45 @@ def selftest():
     check('lowrank axis concentrated', sl['eff_rank_norm'] < 0.3, f'ern={sl["eff_rank_norm"]:.3f}')
     check('iso axis near full rank', si['eff_rank_norm'] > 0.7, f'ern={si["eff_rank_norm"]:.3f}')
 
+    log('== selftest 5/6: mean_ratio — shared-dominant vs orthogonal trajectories ==')
+    base5 = torch.randn(256, 1, 128) * 3.0
+    shared = base5 + 0.1 * torch.randn(256, 3, 128)
+    st5 = spectrum_stats(shared)
+    log(f'  shared-dominant: mean_ratio={st5["mean_ratio_mean"]:.3f}')
+    check('shared mean_ratio high', st5['mean_ratio_mean'] > 0.9, f'mr={st5["mean_ratio_mean"]:.3f}')
+    # mean-cancelling structure: z2 = -z0 + noise -> mean direction ~empty.
+    # (orthogonal passes have mean_ratio exactly 1/P — the zero-information
+    # floor — so discrimination must be vs a genuinely cancelling construction)
+    cancel = torch.zeros(256, 3, 128)
+    z0 = torch.randn(256, 128) * 2.0
+    cancel[:, 0, :] = z0
+    cancel[:, 1, :] = 0.05 * torch.randn(256, 128)
+    cancel[:, 2, :] = -z0 + 0.05 * torch.randn(256, 128)
+    st6 = spectrum_stats(cancel)
+    log(f'  mean-cancelling: mean_ratio={st6["mean_ratio_mean"]:.3f}')
+    check('cancelling mean_ratio low', st6['mean_ratio_mean'] < 0.15, f'mr={st6["mean_ratio_mean"]:.3f}')
+
+    log('== selftest 6/6: ContrastGram — low-dim contrast subspace must compress, isotropic must not ==')
+    dirA = torch.randn(128, 4)
+    coefs = torch.randn(512, 4) * 2.0
+    z1 = coefs @ dirA.T  # [512, 128] low-rank base component
+    trajs_lr = torch.zeros(512, 3, 128)
+    trajs_lr[:, 0, :] = z1 + 0.01 * torch.randn(512, 128)
+    trajs_lr[:, 1, :] = z1 + (coefs[:, :1] @ dirA[:, :1].T) + 0.01 * torch.randn(512, 128)
+    trajs_lr[:, 2, :] = z1 - (coefs[:, 1:2] @ dirA[:, 1:2].T) + 0.01 * torch.randn(512, 128)
+    cg = ContrastGram(2, 128)
+    cg.update(trajs_lr.numpy())
+    spec = cg.spectrum()
+    t16 = spec['contrast1']['top16_energy']
+    log(f'  low-rank contrasts: top16_energy={t16:.3f} eff_rank_norm={spec["contrast1"]["eff_rank_norm"]:.3f}')
+    check('low-rank contrast compressible', t16 > 0.9, f'top16={t16:.3f}')
+    cg2 = ContrastGram(2, 128)
+    cg2.update(torch.randn(512, 3, 128).numpy())
+    spec2 = cg2.spectrum()
+    t16i = spec2['contrast1']['top16_energy']
+    log(f'  isotropic contrasts: top16_energy={t16i:.3f}')
+    check('isotropic contrast not compressible at 16', t16i < 0.45, f'top16={t16i:.3f}')
+
     log('selftest ' + ('FAIL' if failures else 'PASS'))
     return 1 if failures else 0
 
@@ -363,6 +479,9 @@ def run_probe(args):
     # ~ 30MB per text at seq 512 — bounded, n_texts small.
     axis_store = {'k': {}, 'v': {}}   # name -> ll -> list of [pass, KV, n_tok, C] tensors
     proto_r2 = {}   # ll -> pass -> kvhead -> [r2 per text]  (TALA prototype protocol)
+    # 2026-12-07 DLA zero-cost ablation arm: contrast-direction compressibility
+    # (fixed Helmert basis, no learning) accumulated online per (ll, name).
+    contrast_grams = {}   # (ll, name) -> ContrastGram
     import random as _rnd
     _rnd.seed(0)
     with torch.no_grad():
@@ -397,6 +516,11 @@ def run_probe(args):
                     trajs = torch.cat(trajs, dim=0)  # [B*KV*n_tok, P, C]
                     st = spectrum_stats(trajs)
                     per_layer.setdefault(ll, {}).setdefault(name, []).append(st)
+                    cg = contrast_grams.get((ll, name))
+                    if cg is None:
+                        cg = ContrastGram(NUM_PASSES - 1, C)
+                        contrast_grams[(ll, name)] = cg
+                    cg.update(trajs.numpy() if isinstance(trajs, torch.Tensor) else trajs)
             for ll in range(NUM_LOOP):
                 for name in ('k', 'v'):
                     mats = [patch.store[(p, ll)][0 if name == 'k' else 1] for p in range(NUM_PASSES)]
@@ -478,6 +602,7 @@ def run_probe(args):
                 'cos01_mean': float(np.mean([s['cos01_mean'] for s in sts])),
                 'cos12_mean': float(np.mean([s['cos12_mean'] for s in sts])),
                 'res1_mean': float(np.mean([s['res1_mean'] for s in sts])),
+                'mean_ratio_mean': float(np.mean([s['mean_ratio_mean'] for s in sts])),
                 'n_samples': sum(s['n'] for s in sts),
             }
             row[name] = agg
@@ -499,6 +624,46 @@ def run_probe(args):
     report['aggregate'] = {'e1_k': e1k, 'e1_v': e1v, 'e1_mean': e1,
                            'verdict': verdict,
                            'chance_band': 'iid 3x128 random e1 ~ 0.39 (selftest-calibrated)'}
+    # ---- DLA decomposition arms (2612.02990 zero-cost port) ----
+    # mean_ratio: share of trajectory energy in the cross-pass mean direction.
+    #   High (>~0.7) -> explicit mean bypass is a cheap guaranteed win in ANY
+    #   codec design; low -> DLA-style decomposition shape does not fit Inkling.
+    # contrast spectra: fixed-Helmert-basis contrast covariance. top16/top32
+    #   energy = the compressibility ceiling of a LEARNING-FREE fixed-basis
+    #   codec; compare against the joint-lowrank (LLA-style) arm on the same
+    #   captures to split "fixed basis suffices" vs "learned basis needed".
+    mr_k, mr_v = [], []
+    for ll in sorted(per_layer):
+        for name, acc in (('k', mr_k), ('v', mr_v)):
+            sts = per_layer[ll].get(name, [])
+            if sts:
+                acc.append(float(np.mean([s['mean_ratio_mean'] for s in sts])))
+    contrast_report = {}
+    for (ll, name), cg in sorted(contrast_grams.items()):
+        contrast_report[f'll{ll}/{name}'] = cg.spectrum()
+    # compressibility digest across layers: mean top16 energy per contrast
+    digest = {}
+    for ckey in ('contrast1', 'contrast2'):
+        for name in ('k', 'v'):
+            vals = [v[ckey]['top16_energy'] for (ll, nm), v in contrast_report.items()
+                    if nm == name and ckey in v and 'top16_energy' in v[ckey]]
+            if vals:
+                digest[f'{ckey}_{name}_top16_mean'] = float(np.mean(vals))
+    report['dla_decomp'] = {
+        'mean_ratio_k_mean': float(np.mean(mr_k)) if mr_k else float('nan'),
+        'mean_ratio_v_mean': float(np.mean(mr_v)) if mr_v else float('nan'),
+        'contrast_spectra': contrast_report,
+        'digest_top16': digest,
+        'reference': ('DLA 2612.02990: mean bypass structurally lossless; p=16 '
+                      'bottleneck per contrast. mean-sharing baseline beat FullKV '
+                      'on Ouro/QASPER (41.74 vs 39.79) — shared component dominance '
+                      'is the cross-family invariant. Fixed-basis arm is the '
+                      'learning-free ablation of the codec design space.'),
+    }
+    if mr_k:
+        log('DLA decomp: mean_ratio K=%.3f V=%.3f | contrast top16 digest: %s' % (
+            float(np.mean(mr_k)), float(np.mean(mr_v)) if mr_v else float('nan'),
+            {k: round(v, 3) for k, v in digest.items()}))
     # ---- three-axis spectra (LLA Fig.2 replication) ----
     # loop axis: the e1 trajectory stats above ARE the loop-axis measurement.
     # head axis: per (ll, pass, token) stack the KV heads' vectors -> samples over
