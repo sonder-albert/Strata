@@ -9393,3 +9393,19 @@ run15 在此基础上加 shaping。run14 checkpoint 保留作 run15 起点候选
 重训——析因链连续性决策留给 run15 预注册)。
 
 **H4 ifeval 待补**:resume 腿 20:58 起跑(241/541 已有进度),落地后补档。
+
+## 2026-12-06 21:40 — loom v6 测试闭环 + depthkv 复活链修复
+
+**loom v6 验收闭环**:test_singleproc_logic.py 12/12 PASS——torch/numpy reseed 纪律、
+bank 自播种一致性(fresh instance 逐位相同)、SparrowND/AdamW 路由无重叠全覆盖、
+gate 排除在 spectral 外、patch close() 恢复原 forward。kernel.py 重建后 6 个 payload
+嵌入验证。v6 已具备上线条件,只等配额窗口。
+
+**depthkv 复活链**:slug 删除后用 `kaggle kernels push --no-run` 验证可重建(Kernel
+version 1 saved,**draft 不烧配额**)。push_watchdog_v7 已武装(screen dkvv7push),
+配额窗口检测逻辑与 loom v6 相同——两者会几乎同时 push,恰占满 2 个 batch 槽位,
+这正是配额分配设计(loom 决策关键优先、depthkv 第二)。
+
+**排队序列(配额刷新后自动执行)**:loom v6(六臂 250 步)+ depthkv(C 臂 288 标量
++D0 探针)→ 落地自动收割判决。再往后:dspark-distill-v3(8135 窗 22GB 数据需分卷
+或走 A800)、engram(graft probe 降级后优先级最低)。
