@@ -14,3 +14,10 @@
 
 - ctrlgate v2 guardian 本地桥 step1550/3000,墙倒后可能与 loom smoke 抢 GPU;loom stage-B 等空闲窗口(~40min)。
 - Tinker 排除 loom 承载(服务端固定前向,架构修改不可注入),余额仅留 LoRA/GRPO 类。
+
+## 2026-12-07 ctrlgate-retune 立项(combo 终审推论)
+
+ctrlgate bias 在 RL 后模型上反向迁移(iso-acc 81.5 vs 84.0,research/combo-ctrlgate-termination-verdict.md)。
+v3 retune 配方变更:训练底座从 hf-orig base 换成 run10-format-step16 的**合并权重**(LoRA merge 后 HF 格式,需转换链),
+验收主指标 math500(而非 MMLU——bias 在 math 流量近中性,MMLU 负迁移)。转换链未建,是 retune 点火的前置任务。
+优先级:loom v6/v7 与 engram 之后,watchdog 队列尾部,不插队。
