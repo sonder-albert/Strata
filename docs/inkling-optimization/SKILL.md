@@ -8951,3 +8951,24 @@ bit-identical(硬门);无配置削减(micro-batch 是显存等价变换不是削
 **遗留风险**:torch.compile 在 T4 的行为未实测——若 inductor 失败回落 eager,单 chunk 峰值
 有界但 dequant 吞吐降至 ~1/6,1500 步 ETA 可能超 12h 会话上限;届时按 v6 日志的
 step-time 裁决(而非显存)。DEPTHKV_NO_COMPILE=1 可强制 eager 对照。
+
+## 2026-12-06 09:30 — loomsidecar v3 push 时间线陷阱:watchdog 推的是修复前的旧 kernel.py
+
+**事件**:loomsidecar 03:07 push 成功(17 次容量重试后),但 08:32 CST 启动的 run 在 selftest
+OOM 死亡(`vals * scales * gsc` fp32 中间体 2.53GB,save_for_backward(xg) 仍在)——
+**它跑的是修复前的 v2 payload**。根因:push watchdog 在 03:07 成功时,Volta 修复
+(08:59 commit a9ab82a4e)还没落地;`build_loom_kernel.py` 的 kernel.py 嵌入重建
+是在修复后才做的,但没有任何机制重新 push。
+
+**教训固化**:
+1. **每次 `kaggle kernels push` 前必须重建 kernel.py**(`python3 build_*_kernel.py`),
+   否则推的是 payload 目录里旧嵌入的 stale kernel。push watchdog 脚本里应内联重建步骤。
+2. Kaggle 容量计数有幽灵期:loomsidecar ERROR 后仍报 "Maximum batch GPU session
+   count of 2",ERROR 运行占槽释放有延迟(或清尸滞后),watchdog 持续重试即可。
+3. depthkv 时序厘清:v5 push(08:52)先于本地 kernel.py 重建(08:57),但版本号随
+   push 递增,正在跑的 depthkv run 若 selftest 过了 `[mem] peak` 行,即证明它拿到了
+   修复版;若同样 OOM 死亡,用 watchdog 重推(本地 kernel.py 已确认嵌入 DEQ_CHUNK 修复)。
+
+**当前状态(09:30)**:loomv4push watchdog 挂屏等槽;depthkv-adapt RUNNING
+(selftest 生死未卜,logNullable 完/死才可见);run13 验收 gsm8k strict 94.67% 已落,
+ifeval 在跑,math500(02b dropfile)排队待编排器拾取。
