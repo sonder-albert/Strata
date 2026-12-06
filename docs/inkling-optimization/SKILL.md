@@ -10306,3 +10306,22 @@ subagent 报告 `research/wave78-community-scan.md`(HF/arxiv/github 一手核验
 
 **零增量确认**:Loom attention 零引用零复现(HF 上 "loom" 是 AMD ROCm 推理栈,同名无关);
 GLM-5.4 技术报告未落地(arXiv 零命中,z.ai blog 无 PDF)——两条 watch 线维持不投入。
+
+## 2026-12-07 10:30 — LOON 精读落地:执行层 packing 已被占先,组合空白维持,三移植项入 CB 设计
+
+精读报告 `research/loon-deepread.md`(2612.05572 v1,清华):
+
+**冲突/空白判决(关键)**:
+- LOON 是纯执行层系统:draft 主体 = CopyLoop 上下文复制,中间 round readout 只做筛选/校验;
+  **无 tree 调度、无 MoE、无 fixed-pass 验证**——"fixed-pass MoE × merged-verify × 训练 drafter ×
+  树调度"组合仍是空白,loom/draft 主线新颖性**不收窄**。
+- **但执行层 packing 已被占先**:StepPack(跨 round 行打包投影,权重流一遍,17 步 replay 47→17 次
+  传输)/RoundKV(KV 原生 layout 零 repack,净省 142ms)/TileCheck(词表投影 tile 空闲行搭车提前校验)。
+  写作时 packing 只能作系统章节,新颖性必须来自 draft 质量/MoE 特异性。
+- TileCheck 的 83.1% 命中率是 Ouro early-exit **训练产物**——Inkling fixed-3-pass 不可移植
+  (fg-probe CLOSED 判决维持)。可移植三件套:**空闲行搭车槽位设计、packed repair(最优先)、
+  rollback 零搬移**;Metal UMA 上无需 double-buffer,移植成本低于 NPU 原生。
+- ablation 最大头是 joint attention 本身(1.78×)——与 merged-verify 的价值互证(我们已在产线)。
+
+**路线确认不变**:Floodgates 主线 + LOON 执行三移植项排进 CB server v2 设计修订;
+draft 对齐阶段开工时 algr 长 prompt 微调配方一并评估(wave78 信号)。
