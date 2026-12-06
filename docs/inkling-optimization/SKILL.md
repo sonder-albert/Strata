@@ -9743,3 +9743,14 @@ loom-headattn-preregistration.md 第六节,仅判决触发后启用。
 **diversity probe 解析器闭环**(tools/parse_loom_verdict.py 扩展):[diversity] 行解析 +
 坍缩归因判读(effective<4 且 top1>0.3 → "路由未激活"而非机制死刑)+ dense 熵饱和检测,
 合成日志单测通过。判决协议自动化程度:v6 落地后一条命令出完整判决。
+
+## 2026-12-06 23:55 — crosshead-vertical-attention novelty scan 入库(wave68, research/crosshead-vertical-attention-scan.md)
+
+**判决:loom v6 的 headattn/headattn-topn 组合 novel-as-combined,置信度 85-90%**(MCM/MCPA 精读补证进行中,若其键空间实质等同实体注册表则降至 ~70%)。写作定位必须是 "exact-entity vertical attention as a post-hoc adapter for looped transformers"——Loom 抢占了 vertical routing 概念高地但**绕开**了精确实体(O(L²TDw) 成本 + circuit interference 论据只针对 train-from-scratch 全骨干替换;我们的 zero-gated post-hoc adapter 不在其否定范围内)。
+
+对 v6 判决解读的三条新约束(数据落地前记入,不改阈值):
+1. **Loom ablation:读端动态(qm)比写端关键**(static qm 75.4% vs static km 90.3)——我们 stage-1 冻结写端测读端的顺序获文献支持;但 negative 结果的"随机写端"辩护力度要比预注册假设**降半档**。
+2. **DenseFormer 是唯一 dense-vs-sparse 深度轴经验证据且对稀疏不利**(其稀疏版训练不稳+输 dense)——但条件全不同(层粒度/静态/整条流/token-only),只下修 topn 先验不判决;v6 规则 B 判读时**必须先排除硬稀疏训练不稳**再谈机制本身。
+3. **必须 preempt MoH/SwitchHead 混淆**:它们的 top-k 选的是 compute(谁激活),我们选的是 memory/communication(谁听谁说)——headattn-topn 的实体全部已算完,选择只影响路由不影响激活。审稿回应标准化。
+
+其余划界入库件:Talking-Heads 混的是单层 logits("往哪看"),我们混跨层输出实体("谁说了什么")——不同物种,一句对比即可;Loom 实体集 ≈ {attention head 输出}⊕{FFNM 支路},FFN 主体输出非实体(与我们一致);Merullo 2024 的跨层 head 通信回路可解释性证据是**动机证据**非竞争者;Mixture-of-Depths 证明深度轴硬路由+STE 可训(existence proof),负载均衡教训入 stage-2 配方。
