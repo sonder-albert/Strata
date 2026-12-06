@@ -9530,3 +9530,22 @@ loomstream 实时捕获(不依赖 kernel 完结)首批训练数据:
 这反向验证了发射前审计的必要性:v6(带 checkpoint+快照修复)才是真正的判决跑,
 v5 截尾数据按预注册本来就只作参考。sidecar/headcar/base/lora 四臂若跑完仍有对照价值
 (矩阵记忆 vs 参数量控制),但 head 级判决全部押在 v6。
+
+---
+
+## 2026-12-06 (晚) run15 vacuous-leg 审计 — 解除警报,shaping 确实在梯度里
+
+**触发**:step 事件遥测里 r_length/r_loop/r_overlong 等所有整形分量恒 0.0——若 wrong-long
+整形没进 reward,整条训练腿 vacuous。审计结论:**误报,整形正常工作**。证据链:
+- step 事件的 r_* 字段是 vendor 项遥测,vendor 项被刻意全关(score_group_r14 设计),恒 0 是预期
+- 真正的 shaping 落账在 trajectory dump 的 `penalty_wronglong`:step0 实测 -0.145/-0.091/-0.072/-0.052
+  等,与 wrong 行 ntok/2048×0.2 的设计值精确一致
+- Terms.total property override 把 extras 折进 reward(单测覆盖,correct=+1 恒零整形的硬约束有
+  test_reward_units.py 把守)
+
+**遥测附带观察**(不作判决依据,判决在 math500 验收腿):think_tok first4 均值 312 → last4 均值 255,
+但 correct/wrong 不可分割,下降可能来自组组成漂移而非 shaping 本身。reward 均值 0.87-0.91 高位
+反映 GRPO 零方差组丢弃后 kept 组的高正确率,非池子变软。
+
+**流程教训入库**:vacuous-leg 审计的第一手证据必须在 trajectory dump 层,step 事件遥测只是
+vendor 遗产格式——下次审计直接 grep penalty_wronglong,不要被 r_*=0 误导。
