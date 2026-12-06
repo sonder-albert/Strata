@@ -212,3 +212,13 @@ Reading: the failure mass is concentrated in undecodable outputs (malformed JSON
 rather than wrong-function selection — consistent with the termination/formatting
 shaping being the binding constraint, not tool semantics. Remaining legs (MT-Bench,
 GPQA, LCB, RULER-4K) land in this section as they complete.
+
+**Failure anatomy (2026-12-07, decisive for interpretation)**: 35/35 examined
+undecodable rows are *meta-narration budget truncations*, not format incompetence —
+the model emits a "The user wants…" analysis prelude before the function call, and
+the gen=512 cap cuts the row before the call arrives. Rows that DO complete show the
+correct behavior (prelude + role switch + valid call). This is a generation-budget ×
+speech-habit interaction, not a termination failure. The 85-bfcl-gencap probe leg
+(same protocol at gen=1024) is queued in the activation chain to measure the rescue
+rate — if ≥60% of undecodable rows rescue with accuracy +5pp, the serving default
+gen-cap is a configuration issue, not a research problem.
