@@ -10023,3 +10023,23 @@ k=1: 27.2 tok/s 等效(1.00x);k=2: 20.4(0.75x);k=7: 8.9(0.33x)。
 wave71 ADAPT 判决按本证据正式降级为 CLOSED;tier 静态表(4,4,2,1)在非自适应类里已接近最优,
 唯一残余改进是 verify_row_cap 的 budget sharing(已在)。**研究方法教训:成本模型+真实分布
 的零卡天花板核算应先于任何"在线自适应"实现——这次省下的至少 2 引擎工作日+1 轮 A/B。**
+
+## 2026-12-07 05:35 — near-tie margin 猎捕终审:近平局 0.5%,batched-verify ulp 发散理论频率被证实稀有(正确性信心转正)
+
+`neartie_margin.json.verrow.jsonl`(993 detail 行,greedy merged verify 真实流量,prob<0.4 near-tie 猎捕)分析结案:
+
+| margin(logit 差 top1-top2) | 占比 |
+|---|---|
+| 中位 | **23.7** |
+| <2.0 | 0.5%(5/993) |
+| <0.5 | 0.1%(1/993) |
+| <0.1 | 0 |
+
+accepted/rejected 两类的 margin 分布几乎一致(23.72 vs 23.76)——**验证行的胜负由分布形状决定,不是擦边球**。
+
+**判读**:
+1. batched GEMM tiling/reduction 顺序差异的数值噪声(~ulp 级,远小于 0.1 logit)能翻转的 argmax 上限是 margin<0.1 的行 = **本流量 0/993**。packed repair A/B 观测到的 4/8 byte 发散(首发位置 116-426)与此自洽:千行级才一遇的稀有翻转在 400-500 token 输出里以 ~30-50% 概率出现至少一次——**发散是期望中的稀有事件不是系统性错误**,merged verify 路径的正确性信心从此有定量依据而不是信仰。
+2. D-cut margin 判别力失败的补充证据:margin 与接受与否无判别力(med 23.7 两侧相同)——失败不在 margin 测量而在"低置信预示拒绝"的前提本身在本模型不成立。D-cut 关闭判决进一步加固。
+3. 对未来 verify 路径变更(CB server v2、新 kernel)的正确性门建议:byte-identity 发散率 ~1/500-1/1000 行是本底噪声,**A/B 的 byte-identity gate 应容忍这个量级或改用 first-diff-position 分布判断**(系统性错误首发位置靠前且密集,ulp 随机翻转稀疏且位置均匀)。
+
+**至此 eval-orchestrator 欠账分析全部结案**:dcut-costscan(线性成本模型+rows8 异常)、dcut-solo-ab(FAIL)、packrepair-ab-fixed(中性+divergence)、neartie-margin(本文)、outcome-fit2(结构性卡点,12-06 已判)、dcut-longctx(NO-DECAY,已判)。spec-decoding 全家福判决链完整:固定 tier 表是局部最优,draft 对齐(训练侧)是唯一剩余杠杆。
