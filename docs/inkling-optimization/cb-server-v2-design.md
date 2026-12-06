@@ -621,6 +621,20 @@ packing in the literature — our novelty cannot come from packing itself, but t
 of its measured optimizations port to Metal with different parameters. Ordered by
 priority:
 
+> **STATUS UPDATE (same day, post-write)**: item 1 below is ALREADY CLOSED by measurement —
+> INK_SPEC_PACK_REPAIR was implemented 12-05 and the true ON/OFF A/B (leg 55, after the
+> env-semantics fix) landed 12-07 04:55: speedup 1.004 (neutral), acceptance unchanged,
+> byte-divergence 4/8 attributable to rare ulp argmax flips (near-tie base rate 0.5% of
+> rows, first-diff positions deep and sparse). Verdict: default OFF, retained as opt-in.
+> The LOON 47->17 ratio does NOT transfer because our baseline form is different: parallel=4
+> merged verify already amortizes most weight streaming; serial repair is ~31ms against a
+> chain throughput where it is a small share. This is the second instance of the same
+> evaluation error family as the dcut +11.3% false prophecy: never extrapolate a packing
+> win without measuring the target's share of the current critical path first. Items 2-3
+> below remain open.
+> 
+
+
 1. **Per-slot serial repair -> packed multi-row repair forward** (highest priority,
    pure host-side restructuring). LOON's controlled replay: split rounds cost 47
    full FFN weight-stream passes vs 17 packed (~2.8× transfer ratio, Eq.5) — and
