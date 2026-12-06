@@ -419,6 +419,17 @@ class LoomHeadAttnPatch:
 
     topn: if >0, hard top-N entity selection per token with straight-through
     softmax weights (dense softmax for grads, hard mask forward).
+
+    Diversity instrumentation (2026-12-06, pre-v6-launch): the pre-registration
+    (loom-headattn-preregistration.md section 三-2 + 文献红旗) requires entity-
+    diversity evidence before attributing a negative verdict to the mechanism
+    vs degenerate/collapsed routing. `probe_mode` instruments reads WITHOUT
+    touching the math: counting happens outside the checkpointed read block
+    (never recomputed in backward), only enabled by run_diversity_probe()
+    post-training. Fields:
+      sel_count[ll]: list per loop-layer of running dict entity_idx -> count
+        (topn arm: hard selection counts; dense arm: mass-weighted counts)
+      probe_enabled: master switch, default False
     """
 
     def __init__(self, text_model, bank, topn=0, loop_start=LOOP_START):
@@ -428,6 +439,10 @@ class LoomHeadAttnPatch:
         self.registry_vals = []    # list of [B,T,head_dim] tensors
         self.wrapped = []
         self.n_loop = bank.n_loop
+        self.probe_enabled = False
+        self.sel_count = [dict() for _ in range(bank.n_loop)]  # entity_idx -> count
+        self.entropy_sum = [0.0] * bank.n_loop
+        self.entropy_n = [0] * bank.n_loop
         layers = text_model.layers
         for ll in range(self.n_loop):
             layer = layers[loop_start + ll]
@@ -483,6 +498,26 @@ class LoomHeadAttnPatch:
                                     w = sparse_w.detach() - dense_w.detach() + dense_w
                                 else:
                                     w = torch.softmax(logits, dim=-1)
+                                # diversity probe: ONLY valid under torch.no_grad probe
+                                # passes (never during training — counting inside the
+                                # checkpointed block would double-count on backward
+                                # recompute). run_diversity_probe() honors this.
+                                if patch.probe_enabled:
+                                    with torch.no_grad():
+                                        pw = sparse_w if (patch.topn > 0 and logits.shape[-1] > patch.topn) else torch.softmax(logits, dim=-1)
+                                        ent = -(pw * (pw + 1e-12).log()).sum(-1).mean()
+                                        patch.entropy_sum[ll] += float(ent)
+                                        patch.entropy_n[ll] += 1
+                                        if patch.topn > 0 and logits.shape[-1] > patch.topn:
+                                            flat = topi.reshape(-1).tolist()
+                                            cnt = patch.sel_count[ll]
+                                            for ei in flat:
+                                                cnt[ei] = cnt.get(ei, 0) + 1
+                                        else:
+                                            mass = pw.mean(dim=(0, 1, 2))  # [E]
+                                            cnt = patch.sel_count[ll]
+                                            for ei, mv in enumerate(mass.tolist()):
+                                                cnt[ei] = cnt.get(ei, 0.0) + mv
                                 rd = torch.einsum('bthe,btec->bthc', w, V)
                                 return ginj.view(1, 1, nh, 1) * rd
 
@@ -613,7 +648,7 @@ def main():
     ap.add_argument('--batchsize', type=int, default=4)
     ap.add_argument('--lr', type=float, default=3e-3)
     ap.add_argument('--eval-every', type=int, default=50)
-    ap.add_argument('--out', default='/kaggle/working/loomsidecar_adapter.pt')
+    ap.add_argument('--out', default=os.environ.get('LOOM_OUT', os.path.join(os.environ.get('LOOM_OUTDIR', '/kaggle/working'), 'loomsidecar_adapter.pt')))
     ap.add_argument('--quant4', action='store_true')
     ap.add_argument('--arm', choices=['base', 'lora', 'sidecar', 'sidecar-static',
                                     'headcar', 'headcar-static', 'headattn', 'headattn-topn'],

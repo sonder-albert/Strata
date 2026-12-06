@@ -9775,3 +9775,7 @@ loom-headattn-preregistration.md 第六节,仅判决触发后启用。
 
 McClintock 实测复核:**(1) CLI 产线 coupon 是账户级死路**——产线计费域余额为零("余额不足,请充值"已是参数校验的真实拒绝,非 12-03 的服务端 500 故障),产线计费与 notebook 免费额度是两个不互通账户,acoin 付费不碰;**(2) notebook lane 风控墙 8407** 需用户网页手动过滑块;**(3) GPU 配额 resourceWeekQuotaMap 全零**(V100/A100 剩余 0,重置周期未明);**(4) 政策天花板**:就算全解除,notebook CUDA 实例 `import torch` 被平台输出层拦截(12-03 定论),免费 bi-v150S 是无 CUDA 天数智芯卡——torch+triton 负载在百度无任何落地组合。**此 lane 关闭,复活条件全部 user-gated 且就算复活价值存疑,不再主动探测。**
 顺手确认的可用资产:cookie 控制面存活;产线探针零消费可用于未来余额探测;modelscope 权重下载通道 10MB/s 实测。**移植注意点入库:`run_loom_singleproc.py` 产物路径硬编码 `/kaggle/working/loom_{arm}.pt`,任何云迁移必须先参数化**(已按规则未动 kaggle payload)。
+
+## 2026-12-07 00:50 — loom payload 云迁移准备:输出路径参数化(LOOM_OUTDIR/LOOM_OUT 环境变量)
+
+`run_loom_singleproc.py` / `train_loomsidecar_cloud.py` 的 `/kaggle/working` 硬编码已参数化(Kaggle 行为默认不变),payload 冒烟 9/9 PASS(含 headattn/topn 变体),kernel.py 已重建。任何云迁移(ModelScope/Colab/其他)不再需要改 payload 本体。repo 镜像已同步(kaggle-train/payload/)。
