@@ -613,3 +613,45 @@ calls "online draft automaton" is concretely:
 Do-not-copy confirmed: their executor.py (434K) + draft_tree.py (88K) + request.py
 (318K) are CUDA-graph/SGLang-specific plumbing at datacenter scale; the wavefront
 SCHEDULE is the idea, the code is not portable to Metal.
+
+## Amendment 2026-12-07: LOON execution-layer ports — packed repair, tile-quantization audit, zero-copy rollback
+
+LOON (2612.05572, deepread `research/loon-deepread.md`) occupies execution-layer
+packing in the literature — our novelty cannot come from packing itself, but three
+of its measured optimizations port to Metal with different parameters. Ordered by
+priority:
+
+1. **Per-slot serial repair -> packed multi-row repair forward** (highest priority,
+   pure host-side restructuring). LOON's controlled replay: split rounds cost 47
+   full FFN weight-stream passes vs 17 packed (~2.8× transfer ratio, Eq.5) — and
+   M1 Max M=1 decode is the SAME weight-bound regime (their hardest portable
+   evidence). Our worst case is structurally identical: when several slots reject
+   simultaneously, each repair currently streams the full weight pack per slot
+   (the degenerate "sum of ceil(n_r/u)" form). Packing repair rows across slots
+   into one forward amortizes the weight stream exactly like StepPack. Design
+   note: repair rows share the same KV history only within a slot — cross-slot
+   packing must respect per-slot causal masks (RoundKV Eq.8 already solves the
+   same problem; our row-batching machinery is the isomorph).
+2. **Verify-row count vs Metal GEMM tile quantization audit.** LOON's TileCheck
+   monetizes HMX tile-height slack (w=32) for +16.8% — the CHECK content is
+   non-portable (Ouro early-exit training artifact; fg-probe CLOSED verdict
+   stands on Inkling), but the SLOT DESIGN is unclaimed: free rows in the
+   vocab-projection tile are a budget anyone can spend. Metal GEMM threadgroups
+   quantize the M dim at 8/16/32 rows — measure what our verify batches waste
+   to rounding, then decide what rides the slack (candidates: draft context
+   prefetch, probe input rows — NOT intermediate-pass readout checks).
+3. **fp8 KV write-layout audit + zero-copy rollback confirmation.** RoundKV's
+   principle: write KV in the attention kernel's native consumption layout at
+   insert time, never repack on read (net -142ms on NPU). Audit whether our fp8
+   KV path transposes/repacks between write and consume; if yes the same
+   elimination applies. Rollback zero-copy (bytes stay, mask excludes, same-
+   address overwrite) — our rollback_slot already cuts without moving KV; confirm
+   the conv-state path matches (SNAP snapshots remain the preemption enabler,
+   unchanged).
+
+Explicitly excluded: intermediate-pass readout as verify/draft source (CLOSED);
+explicit double-buffering (no DMA/VTCM execution model on Metal — the GPU
+pipeline overlaps memory and compute implicitly). Attention-dispersion tax
+warning (§5.11: 3.8× degradation with more in-flight rounds): our merged-verify
+rows share one KV history, so we are structurally exempt — a genuine advantage
+over cross-round pipelines, keep it that way when pass-pipelining is designed.
