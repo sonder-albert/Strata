@@ -9215,3 +9215,31 @@ draft-state 复用的充分条件。作为 LoopAhead 的 baseline 参照价值�
 
 其它新条目(仅登记不动工):LoopD 已在前批收割;LoopDrive/BiLoopFormer/IGGLoop
 是 vision/驾驶领域;Mixture of Looped Modalities 多模态。
+
+## 2026-12-06 20:20 — Pass-exit draft probe:Inkling 训练免费自投机路线 GO/NO-GO 判决(NO-GO)
+
+**测量**(math500_tagged_windows.npz 4488 窗 × 77 位 × 4 通道 f4 hidden taps,
+流式 inflate 采样 250 窗 16906 个生成位):各 pass 出口 hidden 过 final_norm+unembed
+的 argmax 与最终 pass 的一致率——
+
+| 通道 | 与 final(ch3) top-1 一致率 |
+|---|---|
+| ch0(浅) | **0.011** |
+| ch1(中) | **0.029** |
+| ch2(深前一程) | 0.176 |
+
+**判决:LoopAhead(2611.40037)式训练免费早退自投机在 Inkling 上死刑**。
+pass1 出口预测与最终答案几乎零一致(1.1%),连最深的 ch2 也只有 17.6%——
+作为 draft 连随机噪声水平都谈不上可用(dflash 接受率再低也有 40-77% 前缀级)。
+机制解释:Inkling 只有 3 pass,pass 间的语义表征跨度极大(对比 Huginn 32 次迭代
+的渐进收敛),浅层出口根本不是"粗略版答案"而是"另一个任务"。**含义反向锁定:
+Inkling 的 draft 必须走训练路线(dspark/DFlash2/Floodgates-LoRA),training-free
+路线不存在**——这为 draft 对齐的优先级提供了机制级论据,也把 LoopAhead 从
+适配候选降级为纯参考(block wavefront 编排思想仍可借鉴进 CB server v2,
+与早退无关)。
+
+**数据注意**:通道语义是推断(ch0/1/2/3≈pass1/2/3/final 出口),未逐字节对照
+tapdump 采集代码;但 0.011/0.029/0.176 的单调梯度本身就支持该解读(若通道
+含义不同,单调结构不会这么干净)。npz 是 deflate 压缩的 12.7GB float 阵列
+(压缩率仅 7%,hidden state 不可压——蒸馏数据产品应直接写未压缩 mmap 格式,
+本次流式解析花了 ~10min CPU 是格式税)。
