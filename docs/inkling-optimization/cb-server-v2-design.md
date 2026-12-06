@@ -576,3 +576,40 @@ found a **silent correctness hole**, repaired in this commit:
    row width (n_kv*head_dim); the drafter's own head geometry is assumed equal.
    Output correctness unaffected (drafts are proposals), worth a revisit if
    acceptance telemetry diverges between cache-hit and cold admissions.
+
+## Amendment 2026-12-06: LoopAhead source review — draft-source unification + wavefront verification
+
+Read the actual implementation (`/tmp/loopahead-ref`, 6.4K shallow_verify.py is the
+readable core; the rest of engine/ is ~2MB of CUDA-graph plumbing). What the paper
+calls "online draft automaton" is concretely:
+
+1. **EarlyBonusAutomaton = n-gram over verified context + first-stage top-k injections** —
+   their "history drafts" are literally our copy-prop suffix matcher (INK_COPY_PROP).
+   This is a strong cross-validation of the copy-prop direction: on six looped models
+   the automaton carries a large fraction of accepted tokens. The training-free part
+   of LoopAhead is NOT the early-exit logits being good — it is the ngram automaton
+   plus the block pipeline. (Consistent with our 12-06 pass-exit probe: early-exit
+   logits on Inkling agree with final at 1.1%, useless as a draft source; ngram/copy
+   context is the real training-free signal.)
+2. **Wavefront verification**: the draft block advances through loop stages
+   progressively — stage q1 verified first, accepted hidden states REUSED as inputs
+   to deeper stages instead of recomputed. Rejection at stage k aborts deeper compute
+   for the suffix. Final-depth logits remain the sole acceptance authority (lossless).
+   For Inkling's 3-pass core: pass1 verify of the chain is 1/3 the cost, and since
+   our probe shows pass1 predictions are nearly orthogonal to final, pass1 CANNOT
+   reject anything meaningful — wavefront staging is only worth it if acceptance
+   stats show pass2-vs-final divergence concentrated early. Measure first
+   (existing verrow dump + depth-tap); do not build on faith.
+3. **Draft-source unification (the actual design takeaway)**: CB server v2 should treat
+   draft chains as a merged tree fed by three sources with per-source priors:
+   - learned drafter (dspark/DFlash2) — high precision, training cost
+   - copy-prop automaton (exists, INK_COPY_PROP) — free, high precision on repetitive
+     contexts, zero coverage elsewhere
+   - floodgates mask-rows (needs LoRA training, deferred) — the 7.5x ceiling path
+   The verify batch dedupes shared prefixes across sources (tree, not chains). Our
+   current chain-per-slot merged verify is the tree degenerate case; tree attention
+   kernel remains the blocker for the full form.
+
+Do-not-copy confirmed: their executor.py (434K) + draft_tree.py (88K) + request.py
+(318K) are CUDA-graph/SGLang-specific plumbing at datacenter scale; the wavefront
+SCHEDULE is the idea, the code is not portable to Metal.
