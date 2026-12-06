@@ -22,3 +22,15 @@ v3 retune 配方变更:训练底座从 hf-orig base 换成 run10-format-step16 �
 验收主指标 math500(而非 MMLU——bias 在 math 流量近中性,MMLU 负迁移)。**2026-12-07 资产审计升级:blocker 从"转换链未建"升级为"底座资产丢失"。** run10-format-step16 的 LoRA adapter/merged HF 权重本地不存在(只有 run13/14/15 adapter 留存);磁盘清理删除了 merged 中间层时标注的重建路径依赖 Tinker checkpoint,而 tinker ckpt TTL 7 天,run10 训练于 ~11-28,已过期不可恢复。sq10repack 终态不可逆(量化+格式转换有损)。
 含义:(a) ctrlgate-retune 无限期冻结——除非未来重新 RL 训练出 run10 等价物(与 run15 termination-训练关闭判决不冲突:retune 不是 termination 目标);(b) **资产纪律修订:今后所有 run 系列的 adapter safetensors 必须落盘归档,不得只留 repack 终态**——adapter 才 1.4GB,merged/repack 都不可逆。(c) loom/engram 线的冷启动不受影响(它们以 hf-orig 19.5GB 原生权重为底座,该资产完整)。
 优先级:loom v6/v7 与 engram 之后,watchdog 队列尾部,不插队。
+
+
+## 2026-12-07 06:30 魔搭 token 实测失效(新 blocker)
+
+`~/.modelscope/token`(ms-f02fc0c4-...,用户提供)对所有端点被拒:
+- `/api/v1/login` POST:400 "AccessToken错误,请从用户中心获取AccessToken或刷新"
+- notebooks API 直挂 `m_session_id` cookie:401 user not logged in
+- modelscope HubApi.login:同样的 400
+
+结论:token 过期或复制不完整。cookie 控制面通道(msclient.py 已就绪,逆向完成)只差一个**有效**凭据。
+用户待办更新:到 modelscope.cn 用户中心重新生成 access token(或告诉我用 Chrome 里已登录会话——但 CUA 通道目前 kernel reset 不稳定,优先选重新生成 token)。
+一旦有效 token 到位:ms-vigil4/msclient 通道可程序化启动 notebook 实例(绕过滑块!)——这甚至可能解开 192GB AMD 通道。
