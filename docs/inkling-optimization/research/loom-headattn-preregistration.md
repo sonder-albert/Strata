@@ -137,3 +137,18 @@ kernel.py 已从 payload 重建(62KB);watchdog 点火时还会再重建一次(�
 
 4a. **键更新频率/EMA 系数扫描子实验**(LoFormer-D 死因驱动):LoFormer-D 的 token-dependent keys 使垂直 routing 失败——内容相关键在深度轴引入路由自举不稳定。stage-2 的可训练写端不得默认"键随梯度自由更新";必须扫描:EMA 系数 {0.9, 0.99, 0.999} × 键更新频率 {每步, 每 10 步, 每 100 步},并把"键冻结+值训练"作为对照臂。LoFormer-D 写入 related work 失败案例分析。
 4b. **sparse-free 出口的双重归因纪律**:若 dense≫topn,先查 dense 臂 diversity 探针 top5_share——dense 本身已高度集中(top5_share>0.5)而 topn 仍输,归因指向 STE 梯度失配而非长尾信息;dense 分布均匀而 topn 输,才是长尾实体携带真信息的证据。CARE(2605.20223)报告 dense 跨层 attention 权重坍缩到 1-2 层、与 mHC ~2 有效流互证——**深度轴路由自发集中化是三条独立证据同向的先验**,topn parity 时部署形态直接锁 sparse。
+
+---
+
+## 九、wave70 erratum(2026-12-07,数据落地前;不改判决数学,修正文献依据)
+
+arXiv 一手核验(headaxis-wave70-scan.md):**LoFormer(2605.21646)/CARE(2605.20223)为幻觉引文**,§六补编与§八中以其为依据的表述失效。修正:
+
+1. §八"新颖性更新"段撤销:dense headattn 定位回到§六原始版本(Loom 绕开未测的精确实体对照 + "exact-entity vertical attention as a post-hoc adapter"写作定位);headattn-topn 与 looped-pass 注册表零命中维持;组合置信度 ~90% 维持。
+2. §八-4a:EMA×更新频率扫描与"键冻结+值训练"对照臂**保留**(通用稳健性),文献依据由"LoFormer-D 死因"改写为 STE 渐近偏差风险(Yin 2019 系);删除 LoFormer-D related-work 写作计划。
+3. §八-4b:双重归因纪律保留;集中化先验证据改为 mHC(2609.05309,核验真)+ delta-AttnRes(2605.18855,全文精读)两条,CARE 引用删除;sparse-free 结论方向不变。
+4. **新增配方修正(wave70,stage-2 生效)**:load-balancing aux loss 从"必补"降级为**可选小系数正则**——MoD 深度轴硬路由无 aux loss 亦训稳,实体检索语境无容量约束,强制均衡与自发集中化证据反向拉扯。防坍缩组合改为:warmup 期 Gumbel 噪声(联合训练衰减至零)+ 熵监控 + **温度重启逃逸**(STE 锁死解药,新增)。
+5. **delta-form 简化**:v6 实体(head attention 输出=sublayer 增量)本身已是 delta-form,stage-2 无需"减均值"改造;真正吸收的两条 delta-AttnRes 全文配方:键 RMSNorm 化后打分(零成本默认)+ additive zero-init 无扰动先例(可引原文数字:对比度 0.2→0.6、replacement 式 ~2000 步恢复尖峰)。
+6. **FFN 实体扩展解锁**:delta-AttnRes 全文证明 MLP 与 attention 输出子空间互补、可作独立路由源——v7 可选 arm headattn-ffn 文献托底成立;触发条件:仅当 v6 diversity 探针显示 attention-only 实体多样性不足(effective < Michel/Voita 冗余先验数十量级)时启用,不默认扩展(省推理税)。
+7. diversity 探针增补(stage-2 生效,不改 v6):跨 pass 同位实体对 mean cosine——looped 注册表特有的键对比度稀释风险(delta-AttnRes §4.1 因果链转译)。
+8. **写作纪律**:v6/v7 报告禁止引用 LoFormer/CARE;关键引文必须 arXiv 摘要页 ID-标题一手核验(本轮 Loom/mHC/MHAR/delta-AttnRes 四篇已核验为真)。

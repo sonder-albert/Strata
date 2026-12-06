@@ -9801,3 +9801,10 @@ McClintock 实测复核:**(1) CLI 产线 coupon 是账户级死路**——产线
 ## 2026-12-07 02:10 — ctrlgate-v1 HF 发布包终审打磨(只欠 hf auth login)
 
 修正三处过期/缺失:(1) **v2 "in training" 段是过期信息**——该 run 已死于 fineweb 下载(fineweb pipeline 故障),且按 triton 前向事故终审,其训练数字不可复现——README 改为诚实状态说明:v1 仍发布因 validation 是 engine 侧 canonical A/B 实测,训练配方数字标注为 indicative;(2) **scope note 补入**:base-sq10 分布专用,run 系谱系不组合(double-counting 同一杠杆);(3) **mmlu canonical 落地:base 57.6% → ctrlgate 55.8%(−1.8pp)负面证据**——gsm8k 严格收益不泛化到知识回忆格式,README 如实披露,provenance.json 已更新。发布包七件齐全,publish.sh 一键可发,唯一前置:用户 `hf auth login`。
+
+## 2026-12-07 02:30 — head 轴 attention wave70:幻觉引文清算 + v7 设计输入锁定(deep-research 双 subagent)
+
+用户 steer(head 轴为什么不做 attention/类 attention、完全自由 loom + DSA 式 top-N)的实验载体 v6 六臂已武装待点火;本轮 deep-research 框架产出:
+1. **wave70 文献补扫**(research/headaxis-wave70-scan.md,arXiv 主站恢复可达后一手核验):**wave68 的 LoFormer(2605.21646)/CARE(2605.20223)为幻觉引文**——dense 臂"最近邻"重新空出,新颖性回修至 wave68 正文定位;2026Q4 head 轴检索式通信零新抢发;FFN 实体扩展有 delta-AttnRes 全文托底(MLP/attention 输出子空间互补);STE top-N 配方重定性(aux loss 降级可选,新增温度重启逃逸);意外收获:v6 实体定义本身已是 delta-form,无需减均值改造。erratum 已追加进 crosshead-scan 与预注册§九。
+2. **v7 stage-2 设计文档**(research/loom-v7-stage2-design.md,编写中):触发条件矩阵、EMA 写端扫描、DSA warmup+Gumbel+温度重启、RMSNorm 键、FFN 实体可选 arm、Metal 成本核算、T4 预算。v6 payload 全程零触碰(watchdog 点火纪律)。
+3. 运维顺手清理:ms-vigil 重复实例 3→1(周四遗留两份轮询白烧 API);run15 acceptance ifeval 173/541 进行中,verdict ETA ~04:30 不变。

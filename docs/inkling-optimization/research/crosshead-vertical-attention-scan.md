@@ -151,3 +151,15 @@ LoFormer-L/CAQ 是**全 dense soft** 垂直 attention(对所有上游 layer-head
 - **但对 v6 规则 B 的解读增加两条新约束**:
   (i) **sparse-free 出口的先验上修**:CARE 的 dense 坍缩到 1-2 层 + mHC ~2 有效流 + LoFormer 无稀疏需求——若 topn ≈ dense,与三条独立证据同向,可放心锁部署形态;若 dense ≫ topn,现在需要**双重归因**:除预注册已有的 STE 梯度失配/熵坍缩外,加上"垂直检索本身倾向于集中化,top-16 可能不是瓶颈而是过度宽松"——应查 diversity 探针里 dense 臂的 top5_share,若 dense 本身就高度集中而 topn 仍输,归因指向梯度失配而非长尾信息。
   (ii) **stage-2 可训练写端的警示升级**:LoFormer-D 的 token-dependent-keys 失败是除梯度失配外的第二个独立死因假说(内容相关键在深度轴上引入路由自举不稳定);stage-2 的 VQ-VAE 式键更新配方应加入"键更新频率/EMA 系数扫描"子实验,并把 LoFormer-D 写进 related work 的失败案例分析。
+
+---
+
+## ERRATUM(2026-12-07 wave70,arXiv 一手核验)
+
+**本文 MCM/MCPA 精读补证段的 LoFormer(2605.21646)与 CARE(2605.20223)两条引文经 arXiv.org 一手核验为幻觉/张冠李戴**:2605.21646 实为原型解释论文,2605.20223 实为视频表征论文;真实文献中不存在名为 LoFormer 的垂直 attention 架构。相应"LoFormer 是 dense 臂最近邻""LoFormer-D token-dependent keys 失败""CARE dense 坍缩到 1-2 层"三条证据链**全部作废**。影响:
+
+- dense headattn 新颖性定位**回修**为正文原始版本(Loom 绕开而未测的精确实体对照),组合置信度维持 ~90%;
+- sparse-free 先验上修的证据从三条减为两条(mHC ~2 有效流 2609.05309 已核验为真 + delta-AttnRes 坍缩分析全文),**结论方向维持**;
+- stage-2 EMA/键更新扫描作为通用稳健性设计保留,文献依据改为 STE 批评文献渐近偏差风险。
+
+完整核验记录:`research/headaxis-wave70-scan.md`。教训:snippet 级交叉验证不足以防检索语料幻影条目,关键引文必须 arXiv 摘要页一手核验 ID-标题一致性。
