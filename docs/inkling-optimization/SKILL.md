@@ -8991,3 +8991,23 @@ step-time 标定),刷新 12-12。**后果:depthkv(1500 步)+ loomsidecar 六臂�
 **SDK 新通路固化**:`api.build_kaggle_client().kernels.kernels_api_client` 有
 `cancel_kernel_session` / `get_kernel_session_status` / `get_accelerator_quota_statistics`——
 状态查询和主动取消不再需要猜 REST 端点。quota 查询应加入每次 push 前的例行检查。
+
+## 2026-12-06 10:50 — depthkv v5 真实死法 + T4 显存修复实战验证 + run13 验收三腿落地
+
+**depthkv v5 死亡解剖**(logNullable 收割):不是 OOM——memprobe 显示 gpu alloc 从加载
+6.4GB 到训练启动**全程平坦无增长**,T4 显存修复(pad 消除+chunk-8+xg 不驻留)在真实
+T4 上实战成立。真正死因是 `UnboundLocalError: lm_head`——验证门块(line 241)在
+`lm_head` 赋值块(line 280)之前执行,纯 Python 定义顺序 bug,加载花了 1037s 后死于
+一行顺序错误。**教训:Kaggle kernel 的死亡成本主要是 17 分钟加载时间,本地必须
+ast/干跑验证定义顺序,不能只靠 syntax check**。修复已落地(赋值块前移,kernel.py
+嵌入字节级验证 assign@223 < use@245),dkvv6push watchdog 已武装(每次尝试前强制
+重建 kernel.py——上一个教训的固化)。
+
+**run13 验收现状**(math500 在跑):
+- gsm8k strict 94.67%(对照 run11-step16 94.7% 持平)
+- ifeval strict 34.2%/inst 47.5%(run10-step16 31.8/44.6,run12 32.7/46.0 —— run13
+  是约束系里 ifeval 最高的,+1.5pp 于 run12)
+- loopstress 0/24 全杀(tight 0 spiral 0),think_tok 中位 417
+- math500(H1 ntok≤190 / H2 acc≥92% 判读门)编排器在跑
+
+**loomsidecar v4 已 push QUEUED**(10:44),T4 显存修复版六臂实验终于上路。
