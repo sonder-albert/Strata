@@ -9111,3 +9111,23 @@ run14 方向按判读树 H1-不过分支:转 token 级信息增量度量(候选:
 - Kaggle:depthkv v7(lm_head 修复版)与 loomsidecar v4 **双双 QUEUED**——配额幽灵
   解除,硬件分配排队中。注意周配额约束(21600s/周)下两任务不可能都跑完 1500 步,
   loom 优先裁决不变:depthkv 若 step-time 暴露 compile-eager 灾难立即 cancel。
+
+## 2026-12-06 13:50 — run14 点火(leader 裁决记录)
+
+实现负责人 forge 交付可点火状态(15/15 reward 单测、13-gram 活体 0 碰撞、L5 占比
+40.0% 整)。leader 裁决三处偏差:
+
+1. **constraints/loop 训练行清零 —— 认可**。机理辩护成立:partial-credit 和注入污染
+   的行在纯结果奖励下无法定价,保留即重新引入本实验要切除的奖励噪声。csat hidden
+   gate 保留提供观测。
+2. correctness 判据对齐验收通道(math_verify/hendrycks)—— 认可(判据-验收一致性
+   本来就是铁律)。
+3. runaway=0 非 -1 —— 认可(负值即惩罚,违反单变量切割)。
+
+**配额决策**:免费层直接点火(run13 全程免费层完成证明额度够一轮),失败再动 $10。
+池源偏差记录:OpenR1 无 level 标注弃用,实际用 hendrycks MATH train split(预注册
+候选之一),碰撞剔除 99 条有实样(`x²-20x+36` vs `x²+1300x+1300` 同骨架——检查
+确实咬人,不是摆设)。
+
+13:48 点火,screen run14launch,16 步预期数小时。完成后验收链与 run13 同款
+(gsm8k/math500/ifeval/loopstress 四门)+ 难池特有 H3(L5≥75%)。
