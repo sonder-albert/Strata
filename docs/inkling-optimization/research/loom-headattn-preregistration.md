@@ -78,3 +78,29 @@ LoRA 折叠后推理零成本;headattn-topn 有非零但很小的成本(16 实�
 - Loom 原论文矩阵记忆路线**推理侧已关闭**(SKILL.md 12-05/12-06 条目:decode 84.6–92.3% of baseline,M∝T 字节税);本实验是 head 级路由机制的独立检验,**不是给矩阵记忆翻案**。sidecar/headcar 两臂仅为参照系,其"赢"不自动翻案——需先过长上下文字节税核算。
 - 优化器 muon 系(SparrowND)为全臂统一,符合用户 standing order。
 - 本线优先级:架构魔改(本线在内) > infra 重构 > draft;与 MoTA/ctrlgate 的竞争关系按规则 A-parity 出口裁决。
+
+---
+
+## 六、文献定位补编(2026-12-06 深夜,数据落地前;不改任何阈值,只规定写作定位与 stage-2 设计输入)
+
+平行文献核查(subagent,8-12 检索预算,一手来源)结论:
+
+**新颖性精确边界**:
+- 稠密 per-token per-head 垂直路由的**概念**已被 Loom(2611.30634)抢先发表——它甚至明说"naive vertical attention over raw head entities is expensive"然后绕开它。**但 Loom 从未测试精确实体版**:我们的 headattn 恰恰是它假设不行却不曾实验的对照。写作定位必须改为:**"exact-entity vertical attention as a post-hoc adapter for looped transformers"**,而非 vertical attention 本身。
+- **headattn-topn(深度轴 DSA 式硬 top-N + STE)是最强新颖性核心**:DSA/NSA 在 token 轴、MoE 在 expert 轴、Loom 稠密在深度轴——top-N 跨层跨 head 实体选择在文献中零命中。
+- **跨 loop-pass 的 head 实体注册表**(同物理层不同 pass 作为独立实体)是无人区:ARLoop/What-Survives-a-Loop 全部是层粒度,无 head 粒度跨 recurrence 机制。
+- 动机性佐证:MHAR(2607.27230)发现子空间对"读哪层"存在分歧且随宽度增长——head 粒度路由有第一性原理依据;mHC stream 分析(2609.05309)发现实际仅用 ~2 条有效流,弱支持稀疏化损失小。
+
+**stage-2 设计输入(仅当规则 A 触发时启用,按价值排序)**:
+1. **DSA 两阶段 router warmup**:先冻结骨干、用 KL 对齐 topn router 的选择分布到稠密 headattn 的 softmax 分布,再联合训练——避免冷启动随机硬选择污染 zero-gated adapter 的早期信号(DeepSeek-V3.2/NSA 配方直译)。
+2. **MoE STE 全套**:当前 v6 实现 `w = sparse.detach() − dense.detach() + dense` 已匹配文献标准;**缺 load-balancing aux loss** `L_aux = N·Σf_i·P_i`(Fedus 2022)与 Gumbel 探索噪声(训练时加、eval 确定性)——stage-2 必补。
+3. **熵坍缩防护**:实体选择计数监控 + 死实体(从不进任何 head top-N)抖动重置 + 注册表键 mean pairwise cosine/effective rank 作为坍缩指标;keys 单位范数化。
+4. **可训练写端**:VQ-VAE 式反向承诺损失 `β·||k − sg(q̄)||²` 限于被选 (q,k) 对,让键向真实选择它的 query 漂移而非坍缩。
+5. **delta 形实体注册**(delta-AttnRes 2605.18855 证据:对比度从 flat 提到 max≈0.6):注册 `head_output − per-layer-mean` 而非原始值。
+6. **pass-index embedding 加进实体键**(ARLoop 证据):同层跨 pass 实体训练初期近乎重复,pass 嵌入让 router 先学 pass 级偏好再学 head 级——成本极小,stage-2 默认包含。
+7. **N 扫描 {4,8,16,32}**(mHC 证据:N=16 可能已超过模型实际利用量)。
+8. zero-gated 注入有验证先例:delta-AttnRes/MHAR 8B 转换(+3.2 GSM8K/+3.1 GPQA),引用之;文献建议**显式排程 gate 开放**而非依赖梯度自发——stage-2 考虑 gate-opening schedule。
+
+**红旗备案**:
+- head 冗余文献(Michel 2019/Voita 2019):大量 head 可剪——注册表有效多样性可能远小于 864;判决时若机制阴性,先测实体多样性再归因(已并入规则三-2 的混淆清单语义)。反向解读:Voita 显示少数专门 head 承担重活且最后被剪——恰是 top-N 选择要利用的结构。
+- Loom 的存在对新颖性是威胁、对方向 validity 是最强正面证据(3× 算力等效 + 深层 head 保活 3×)——写作时必须 explicitly position against Loom。
