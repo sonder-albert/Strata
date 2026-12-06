@@ -213,6 +213,30 @@ rather than wrong-function selection — consistent with the termination/formatt
 shaping being the binding constraint, not tool semantics. Remaining legs (MT-Bench,
 GPQA, LCB, RULER-4K) land in this section as they complete.
 
+### 3.5 Mainstream sweep leg 2 — GPQA Diamond (2026-12-07, run10-format-step16-sq10repack)
+
+198-question graduate science MC (community mirror of the gated diamond set), greedy
+temp-0, gen 2048, coverage 1.000, 6099s wall, 35.9 tok/s:
+
+| Metric | Value |
+|---|---|
+| Overall accuracy | **0.497** (98/197) |
+| Physics | 0.64 (55/86) |
+| Chemistry | 0.38 (35/93) |
+| Biology | 0.44 (8/18) |
+| noparse | 28/197 (14.2%) — counted wrong per protocol |
+| cap truncation | **0 rows** (max ntok 1924 < 2048 cap) |
+
+Reading: unlike BFCL, this is NOT a budget-truncation artifact — zero rows hit the
+gen cap. The 49.7% is a genuine capability/reasoning measurement on this checkpoint,
+with a steep domain split (physics-strong, chemistry-weak). Context: community-reported
+GPQA numbers on this model family span a wide range depending on protocol (the noloop
+fork's claimed 78.3% used a different prompt/scoring setup and could not be reproduced
+in our ifeval/math500/gsm8k cross-evals). The honest interpretation: RL termination
+shaping did not cost GPQA-visible capability, but the base model's chemistry/biology
+reasoning is the binding constraint. 14% noparse (boxed-letter extraction failure) is
+the one format-shaped slice — a candidate for the same meta-narration anatomy as BFCL.
+
 **Failure anatomy (2026-12-07, decisive for interpretation)**: 35/35 examined
 undecodable rows are *meta-narration budget truncations*, not format incompetence —
 the model emits a "The user wants…" analysis prelude before the function call, and
