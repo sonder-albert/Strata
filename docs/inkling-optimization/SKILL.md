@@ -9967,3 +9967,19 @@ d2_gate(调度层微批填隙)移植评估立项合法。注意 3.3% 的上限�
 3. 综合:零收益 + 非零正确性风险 = **默认 OFF 维持,不转正**。env flag 保留(opt-in)给未来高 repair 密度的 serving 形态;若那时启用,必须先过 near-tie 定量门。
 
 **教训入库**:offline 推演(LOON 2.8x)在本机流量上不迁移的原因始终是**基线形态不同**——评估任何 packing/合并类优化前必须先问"当前 critical path 上这个目标占多少字节",dcut 的 +11.3% 假预言与本次是同族错误。
+
+## 2026-12-07 05:00 — sampled-spec 真机网格落地:开放生成流量上 spec 全线净负,CE-rate 预言本机复现
+
+`sampled_spec_ab`(T∈{0.6,0.75,0.9} × {off,greedy,sampled} × beta=1.0,5 条开放生成 prompt ×2 repeats,gen 192)第一腿 rc=0,`/tmp/sampled_spec_ab.json`:
+
+| T | off tok/s | greedy spec | sampled spec | 接受率(greedy/sampled) |
+|---|---|---|---|---|
+| 0.6 | 25.30 | 21.28(**0.841x**) | 20.52(0.811x) | 26.7% / 26.2% |
+| 0.75 | 25.26 | 20.11(0.796x) | 19.97(0.791x) | 23.5% / 25.1% |
+| 0.9 | 24.53 | 19.52(0.796x) | 19.77(0.806x) | 23.2% / 25.4% |
+
+**三-layer 判读**:
+1. **workload 决定 spec 盈亏**:同样深度 7 默认链,byteident 数学/代码流量 acc 83% 时 +37-57% 净收益,开放生成 acc ~25% 时 -16~-21% 净亏损。粗算(depth7,verify=31+14.7r,~134ms/循环):acc 26% → 每循环 ~1.8 committed token(~13.4 tok/s 等效)叠加 draft 成本 vs off 25 tok/s——算术上吻合观测。这不是回归,是 CE-rate(2612.04869)"低 CE 预算下 drafter 不匹配时 spec 是负收益"的本机一手复现。
+2. **greedy≈sampled 差 <1.5pp**:in-domain(Inkling 自身分布)上 T<1 时 drafter  sharpening 空间很小——CE-rate 论文的 1.94x 收益来自 out-of-domain 文本(Llama drafter 对别家 target)。β 校准收益预期下调,但校准实验成本也低(10-20 prompt),仍值得做,优先级降一档。
+3. **采样模式下 spec 默认 ON 的现状在开放生成流量上是净亏损**——但这是 solo 口径,生产是 parallel=4 merged verify(verify 行被多槽摊薄,盈亏平衡点大幅左移)。**禁止用此表外推生产配置**;parallel 口径的答案在 spec-cost-table 腿(在跑)的 rows 分布拟合里。
+4. CurveK(在线 k 选择)价值重估上升:同一引擎上 acc 83%→25% 跨 workload 摆动,k=7 固定深度在低端是灾难。k 必须随 accepted-depth 直方图在线收缩——wave71 的 ADAPT 判决被本机数据加强。
