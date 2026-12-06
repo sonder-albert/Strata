@@ -147,3 +147,17 @@ Q3  【零数学风险 fallback】sampler-match：
 ## 附：对 ink_serve.h 现状的精确勘误
 
 `verify_draft_logits`（286-340 行）注释自称"accepts with probability p(draft_tok)…marginal 100% mathematically identical"——**该声明仅当 draft 为 one-hot（greedy 链/copy-proposal）时成立**。当前所有调用方确实只喂 one-hot 提案（greedy 门控 2269/2816 行），所以**线上现状是精确的，注释的数学断言放错了条件**。一旦门控打开、采样 draft 进来而 verify 不改，偏差立刻产生。修正顺序：先在 verify 里加 q 通道，再开门控，两步不可颠倒。
+
+---
+
+## 八、增补（2026-12-07 实现后）:D-cut 与 sampled 链的交互设计决策
+
+**问题**:D-cut 的 per-step 置信度来自 argmax 链的 top1−top2 margin（`dcut_c_from_margin` 拟合在 greedy 链分布上）。sampled 链当前不写 margins，全零 margin 会被 `sigmoid((0−13)/8.5)≈0.18` 系统性误读为低置信，D-cut 会把深度压到 1——不是崩溃，但会静默吞掉 sampled-spec 的全部收益。在解决前，两者生产组合禁止。
+
+**候选方案评估**:
+
+1. **沿用 margin 语义（在 sampled 扫描里同时算 top1−top2）**——成本低（qsum 已算 softmax 统计，top2 扫描部分可复用 argmax2 内核），但 margin 拟合的 sigmoid 是在 greedy 链上校准的;采样链的实际草稿是 q 的样本而非 argmax,margin 与真实接受率的映射漂移，必须重新校准，不能沿用 μ=13/S=8.5。
+2. **用 q(d_i)（草稿 token 自身的草稿概率）作置信输入**——数学上更贴合采样链：E[accept]=Σ_d min(q(d),p(d))=1−TV(p,q)，链级生存率由分布匹配度决定;在 p≈q 的常态下，q(d) 低的位置正是"样本落进长尾、目标多半不买账"的位置。q(d) 在 verify 前已从 readback 行免费可得,零额外 GPU 成本。但 q(d)→P(accept) 的映射需要实测校准（A/B 网格的 verrow/qrow 联合采集）,不能凭空假设线性或 sigmoid 形状。
+3. **互斥 guard（短期默认）**——sampled 开启时 D-cut 强制关闭并 stderr 声明;反过来 D-cut 开启时 sampled 链回退 argmax。这是当前已实现行为（sampled 链不写 margins + memset 零）的更诚实版本，防止"静默压深度"伪组合。
+
+**决策**:采用 3 作为当前边界，采用 2 作为研究方向。校准路径：`tools/sampled_spec_ab.py` 网格跑完后，用采集的 per-position 接受率按 q(d) 分桶拟合，若单调可判别再实现 q(d)-conf 的 D-cut 变体并进预注册。禁止在未校准前把 q(d) 直接插进现有 sigmoid。

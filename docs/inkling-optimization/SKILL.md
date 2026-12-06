@@ -9889,3 +9889,7 @@ stage-2 预设计的完整实现,v6 判决落地当天即可点火。**leader �
 - **mock 端到端验证 PASS**:`parallel=2 depth=2` cell 产出 23 条 vf、rows 分布 [2,3,4,6]、拟合 R² 正常——证明 GENERATE 多槽协议、witness 采集、拟合器链路真实可达;真机数值要等 GPU 空档。
 - 修真实 bug:`spec_cost_table.py` 与 `sampled_spec_ab.py` 继承旧脚本的 `/opt/anaconda3/envs/pytorch_venv/lib/python3.11/site-packages` 路径在本机不存在(实际 python3.13),不修则真机起跑即 ModuleNotFoundError。
 - 关键实现细节:parallel cell 必须用 `GENERATE <req_id>` 多槽协议;plain `GEN` 是 solo slot-0 路径,会让 parallel 测量退化成串行 vacuous leg(与 copy-prop vacuous-leg 同类陷阱)。
+
+## 2026-12-07 06:00 — D-cut × sampled-spec 交互设计定案(短期互斥,长期 q(d) 置信校准)
+
+nongreedy-spec-decoding-spec.md 追加§八:(1) 当前 sampled 链不写 margins,直接组合会被 D-cut 误读为低置信、静默把深度压到 1——生产组合禁止。(2) 短期采用互斥 guard 语义(当前实现行为已是事实互斥,文档固化);(3) 长期方向是 **q(d_i) 作置信输入**(readback 行免费可得,数学上贴合采样链),但映射必须等 `sampled_spec_ab.py` 网格的 per-position 接受率按 q(d) 分桶实测校准,禁止未校准直接插现有 sigmoid。margin 沿用方案被否:μ=13/S=8.5 是 greedy 链校准,采样链上分布漂移。
