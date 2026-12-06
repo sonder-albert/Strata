@@ -9431,3 +9431,22 @@ download→merge→pack→sq10repack→dropfile 02g 四腿验收)。trainer 死�
 
 **run15_pipeline 改造点**:TSTATE 从训练日志运行时解析(不再硬编码 uuid)——
 run14 的教训(快照漂移)在管道层的应用。
+
+---
+
+## 2026-12-06 (晚) loom v6 发射前审计 — headattn 内存手术 + 梯度正确性漏洞修复
+
+**起因**:用户在 12-06 21:30 steer 确认 head 级跨 head 重布线 + DSA 式 top-N 方向(早已预注册为 headattn/headattn-topn 两臂)。发射前对 headattn 读路径做内存-正确性双审计,发现两个必须修的问题:
+
+**问题 1 — autograd 内存确定性 OOM**:读路径每个读点物化 `[B,T,nh,E]` logits 和 softmax 输出并保存给反向,外加 stack 后的 K/V。pass-3 终态 E~840 实体时单点 ~250MB,36 个读点共 ~9GB 纯 autograd saves——T4 的 14.56GB 必然撑不住(另有 trunk 激活)。这不是"可能 OOM",是算术上确定 OOM。处置采用"该重算的重算"原则:`torch.utils.checkpoint` 包住读块,反向重算后丢弃,代价 ~5-10% step 时间(v6 加载税优化已赚回 20 倍以上),非减配。
+
+**问题 2 — 快照语义漏洞(梯度污染)**:若对活列表 `patch.registry_keys` 做 checkpoint,反向重算时会看到**前向结束时**的注册表(多了下游层的实体),梯度静默错误。修复:读时把注册表快照为元组(`tuple(...)`),checkpoint 捕获快照而非活列表。即使不 checkpoint,显式快照也是更干净的语义。
+
+**验证**(全部本地通过):
+- checkpoint-vs-eager 梯度逐位一致:fwd match True,x/rport/read_q/gate 四个梯度 maxdiff 全部 0.0(含 topn=4 straight-through 路径)
+- 快照元组在活列表被追加后反向正常执行,证明捕获的是快照语义
+- `test_singleproc_logic.py` 12/12 PASS 不退化
+
+**发射链状态**:v6 watchdog(screen `loomv6push`)已确认"push 前强制重建 kernel.py"(build_loom_kernel.py 嵌入 payload 快照),本次修复会随 12-12 配额刷新自动进入 v6 发射。v5 截尾跑仍在 RUNNING(本周配额已透支 109311s/108000s),截尾数据按预注册只作参考。
+
+**用户方向确认备忘**:用户的"head 之间为什么不能做 attention + 完全自由 loom + DSA 式 top-N"= headattn(自由)+ headattn-topn(top-N=16)两臂,全部预注册在案。loom 判决协议不变:同参数同步数 head 变体显著赢 lora(>0.05 nats last-10 mean)→ 机制成立进 stage-2(写路径梯度恢复截断式 + Metal 适配设计);打平 → DROP 转 MoTA/ctrlgate 家族。

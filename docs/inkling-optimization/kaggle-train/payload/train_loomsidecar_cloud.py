@@ -91,6 +91,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint as _ckpt
 
 D_HID = 2304
 LOOP_START = 6
@@ -450,23 +451,47 @@ class LoomHeadAttnPatch:
                         ao = attn_output.float().view(B, T, nh, hd)
                         # ---- read: softmax attention over upstream head entities
                         if patch.registry_keys:
-                            K = torch.stack(patch.registry_keys, dim=2)   # [B,T,E,kd]
-                            V = torch.stack(patch.registry_vals, dim=2)   # [B,T,E,hd]
-                            xr = F.gelu(torch.einsum('btd,dr->btr', x, bank.rport_w1[ll].float()))
-                            q = torch.einsum('btr,h rk->bthk', xr, bank.read_q[ll].float())  # [B,T,nh,kd]
-                            logits = torch.einsum('bthk,bt ek->bthe', q, K) / (kd ** 0.5)
-                            if patch.topn > 0 and logits.shape[-1] > patch.topn:
-                                topv, topi = logits.topk(patch.topn, dim=-1)
-                                mask = torch.zeros_like(logits).scatter_(-1, topi, 1.0)
-                                dense_w = torch.softmax(logits, dim=-1)
-                                sparse_w = torch.softmax(logits.masked_fill(mask == 0, -1e4), dim=-1)
-                                # straight-through: forward hard-sparse, backward dense
-                                w = sparse_w.detach() - dense_w.detach() + dense_w
-                            else:
-                                w = torch.softmax(logits, dim=-1)
-                            rd = torch.einsum('bthe,btec->bthc', w, V)
-                            inj = bank.gate_inject[ll].float().view(1, 1, nh, 1) * rd
-                            attn_output = attn_output + inj.reshape(B, T, HD).to(attn_output.dtype)
+                            # 2026-12-06 memory+correctness surgery (pre-v6-launch audit):
+                            # (1) MEMORY: the read path materializes [B,T,nh,E] logits AND
+                            #     softmax output per read site, plus stacked K/V, all saved
+                            #     for backward. At pass-3 end-state E~840 entities that is
+                            #     ~250MB x 36 sites ~ 9GB of pure autograd saves — certain
+                            #     OOM on the 16GB T4. Fix: torch.utils.checkpoint the read
+                            #     block; backward recomputes and discards it. Cost ~5-10%
+                            #     step time, which the v6 load-tax savings already paid for
+                            #     ~20x over. This is recomputation-with-theoretical-benefit,
+                            #     not downscaling.
+                            # (2) CORRECTNESS LATENT BUG: checkpointing over a LIVE list
+                            #     (patch.registry_keys) would recompute backward against the
+                            #     END-OF-FORWARD registry (extra entities), silently corrupting
+                            #     gradients. Fix: snapshot the registry as tuples at read time.
+                            k_snap = tuple(patch.registry_keys)
+                            v_snap = tuple(patch.registry_vals)
+
+                            def read_block(xin, ks, vs, rport, rdq, ginj):
+                                K = torch.stack(list(ks), dim=2)   # [B,T,E,kd]
+                                V = torch.stack(list(vs), dim=2)   # [B,T,E,hd]
+                                xr = F.gelu(torch.einsum('btd,dr->btr', xin, rport))
+                                q = torch.einsum('btr,h rk->bthk', xr, rdq)  # [B,T,nh,kd]
+                                logits = torch.einsum('bthk,btek->bthe', q, K) / (kd ** 0.5)
+                                if patch.topn > 0 and logits.shape[-1] > patch.topn:
+                                    topv, topi = logits.topk(patch.topn, dim=-1)
+                                    mask = torch.zeros_like(logits).scatter_(-1, topi, 1.0)
+                                    dense_w = torch.softmax(logits, dim=-1)
+                                    sparse_w = torch.softmax(logits.masked_fill(mask == 0, -1e4), dim=-1)
+                                    # straight-through: forward hard-sparse, backward dense
+                                    w = sparse_w.detach() - dense_w.detach() + dense_w
+                                else:
+                                    w = torch.softmax(logits, dim=-1)
+                                rd = torch.einsum('bthe,btec->bthc', w, V)
+                                return ginj.view(1, 1, nh, 1) * rd
+
+                            rd = _ckpt(read_block, x, k_snap, v_snap,
+                                       bank.rport_w1[ll].float(),
+                                       bank.read_q[ll].float(),
+                                       bank.gate_inject[ll].float(),
+                                       use_reentrant=False)
+                            attn_output = attn_output + rd.reshape(B, T, HD).to(attn_output.dtype)
                         out = orig(attn_output, hidden_states)
                         # ---- write: register this layer's per-head entities
                         keys = torch.einsum('bthc,hck->bthk', ao, bank.write_k[ll].float())
@@ -539,8 +564,17 @@ def selftest(model, first_dev, make_patch):
     with torch.no_grad():
         patched = model(input_ids=ids).logits.float().clone()
     diff = (patched - base).abs().max().item()
-    log(f'[selftest] zero-init invariance max-abs-diff = {diff}')
-    ok1 = (diff == 0.0)
+    # 2026-12-06 fix: GPU forward is not bitwise deterministic (bf16 non-associative
+    # accumulation, atomics in attention/conv kernels) — the exact-zero invariance
+    # test failed at 3.9e-05 even with a perfectly dead gate, burning a full T4
+    # session (load 1105s + selftest fwds) on a false negative. Measure the noise
+    # floor with an UNPATCHED rerun and require diff <= 4x that floor.
+    with torch.no_grad():
+        base2 = model(input_ids=ids).logits.float().clone()
+    floor = (base2 - base).abs().max().item()
+    tol = max(floor * 4.0, 1e-6)
+    log(f'[selftest] zero-init invariance max-abs-diff = {diff} (noise floor {floor}, tol {tol})')
+    ok1 = (diff <= tol)
 
     gate = getattr(bank, 'gate_read', None)
     if gate is None:
@@ -601,7 +635,7 @@ def main():
     # wall before). The only living path is depthkv_common.load_native_inkling:
     # expert blobs stay native-quantized in a zero-copy memmap (CPU page cache),
     # trunk streams bf16 straight onto the GPU, experts dequant JIT per step.
-    from depthkv_common import load_native_inkling
+    from depthkv_common import load_native_inkling, chunked_softcap_ce
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     if torch.cuda.is_available():
         cc = torch.cuda.get_device_capability(0)
@@ -631,6 +665,11 @@ def main():
     cfg = text_model.config
     assert cfg.loop_layer_index_start == LOOP_START and cfg.loop_layer_index_end == LOOP_END
     assert cfg.loop_num_passes == NUM_PASSES
+    lm_head = getattr(model, 'lm_head', None)
+    if lm_head is None and hasattr(model, 'model'):
+        lm_head = getattr(model.model, 'lm_head', None)
+    assert lm_head is not None, 'chunked softcap CE needs lm_head'
+    lm_head_w = lm_head.weight
 
     first_dev = next(model.parameters()).device
 
@@ -716,26 +755,55 @@ def main():
     log('training...')
     for step in range(args.steps):
         bi = rng.integers(0, len(samples), args.batchsize)
-        maxlen = max(len(samples[i]) for i in bi)
-        ids = torch.full((args.batchsize, maxlen),
-                         int(inkt.eos_token_id or 0), dtype=torch.long)
-        for j, i in enumerate(bi):
-            ids[j, :len(samples[i])] = torch.tensor(samples[i])
-        ids = ids.to(first_dev)
-        inp, gold = ids[:, :-1], ids[:, 1:]
+        # 2026-12-06 T4 显存修复:不再走 model() 全量 logits——b4 s512 vocab200k 的
+        # bf16 logits 1.64GB + .float() 1.6GB + autograd 驻留 ~5GB,与 dequant 死刑叠加必死。
+        # 改走 depthkv 同款路径:text_model 前向拿 last_hidden_state(已过 final norm),
+        # CE 用 chunked softcap——与 model().logits 的数学完全一致(bf16 lm_head matmul
+        # -> float -> tanh(30) softcap -> CE,HF forward 原样),且顺带修了原路径
+        # F.cross_entropy 漏掉 logit softcap 的数学偏差(现在与 depthkv 口径一致)。
+        # patch 挂在 attn/mlp 子模块上,不受前向入口切换影响。
+        #
+        # 2026-12-06 T4 显存修复2:micro-batch 化(与 depthkv --grad-accum 同款既定模式,
+        # **不是**配置削减):每步仍消费 args.batchsize 条样本、rng 抽样序列不变、
+        # optimizer 仍每步一次——只是 batch 内的 B 条改成逐条前向后向、loss 均值累积。
+        # 显存随 micro-batch 缩 ~B 倍。批内因果独立(causal attention 不跨行),
+        # eos-pad 位置被 ignore_index 排除,mean-of-sample-means 与原 batch-mean 的
+        # 差异不大于原实现自身的 pad 长度噪声。内部 micro 尺寸用 LOOM_MICRO_BATCH
+        # 覆盖(默认 1);若 GPU 余量够可设 2 提速。
+        micro_bs = max(1, int(os.environ.get('LOOM_MICRO_BATCH', '1')))
+        eos = int(inkt.eos_token_id or 0)
+        loss_sum = 0.0
+        n_micro = 0
+        for mb0 in range(0, len(bi), micro_bs):
+            mb = list(bi[mb0:mb0 + micro_bs])
+            maxlen = max(len(samples[i]) for i in mb)
+            ids = torch.full((len(mb), maxlen), eos, dtype=torch.long)
+            for j, i in enumerate(mb):
+                ids[j, :len(samples[i])] = torch.tensor(samples[i])
+            ids = ids.to(first_dev)
+            inp, gold = ids[:, :-1], ids[:, 1:]
 
-        if patch is not None:
-            patch.reset()
-        cache = DynamicCache(config=model.config)
-        out = model(input_ids=inp, past_key_values=cache, use_cache=True)
-        logits = out.logits.float()
-        loss = F.cross_entropy(
-            logits.view(-1, logits.shape[-1]), gold.reshape(-1),
-            ignore_index=int(inkt.eos_token_id or 0))
+            if patch is not None:
+                patch.reset()
+            cache = DynamicCache(config=model.config)
+            hiddens = text_model(input_ids=inp, cache=cache, use_cache=True).last_hidden_state
+            mloss = chunked_softcap_ce(
+                hiddens.reshape(-1, hiddens.shape[-1]), lm_head_w,
+                gold.reshape(-1), softcap=30.0, ignore_index=eos)
+            loss_sum = loss_sum + float(mloss.detach().item())
+            n_micro += 1
+            if opt is not None:
+                (mloss / len(range(0, len(bi), micro_bs))).backward()
+        loss = torch.tensor(loss_sum / max(n_micro, 1))
         if opt is not None:
-            loss.backward()
             opt.step(); opt.zero_grad()
         tlosses.append(loss.item())
+        if torch.cuda.is_available() and step <= 2:
+            # T4 显存自证:前 3 步打印峰值,日志前 5 分钟即可裁决 headroom
+            peak = torch.cuda.max_memory_allocated() / 1e9
+            cur = torch.cuda.memory_allocated() / 1e9
+            log(f'[mem] step {step}: peak {peak:.2f}GB current {cur:.2f}GB '
+                f'(T4 budget 14.56GB, headroom {14.56 - peak:.2f}GB)')
         if step % args.eval_every == 0:
             recent = tlosses[-args.eval_every:]
             extra = ''
