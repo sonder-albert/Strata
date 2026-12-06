@@ -9323,3 +9323,26 @@ train_arm 内 opts 构建在训练循环之前。kernel push 前 build_loom_kern
 **遗留已知缺口**(诚实条款):T4 上 headattn 臂的反向内存未实测——fp32 einsum 链在
 36 个 pass-layer × E~800 实体下可能超 14.56GB。v6 的 [mem] 前 3 步自证日志是第一道闸;
 若 headattn 系 OOM,处置是梯度截断(registry 深度窗口化)而非减配。
+
+## 2026-12-06 21:20 — wave14 扫描入库(Ptolemy,窗口 11-29~12-06 全量)
+
+**头条**:Loom(2611.30634)窗口内零继承者,S2 引用数 0——用户的 cross-head 方向
+仍是无人区,loomsidecar 判决的信息价值进一步上升。完整侦察报告 /tmp/wave14-scan.md。
+
+**判决表**(已对照 SKILL.md 查重):
+
+| 候选 | 判决 | 理由 |
+|---|---|---|
+| HeadStart 2612.06227 | **登记,排队在 draft 阶段** | verifier 中间态 probe 预测拒绝位置+纠正 token,drafter 单次 packed pass 预备多结局续写,起草/验证全重叠,DFlash/DSpark 之上 +44~54pp AR-normalized speedup。正交叠加、target 冻结。但属 draft 家族工作——按用户优先级(arch→infra→draft 最后)排队;前置工程=strata 暴露 verify 中间态钩子,登记为 draft 阶段第一项 |
+| LoopD 2612.03418 | **已覆盖,不算新增** | 12-04 已精读集成(research/loopd-integration-spec.md):TV+KL+CE 已入 dspark-v2 设计,fallback 调度中期改造。Ptolemy 推荐重复,不重复排队 |
+| MoTA 2611.39477 | **登记,训练方向储备** | 窗口内唯一把 attention 沿 loop 轴串起来的新机制(每 pass attention 显式写给下一 pass 的检索目标,soft moment matching 闭式步长),与 Inkling 架构基因最契合、与用户 loom steer 同族。需预训练级投入——150M proxy 复现先行,不进 decode 批次 |
+| RLD 2611.37814 | 登记,ctrlgate 家族参考 | overthinking 归因 + <5M 参数三件套(RDM/rectifier/clipping);3-pass 短 loop 上 overthinking 证据弱,优先级低 |
+| Final-Loop Mixtures 2612.04683 | 不投入 | 训练成本大,收益在 OOD 非 decode |
+| AttnEx 2612.01233 | 不投入 | token 轴稀疏 head 预算再分配,非 cross-head;24heads×128 压缩空间小 |
+| Recurloop 2612.03907 | horizon scan | cross-token loop 是架构基因级改动,盯不投 |
+| Intelligence/Iteration 2611.39471 | 方法论采纳 | hidden-state 两步比对抓"能跑但算错"——我们 verify 传统的轻量协议依据,写实验报告时引用 |
+| QASparse 2611.29280 | 背景参考 | cross-head 共享重要性估计,做 head 轴稀疏时回读 |
+
+**对 loomsidecar 的影响**:零——六臂判决仍是第一优先级;wave14 无任何候选改变
+stage-1 判读树。MoTA 是 loom 判决之后训练方向的并列候选(若 headattn 线 DROP,
+MoTA+ctrlgate 家族接管"纵向信息传递"问题)。
