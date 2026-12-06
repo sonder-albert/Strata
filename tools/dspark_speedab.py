@@ -175,6 +175,27 @@ def main():
             'speedup': None, 'acceptance_gain': None,
         }
     }
+    # witness registry (2026-12-07): env-gated engine features emit a one-shot stderr
+    # witness line on activation. An A/B whose active arm never emitted its witness was
+    # measuring the control twice. Registry maps env-var prefix -> substring that MUST
+    # appear in that arm's stderr when the var is truthy (not '0').
+    WITNESS = {
+        'INK_PASS_COMPOSER': 'PassComposer witness',
+        'INK_PREFIX_CACHE': 'prefix cache witness',
+        'INK_SPEC_PACK_REPAIR': 'pack-repair',
+    }
+    def witness_check(env_kv, stderr_text):
+        missing = []
+        for k, needle in WITNESS.items():
+            v = (env_kv or {}).get(k)
+            if v and v != '0' and needle not in stderr_text:
+                missing.append(k)
+        return missing
+    report['witness_missing_a'] = witness_check(parse_env(args.a_env), ra.get('stderr', ''))
+    report['witness_missing_b'] = witness_check(parse_env(args.b_env), rb.get('stderr', ''))
+    if report['witness_missing_a'] or report['witness_missing_b']:
+        print('WARNING: activation witness missing — a=%s b=%s (the arm may never have engaged its code path)'
+              % (report['witness_missing_a'], report['witness_missing_b']), flush=True)
     # vacuity gate: if every DONE line failed to parse or no tokens were generated,
     # the speed/acceptance numbers are meaningless zeros — report loudly instead of
     # letting a downstream verdict consume them (iron rule: a gate that can't fail
@@ -184,7 +205,9 @@ def main():
     report['parse_failures'] = parse_failures
     report['vacuous'] = (parse_failures > 0
                          or report['a']['tokens'] == 0
-                         or report['b']['tokens'] == 0)
+                         or report['b']['tokens'] == 0
+                         or bool(report['witness_missing_a'])
+                         or bool(report['witness_missing_b']))
     if report['vacuous']:
         print('WARNING: vacuous measurement — parse_failures=%d tokens_a=%d tokens_b=%d'
               % (parse_failures, report['a']['tokens'], report['b']['tokens']), flush=True)
