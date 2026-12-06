@@ -10180,3 +10180,24 @@ K/V 沿 loop 轴低秩轨迹,SVD 初始化+蒸馏。与 Inkling KV 成本完全�
 实证观察**反向支持 top-N 稀疏不丢信息**(跨 loop head 输出高度冗余)。优先精读,llapush 通道并行推进中。
 
 **Loom 竞争窗口**:截至 12-07,arXiv 零跟进零引用——窗口仍开,但 v2(11-24)已发,按"竞争者正在复现"假设推进节奏。
+
+## 2026-12-07 08:00 — LLA 精读落地 + wave77 错误转述修正(幻觉防火墙外延:读反谱方向)
+
+精读报告 `research/lla-deepread.md`(2607.15456 v2 全文逐节,附录 A-J 全读):
+
+**wave77 修正(已落实到两处文档)**:wave77 原引申 "head/layer flatter 暗示 head 输出冗余高 → 支持 top-N" 
+**读反了谱方向**——flat = 接近满秩 = 冗余低难压缩(mla_head 4× 掉 0.27 点是行为佐证),且测量对象是 KV cache 
+谱不是 head 输出实体。**LLA 不得作为 loom top-N 的支持证据**。loom top-N 的先例论证回到 wave77 §1 的
+四属性交集空白,不依赖 LLA。教训归档:文献二手转述的方向性措辞(flatter/steeper)必须回到原文测量语境核验,
+本轮精读员的对抗性精读正是为此设岗。
+
+**对 Inkling KV 压缩线的实质收获**:
+1. **final-loop reuse GSM8K 0.000 @4×**(teacher 0.794)——跨 loop cache 功能不可互换的最锋利独立证据,
+   与我们 wave67 跨 pass KV 共享死刑互证;同时警示任何跨 pass 状态合并/稀疏化方案。
+2. **质量边界是悬崖不是斜坡**:Ouro GSM8K 从 4× 到 2.67× 平台 0.575,2× 处陡升 0.75——lla-probe 的
+   rank 扫描必须够密,判决预注册在 break 点检测上。
+3. **Inkling 移植性优于 Ouro 的一点**:无 RoPE(relbias 加性不进 cache)——重建-RoPE 纠缠问题不存在。
+   三个未知数:T=3 秩天花板、pass 功能特化、SWA+full 混合层型——正是 kaggle-lla-probe 的测量对象,
+   探针设计已含长 rollout 评测要求。
+4. **capacity-not-speed 定位确认**:收益在长上下文 prefill 与多 slot serving,不在 B=1 decode——
+   与 CB server 线的吞吐目标对齐,LLA codec 若成立是 serving 容量件而非 decode 加速件。

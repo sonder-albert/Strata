@@ -82,5 +82,5 @@ DSA 一手机制(DeepSeek-V3.2-Exp 技术报告,GitHub 官方 PDF 核验;注意:
 
 **新增高价值邻近方向(扫描副产品)**:
 
-- **Looped Latent Attention (2607.15456)**:直接针对 looped transformer 的 KV 压缩——loop 轴低秩轨迹 + head/layer 轴平坦的实证结论,与 Inkling-2-Mini 的 KV 成本问题完全对口,建议优先精读。其 "head and layer axes remain much flatter" 的观察还暗示:跨 loop 的 head 输出高度冗余,**反而支持 top-N 稀疏检索不会丢太多信息**——可作为我们假设的间接证据引用。
+- **Looped Latent Attention (2607.15456)**:直接针对 looped transformer 的 KV 压缩——loop 轴低秩轨迹的实证结论,与 Inkling-2-Mini 的 KV 成本问题完全对口,建议优先精读。**修正(2026-12-07 精读后)**:本节原先的引申"flatter 暗示 head 输出冗余高、支持 top-N"**读反了谱方向,作废**——原文 "head/layer axes much flatter" 意指该两轴**接近满秩=冗余低、难压缩**(mla_head baseline 4× 掉 0.27 GSM8K 点是行为佐证),且测的是 KV cache 谱不是 head 输出实体。**LLA 不应作为 loom top-N 的支持证据引用**;其正确用法是 loop 轴压缩先例(与 head 轴稀疏判决无关)。详见 research/lla-deepread.md §5-6。附带一条反向真实证据:final-loop reuse GSM8K 0.000 @4× 证明跨 loop cache 功能不可互换——对任何跨 pass 状态合并/稀疏化方案是警示。
 - **TriRoute 式统一路由**:如果 head 轴 top-N 成功,下一步自然是与 token 轴 DSA、expert 轴 MoE 的三轴联合路由——TriRoute 证明这条路有人开始走但还没走到 head 实体粒度。
