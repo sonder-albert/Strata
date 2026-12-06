@@ -21,13 +21,13 @@ The report is useful because upstream `docs/TEST_REQUESTS.md` actively lacks rar
 | Field | Value |
 |---|---|
 | Hardware | Apple M1 Max, 32GB unified memory |
-| OS | `PENDING: sw_vers` |
-| Xcode / Metal toolchain | `PENDING: xcodebuild -version; xcrun metal -version` |
-| Strata fork commit | `PENDING: exact pushed commit used for measurement` |
+| OS | macOS 26.6.2 (build 25G83) — note: macOS 26 line, upstream Metal 4.0 `#if __METAL_VERSION__` split applies |
+| Xcode / Metal toolchain | Xcode 27.0 (build 27A266a) |
+| Strata fork commit | `69e84ca387a656d6fa6ef2cb65a53bd042294885` (`inkling-metal-opt` branch tip as of 2026-12-07; **each measured run must re-record the exact commit it used**) |
 | Engine binary | `engine/build/inkling-mac/src/inkling2/strata-inkling` |
 | Build command | `ninja -C engine/build/inkling-mac src/inkling2/strata-inkling` |
-| Model | `PENDING: exact .strata path + size + sha256` |
-| Quant/pack provenance | `PENDING: SQ-10 / SQ-10 repack / SF4 trunk / native nvfp4 depending on run` |
+| Model | canonical eval pack: `run15-wronglong-step16-sq10repack.strata` (10,378,371,072 B ≈ 9.67 GiB); baseline comparisons use `run10-format-step16-sq10repack.strata` (same size class). SHA-256 per run — **fill at measurement time, do not prefill** |
+| Quant/pack provenance | SQ-10 repack for the run-series evals; SF4/native nvfp4 only for the quantization A/B (not yet measured on device) |
 | Context | canonical eval currently uses `--parallel 4 --max-context 2048`; long-context runs must state their own values |
 | Background load | `PENDING` |
 
