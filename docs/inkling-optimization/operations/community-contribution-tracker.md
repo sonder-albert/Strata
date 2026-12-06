@@ -24,7 +24,8 @@
 | 6 | loom headattn-topn 论文/PR("深度轴 DSA 式 top-N") | loom v6 训练判决(算力阻塞) | 新颖性零命中已三波核验;zero-shot 探针结论影响归因写作 |
 | 7 | CB server v2 serving 栈 PR | 84 激活三腿判决 | PassComposer/verify-merge/prefix-cache 激活证据齐后开 |
 | 8 | sampled-spec 生产经济学报告 | 已测完,可并入 #5 | spec decode 开放流量净负的证据本身是反直觉社区贡献 |
-| 9 | LoopCD integration | loopcd-integration-design.md 存在;lingering 问题:nanoattention/linger 已占先发 | 评估剩余增量价值再决定 |
+| 9 | ~~LoopCD integration~~ **已结案 12-07** | gsm8k canonical 判决:质量完全一致(strict 0.653=base)、速度慢 10%(snapshot+axpby 固定开销)→ 健康 SQ-10 上**不启用定稿**;价值场景仅量化退化(Q2/Q3)模型,我们不生产该形态。nanoattention v0.3.4 已 152 tok/s token-identical 占领生态位——无双倍理由不单开 PR | 结案 |
+
 | 10 | run10-format-step16 模型权重发布 | termination 系列全部终审完毕(已结案) | RL 配方+证据链完整,可发 HF model card;需 hf auth |
 
 ## 已结案不发布(负面结果归档在 fork 文档)
