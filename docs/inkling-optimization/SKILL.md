@@ -9465,3 +9465,13 @@ run14 的教训(快照漂移)在管道层的应用。
 - LoopDrive/BiLoopFormer/MoLo/IGGLoop — vision/driving/multimodal 出界
 
 **净变化**:零重规划。loom headattn 仍是跨 head 实体路由的唯一开放前沿(除 Loom 原文外无任何继承者)。
+
+---
+
+## 2026-12-06 (晚) run15 判决自动化预置
+
+run15 验收腿落地前的准备工作(裁决时零等待):`research/verdicts/run15_verdict.py` 按预注册
+H1/H2/H2b/H2c/H3 全门写好,关键实现细节——math500 detail 条目里对错字段名是 `ok` 不是
+`correct`(审计 run14 结果文件确认),wrong/correct ntok 分割按此字段。判读树三分支
+(全过→挑战发布位 / H2 过 H2c 破→ε 减半重试一次 / H2 不过→训练侧 termination 方向关闭)
+硬编码进输出,防止裁决时凭印象漂移。run14 判决脚本一并入库(原只在 /tmp,属流程漏洞补修)。
