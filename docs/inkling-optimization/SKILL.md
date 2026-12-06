@@ -10235,3 +10235,23 @@ selftest 4/4 PASS(低秩轴 ern=0.125 vs 各向同性轴 0.996 判别清晰)。w
 rebuild kernel.py,升级自动进舱——12-12 配额刷新后一次跑着三轴全谱,直接对照 LLA 的
 "loop 轴 0.61-0.63 vs head/layer 满秩"图谱,**Inkling 的三轴指纹是 codec 立项/否决的一手判决证据**。
 注意 T=3 秩天花板不变:loop 轴谱的形态学解读必须放在固定 3-pass 非收敛轨迹语境(deepread §4 风险 1)。
+
+## 2026-12-07 09:00 — TALA 精读落地:续训转换正式判死(与 latentmoe 同终审级),loom 收获测量协议
+
+精读报告 `research/tala-deepread.md`(2611.39694 全文+附录 A-D;官方标题实为 "Breaking the KV
+Cache Bottleneck in Looped Transformers with Shared Token Latents",TALA 是方法名):
+
+**分水岭判决:fixed checkpoint 续训转换 TALA 没有任何文献依据,实质只能从头预训练**——92+ run 全部从头;
+base 通路(全局 embedding→latent 投影+每层共享解码)在成品权重里无可嫁接结构;§4.5 证明 base/stage
+功能分工是联合训练塑造的。**训练线架构级 KV 压缩方向对 Inkling 正式关闭**(与 latentmoe 转换死刑同级归档);
+训练线若立项 = 从头预训练预算,远期规划。唯一便宜先验测试(未做):附录 A.1 Eq.24 秩条件——对现有
+K/V 投影做 stacking 秩分析可事前判跨层共享生死,纯权重分析,GPU 空档前排期。
+
+**loom 线关键收获(正向)**:TALA 的 prototype 分析协议(Eq.19-20)可直接用作 **loom head 安全性测量尺**——
+量化每个 head 的 key 里 token-identity 含量(R²);高 R² head 是稀疏化安全候选,低 R² head 承载上下文特异
+信息碰不得。LT-MLA 原生 key 的 token-identity R² 已达 0.758(分解原料真实存在)。竞争关系确认:TALA 与
+loom 吃同一块 token 级冗余,训练线收编优于稀疏(NLL 反降),fixed checkpoint 上 loom 仍是唯一可执行形态。
+
+**TALA+SWA 精确形态**(远期训练线参照):recursion-1 全历史 latent + 后续 recursion 64 窗解码 dense KV
+单 softmax,NIAH 78.01≈全历史;TALA@2 recursion 打赢 LT-MLA@8(省 71% 训练算力)——"修好每个 pass 的
+记忆结构优于加 pass",与 Inkling fixed-3-pass 哲学互证。论文 §5 直接引用 Inkling 2 Mini 作动机。
