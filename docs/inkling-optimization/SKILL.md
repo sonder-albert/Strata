@@ -9497,3 +9497,20 @@ kernel 被标 ERROR,但**执行本身跑完了,产出无损**。同模式 kernel
 
 **配额真相复核**:gpuQuota totalTimeAllowed 108000s(30h),timeUsed 109311s——超支 1311s 后 12-12 刷新。
 loom v6 和 depthkv v7 两个 watchdog 已武装,刷新后自动填满 2 个 batch 槽。
+
+---
+
+## 2026-12-06 (晚) 双落地:cut3-verifymerge 默认化 + run14 H4 补齐
+
+**cut3-verifymerge A/B 判决**(dropfile 08 落地):3/3 slot byte-exact PASS(token 流逐位一致),
+prefill 携带 slot0 步时 9.6s→4.7s 近 2x,纯 decode slot1/2 +5% 在噪声内。按"原地重建/重算
+有理论收益就试"原则**默认化**:`ink_env_default_on` 新助手(unset=ON,INK_VERIFY_MERGE_PREFILL=0
+为逃逸口),mock 回归 98/98 PASS,serve 二进制已重编(0.1.70 系)。机制:prefill 行与 verify 行
+同乘一次 forward_batch 权重流——M1 Max DRAM-bound 下一份权重流覆盖两件事,免费的吞吐。
+
+**run14 H4 落地**:ifeval strict **31.4% PASS**(门 ≥30%),541/541 全覆盖。run14 终局谱系:
+H1 94.4% PASS / H2 ntok274 FAIL / H3 L5 85.8% PASS / H4 31.4% PASS / H5 95.3% PASS / H6 0/24 PASS。
+即 termination 修复机制确认但冗长未解决——run15 wrong-long 序整形(收割链运行中)正是 H2 的对症药。
+
+**磁盘审计**:删除 run13/run14 的 `-sq10.strata` 前 repack 中间包(34.9GB;repack 为 artifact-of-record,
+seed0+adapter 归档可确定性复现),收割链 45GB 中间产物空间确保。

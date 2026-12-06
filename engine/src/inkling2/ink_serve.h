@@ -51,6 +51,16 @@ inline bool ink_env_on(const char* name) {
     return true;
 }
 
+// Same value semantics as ink_env_on but with the default flipped: unset means ON,
+// explicit "0"/"false"/"no"/"off" is the escape hatch. Use only after the feature
+// has byte-exactness evidence (see INK_VERIFY_MERGE_PREFILL below).
+inline bool ink_env_default_on(const char* name) {
+    const char* v = std::getenv(name);
+    if (!v || !*v) return true;
+    if (!strcmp(v, "0") || !strcasecmp(v, "false") || !strcasecmp(v, "no") || !strcasecmp(v, "off")) return false;
+    return true;
+}
+
 // nanoattention dflash2.zig default_verify_ratios: per-depth verify cost as a fraction of the
 // deepest window (Zeno-verified anchor, ported with DCutState below).
 inline constexpr double kDCutVerifyRatios[8] = {0.598, 0.710, 0.780, 0.838, 0.887, 0.941, 0.974, 1.000};
@@ -2704,7 +2714,10 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         // hoisted to loop scope: composition reads them for the gate/yield, execution
         // reads them for the alternation credit — same env, read once per process as before.
         static const bool spec_batch_prefill = ink_env_on("INK_SPEC_BATCH_PREFILL");
-        static const bool verify_merge_prefill = ink_env_on("INK_VERIFY_MERGE_PREFILL");
+        // 2026-12-06: default ON after cut3 byte-exactness A/B passed (tools/cb_verifymerge_ab.py,
+        // 3/3 slots identical token streams; prefill-bearing slot ~2x step-time improvement,
+        // decode-only slots within noise). Escape hatch: INK_VERIFY_MERGE_PREFILL=0.
+        static const bool verify_merge_prefill = ink_env_default_on("INK_VERIFY_MERGE_PREFILL");
 
         // Composited-pass descriptor: what the unified compose step hands to dispatch.
         // Rows themselves already live in the shared `batch` (the pre-existing
