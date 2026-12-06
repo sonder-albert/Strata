@@ -10155,3 +10155,28 @@ subagent 报告 research/wave76-expert-traffic-scan.md(修正后范围;幻觉防
 smoke 全套 PASS(sidecar+headcar+headattn+headattn-topn 不变式、SparrowND 拆分、
 patch wrap/restore)。v6 watchdog(12-12 配额刷新自动点火)每次 push 前强制 rebuild
 kernel.py,修复必然进舱,无需人工干预。
+
+## 2026-12-07 07:30 — wave77 head 轴稀疏路由文献测绘落地:新颖性收窄但存活,DSA indexer 三段式路线确立
+
+subagent 报告 `research/wave77-headaxis-scan.md`(全部 arXiv 编号一手核验,零幻影):
+
+**判决**:四属性交集(input-dependent × head 实体粒度 × 跨层 × hard top-N 稀疏)文献零命中**成立但声明收窄**——
+MoA(2210.05144,层内 per-token top-k head 选择)、Loom(稠密跨层 head 读写)、Depth-Attention(稠密跨层
+value 混合)各占两到三项属性。防御纵深:DSA 证明 hard top-k 对稠密 softmax 有系统级收益(解码带宽),
+稀疏是工程设计非修辞。**易误判排除**:AttnEx(2612.01233)标题的 "per-layer head allocation" 是 indexer
+自己的头数配额,不是 head 轴选择;CLSA/LatentIndex/Kascade/LongCat 全是 token 轴,正交封案。
+
+**关键收获:DSA indexer 配方直移植确立 v6→stage-2 三段式实验路线**:
+1. **稠密 loom headattn = warmup 教师**(不是竞争者)——蒸馏目标的现成来源;
+2. **KL 蒸馏稀疏 indexer**——绕开 top-k 不可微(蒸馏稠密分布而非反向传播穿 top-k);
+3. **hard top-N 微调**。head 轴候选集仅几十到几百(token 轴 128K 的 1/1000),indexer 成本近乎免费,
+FP8 都不必要;且无需因果掩码,结构可进一步简化。
+**v6 读数注记**:headattn-topn 臂用的是 straight-through(文献证据排第三的可训练性方案)——
+v6 是机制探针(sparsity 是否保住 routing 价值),生产配方必须 stage-2 升级为蒸馏 indexer,
+**二者不冲突**:稠密臂数据落地即 warmup 教师就位。
+
+**副产品高价值命中:Looped Latent Attention(2607.15456)**——looped transformer 跨 loop KV 压缩:
+K/V 沿 loop 轴低秩轨迹,SVD 初始化+蒸馏。与 Inkling KV 成本完全对口;其 "head/layer 轴平坦"
+实证观察**反向支持 top-N 稀疏不丢信息**(跨 loop head 输出高度冗余)。优先精读,llapush 通道并行推进中。
+
+**Loom 竞争窗口**:截至 12-07,arXiv 零跟进零引用——窗口仍开,但 v2(11-24)已发,按"竞争者正在复现"假设推进节奏。
