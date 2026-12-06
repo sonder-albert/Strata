@@ -9876,3 +9876,9 @@ stage-2 预设计的完整实现,v6 判决落地当天即可点火。**leader �
 - 新增 `docs/inkling-optimization/community/m1max-inkling-benchmark-report/README.md`:按 `.github/CONTRIBUTING.md`/`COMMUNITY_BENCHMARKS.md` 对齐的社区报告骨架。明确不是 draft standard protocol;所有 PENDING 必须由真机测量填充或移入 Limits。当前阻塞:run15 math500、sampled-spec 未真机 A/B、D-cut 交互未解。
 - 新增 `tools/sampled_spec_ab.py`:真机 `T × {off,greedy,sampled} × beta` 网格 harness,输出 tok/s、draft accepted/offered、accept_rate、DONE 原文与 repeat 内 token 复现性。默认清空 D-cut/top8 环境,防止把未解决交互混进测量。**纪律:eval_orchestrator/serve_pool 占 GPU 时不得运行。**
 - PR failed 邮件事实核查推进:`sonder-albert/Strata` 最新两次 push(`b1f2a86e5`,`1c00187d4`)当前 `check-runs total_count=0`,尚无新 CI;历史邮件对应旧 run 的 Checks 多为 concurrency supersession 的 cancelled,而 Docs/Title/Metal/Backend 当时 success。不能把旧失败简单归因为标题或代码。
+
+## 2026-12-07 05:40 — PR run failed 邮件根因定性:fork 仓库 Actions 被禁用,不是近期代码回归
+
+- 事实链:`gh workflow run check.yml --ref inkling-metal-opt` 返回 GitHub API **HTTP 422: Actions has been disabled for this repository**;`b1f2a86e5/1c00187d4/097aad259` 对应 `check-runs total_count=0`。因此最近 push 没有 CI 可失败。
+- 历史邮件语义:11-29/11-30 的 run 中 Docs/Title area/Metal build/Backend compile checks 均 success;名为 `Checks` 或少量 backend run 的 `cancelled` 是 workflows 的 `concurrency: cancel-in-progress` 在连续 push 下主动取消旧 run,并不等同测试失败。邮件客户端把 cancelled 汇总成 failed,造成噪音。
+- 行动:需要用户在 GitHub 网页检查 `sonder-albert/Strata` 的 Settings → Actions 是否被禁用/受限(或账号级 Actions 策略);恢复后新 push 才会产生真实检查。标题前缀规则真实存在,但 PR2 标题已合规,不能解释当前零 check-run。
