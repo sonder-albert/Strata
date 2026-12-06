@@ -9270,3 +9270,37 @@ floodgates 三源树形合并)+ wavefront measure-first。关键发现:LoopAhead
 "training-free"真正干活的是 ngram automaton(=我们的 copy-prop),不是早退
 logits——与我们的 pass-exit probe(1.1% 一致率)交叉验证。copy-prop 方向
 获得独立外部证据支持。
+
+## 2026-12-06 20:50 — loom v6 单进程重构(配额经济学驱动)+ 编排漏洞修复
+
+**配额事实**:Kaggle 周 T4 预算 = 21600s(6h,此前"30h"是误读——30h 是另一口径)。
+loomsidecar v5 的 subprocess-per-arm 设计每轮付 10 次 native-load(4 selftests + 6 arms,
+单次实测 1037s)= **2.9h 纯加载税,占周配额 48%**。当前 v5 run 在剩 ~2000s 配额下点火,
+数学上最多完成 1-2 臂,截尾确定;确认轮必须重设计。
+
+**v6 单进程重构**(`kaggle-loomsidecar/payload/run_loom_singleproc.py`):
+- 一次加载六臂共享(省 5x1037s/轮)
+- 逐臂 `torch.manual_seed(0)` + `np.random.default_rng(0)` 复现 v5 的 per-subprocess
+  identical-init/sample-order 纪律——loss 曲线可比性不变
+- 臂间 patch close() + LoRA 显式 orig-forward 恢复 + gc/empty_cache
+- selftest 每 arm-family 进程内跑一次(4 次加载税归零)
+- steps 固定 250/臂(不允许 wallclock cap 造成臂间步数不齐——曲线可比性硬约束)
+- 预算:6×250×12s/step ≈ 5h + 1 load ≈ 5.3h,恰在单周 6h 内;若 step-time 更差则
+  跨周,但曲线集完整
+
+**配套编排**(本轮落地):
+- `run.py` 已切到 v6 draft(v5 备份 run_v5_backup.py);build 脚本嵌入全部 payload 不变
+- `push_watchdog_v6.sh` 已武装(screen loomv6push):配额窗口检测(used<6000s 或 12-12
+  后 used<20000s)→ 强制重建 kernel.py → push,容量错误重试,非容量错误停报
+- kernel watcher 名单修复:loomsidecar 已加入 `/tmp/kernel_transitions_watch.sh`,
+  完结自动 fetch 日志并跑 `tools/parse_loom_verdict.py`(预注册判读树自动化,
+  配额截尾不算机制否决只算数据不足)
+
+**v5 截尾数据的用法**(预注册):若 base/lora/headattn 已完成而尾部截断,头部臂的
+delta-vs-lora 仍是有信息的排序信号,但阴性不得作机制否决,以 v6 确认轮为准。
+
+**待办(配额刷新后)**:depthkv 重推(slug 已 delete,watchdog v6b 存活但需重建 kernel
+metadata 确认)、loom v6 落地后按 parse_loom_verdict 判决;若 headattn 显著赢 lora,
+stage-2 = 写路径梯度恢复(截断式:keys 训练,vals detach,跨层截断深度 ~4-6 pass-layer)
++ Metal 侧推理布局设计(O(depth) 实体注册表是唯一推理友好变体,M∝T 的 sidecar/headcar
+即使赢也要另想部署形态)。
