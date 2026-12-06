@@ -259,6 +259,16 @@ struct InkAttnArgs {
 };
 static_assert(sizeof(InkAttnArgs) == 32, "InkAttnArgs must be 32 B");
 
+// INK_ZSLOOM loom-zeroshot probe injection params — layout must match ink_metal_ops.metal.
+struct InkZsloomArgs {
+    int32_t pass_idx;
+    int32_t ll;          // current loop-core layer (1..11 injects; 0 is never dispatched)
+    int32_t mode;        // 1 identity, 2 scalar, 3 rmsnorm
+    int32_t pick;        // 0 middle head 12, 1 deterministic-uniform per (pos, pass, ll, hq)
+    float alpha;         // already mode-adjusted host-side (identity == 1.0)
+};
+static_assert(sizeof(InkZsloomArgs) == 20, "InkZsloomArgs must be 20 B");
+
 // Parse Section 0 JSON of Inkling-2-Mini .strata v1.1
 inline bool parse_ink_manifest(const std::string& json_text, InkManifest& m, std::string& err) {
     try {

@@ -29,6 +29,7 @@
 #include "../ink_batch.h"
 #include "../ink_vsl.h"
 #include "../ink_timeline.h"
+#include "../ink_zsloom.h"
 
 namespace ink_metal {
 
@@ -203,6 +204,7 @@ struct InkMetalRunner {
     mtl::Pipeline p_qkvr_fused, p_qkvr_fused_tree;   // INK_QKVR_FUSE=1: Target-A per-visit mega-fusion
     mtl::Pipeline p_relpos_gqa, p_relpos_gqa_splitk, p_relpos_gqa_splitk_red, p_relpos_tree_gqa_splitk;
     mtl::Pipeline p_attn_tap_ref;  // INK_ATTN_TAP: debug-only attention-probability tap
+    mtl::Pipeline p_zsloom_write, p_zsloom_inject;  // INK_ZSLOOM loom-zeroshot probe
     mtl::Pipeline p_router_topk8, p_router_topk8_plan_m1, p_softcap, p_argmax_rows, p_argmax_prob;
     // LoopBridge KV fold (Cut-1): in-loop global remap (L11/L17) + post-loop coda remap (L23).
     mtl::Pipeline p_kfold_loop, p_kfold_post;
@@ -361,6 +363,10 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
     mtl::Buffer b_slot_ids, b_pos, b_tok_ids, b_is_img, b_img_emb;
     mtl::Buffer b_active_slots, b_slot_tok_off, b_slot_tok_cnt, b_slot_tok_idx;
     mtl::Buffer b_cur, b_res, b_blocks;    // b_blocks: [6, max_batch, 2304]
+    // INK_ZSLOOM loom-zeroshot probe (env-gated, zero cost when off):
+    // per-slot entity registry reg[slot][pass][ll][head][128] fp32 + per-row write mask.
+    ink2::zsl::Cfg zsl_cfg;
+    mtl::Buffer b_zsl_reg, b_zsl_wmask;
     mtl::Buffer b_prelude;                 // [max_batch, 2304]
     mtl::Buffer b_bank_blk, b_bank_out;    // cross-pass bank: 1 block + layer 17 output
     mtl::Buffer b_lcd_h1;                  // LoopCD-Hidden: pass-0 hidden snapshot [max_batch, 2304]
@@ -642,6 +648,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         p_add                 = cx->pipeline(lib_ops, "ink_add");
         p_axpby_lcd           = cx->pipeline(lib_ops, "ink_axpby_lcd");
         p_copy_f32            = cx->pipeline(lib_ops, "ink_copy_f32");
+        p_zsloom_write        = cx->pipeline(lib_ops, "ink_zsloom_write");
+        p_zsloom_inject       = cx->pipeline(lib_ops, "ink_zsloom_inject");
         p_kfold_loop          = cx->pipeline(lib_ops, "ink_kfold_loop");
         p_kfold_post          = cx->pipeline(lib_ops, "ink_kfold_post");
         p_lb_gemv_a           = cx->pipeline(lib_ops, "ink_lb_gemv_a");
@@ -1009,6 +1017,22 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         b_sinks        = cx->alloc(MB * c.n_head * 4);
         b_gate_attn    = cx->alloc(MB * (c.n_head * c.head_dim) * 4);
         b_attn_out     = cx->alloc(MB * (c.n_head * c.head_dim) * 4);
+        zsl_cfg = ink2::zsl::parse_env();
+        if (zsl_cfg.active()) {
+            if (c.n_head != ink2::zsl::kHeads || c.head_dim != ink2::zsl::kHeadDim ||
+                c.num_passes != ink2::zsl::kPasses || (c.core_end - c.core_start) != ink2::zsl::kCoreLen) {
+                std::fprintf(stderr, "[ink ZSLOOM] model geometry %dx%dx%dpx%dL does not match the probe contract (%dx%dx%dx%d) — probe INACTIVE\n",
+                             c.n_head, c.head_dim, c.num_passes, c.core_end - c.core_start,
+                             ink2::zsl::kHeads, ink2::zsl::kHeadDim, ink2::zsl::kPasses, ink2::zsl::kCoreLen);
+                zsl_cfg.mode = ink2::zsl::kOff;
+            } else {
+                b_zsl_reg   = cx->alloc((size_t)max_slots * ink2::zsl::kPasses * ink2::zsl::kCoreLen * ink2::zsl::kHeads * ink2::zsl::kHeadDim * 4);
+                b_zsl_wmask = cx->alloc(MB * 4);
+                std::fprintf(stderr, "[ink ZSLOOM] loom-zeroshot probe active: mode=%d alpha=%.4g pick=%s (injects=%d)\n",
+                             (int)zsl_cfg.mode, zsl_cfg.alpha, zsl_cfg.pick == ink2::zsl::kUniform ? "uniform" : "middle",
+                             (int)zsl_cfg.injects());
+            }
+        }
         b_attn_part_o  = cx->alloc(32ul * c.n_head * 8ul * c.head_dim * 4);
         b_attn_part_ml = cx->alloc(32ul * c.n_head * 8ul * 2ul * 4);
         b_attn_tap      = cx->alloc((size_t)kTapMaxSlots * kTapRowCap * c.n_head * swa_ring * 4);
@@ -2061,6 +2085,25 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             }
         } else {
             std::memset(b_is_img.ptr, 0, (size_t)M);
+        }
+
+        // INK_ZSLOOM write mask: within one step, only the maximum-position row of each
+        // slot writes the entity registry — concurrent same-slot writers inside one
+        // dispatch would race (decode M==1/slot is the reference path where every row
+        // writes). Injection itself is race-free (read-only entity, per-head slice RMW).
+        const bool zsl_step = zsl_cfg.active() && zsl_cfg.injects() && !is_tree;
+        if (zsl_cfg.active() && !is_tree) {
+            int wm[512];
+            int best_pos[64];
+            int best_row[64];
+            for (int i = 0; i < 64; ++i) { best_pos[i] = -1; best_row[i] = -1; }
+            for (int m = 0; m < M && m < 512; ++m) {
+                const int s = step.slot_ids[m];
+                wm[m] = 0;
+                if (s >= 0 && s < 64 && step.pos[m] >= best_pos[s]) { best_pos[s] = step.pos[m]; best_row[s] = m; }
+            }
+            for (int s = 0; s < 64; ++s) if (best_row[s] >= 0) wm[best_row[s]] = 1;
+            std::memcpy(b_zsl_wmask.ptr, wm, (size_t)M * 4);
         }
 
         // Group batch token indices by slot (preserving ascending time order within each slot)
@@ -3202,6 +3245,42 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 }
             }
 
+
+            // INK_ZSLOOM loom-zeroshot probe: write this visit's gated attention output
+            // slices into the per-slot entity registry, then inject the nearest upstream
+            // same-pass entity (layer ll-1) onto attn_out pre-o_proj — gate-output-side,
+            // alpha-scaled, router-free (fixed middle head or deterministic-uniform).
+            // Loop-core visits only; tree steps skip entirely (undefined per-branch
+            // semantics); alpha==0 in the scaling modes emits zero dispatches so the
+            // stream is bit-identical to baseline (anti-vacuity). Entities captured are
+            // PRE-injection slices: the write dispatch precedes the inject dispatch.
+            if (zsl_step && pass_idx >= 0 && pass_idx < ink2::zsl::kPasses &&
+                ip >= c.core_start && ip < c.core_end) {
+                const int zsl_ll = ip - c.core_start;
+                {
+                    mtl::Dispatch dw;
+                    dw.p = &p_zsloom_write;
+                    dw.grid[0] = (uint32_t)M; dw.grid[1] = (uint32_t)ink2::zsl::kHeads; dw.tg[0] = 128;
+                    dw.args = {mtl::Arg::B(b_attn_out), mtl::Arg::B(b_zsl_reg),
+                               mtl::Arg::B(b_slot_ids), mtl::Arg::B(b_zsl_wmask),
+                               mtl::Arg::V(pass_idx), mtl::Arg::V(zsl_ll)};
+                    ds.push_back(std::move(dw));
+                }
+                if (zsl_ll >= 1) {
+                    InkZsloomArgs za{};
+                    za.pass_idx = pass_idx;
+                    za.ll = zsl_ll;
+                    za.mode = (int)zsl_cfg.mode;
+                    za.pick = (int)zsl_cfg.pick;
+                    za.alpha = zsl_cfg.eff_alpha();
+                    mtl::Dispatch di;
+                    di.p = &p_zsloom_inject;
+                    di.grid[0] = (uint32_t)M; di.grid[1] = (uint32_t)ink2::zsl::kHeads; di.tg[0] = 128;
+                    di.args = {mtl::Arg::B(b_attn_out), mtl::Arg::B(b_zsl_reg),
+                               mtl::Arg::B(b_slot_ids), mtl::Arg::B(b_pos), mtl::Arg::V(za)};
+                    ds.push_back(std::move(di));
+                }
+            }
 
             // INK_ATTN_TAP: reference attention-probability capture for this visit.
             // Reads the same post-clip q/r + just-stored KV as the fused kernels above;

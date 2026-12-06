@@ -10201,3 +10201,24 @@ K/V 沿 loop 轴低秩轨迹,SVD 初始化+蒸馏。与 Inkling KV 成本完全�
    探针设计已含长 rollout 评测要求。
 4. **capacity-not-speed 定位确认**:收益在长上下文 prefill 与多 slot serving,不在 B=1 decode——
    与 CB server 线的吞吐目标对齐,LLA codec 若成立是 serving 容量件而非 decode 加速件。
+
+## 2026-12-07 08:30 — loom-zeroshot 探针实现落地(INK_ZSLOOM):mock 113/113,GPU 空档即可点 quality 探针
+
+设计稿(research/loom-zeroshot-probe-design.md)的引擎实现完成(subagent 交付,leader 复核提交):
+
+**架构**:`engine/src/inkling2/ink_zsloom.h`(共享 env 解析+确定性 pick)——metal runner 与 mock backend 同源,
+消歧性设计裁量全部写进头注释:实体=注入前 attention 输出切片(经 sigmoid gate 阻尼,满足 wave75 背书);
+源实体=同 pass 最近上游层 ll-1(ll=0 不注入);identity 模式 α 强制 1.0(裸复用文献对照);
+**α=0 在 metal 侧发零个额外 dispatch**(构造性 bitwise 基线,非仅数学为零——anti-vacuity 最严形态);
+spec tree step 全跳过(注册表语义跨 tree 分支未定义);多行同 slot step 仅 max-pos 行写注册表(防竞争)。
+
+**新增 Metal kernels**:`ink_zsloom_write`(注册表写入)+ `ink_zsloom_inject`(identity/scalar/rmsnorm 三模式)。
+宿主编译单元 -fsyntax-only 零告警;MSL kernel `xcrun metal` 语法通过。
+
+**验证**:mock 全量回归 **113/113 PASS**(105 基线 + 新增 ZsLoom 类 8 测试)。最强项:Python 逐位镜像
+5 组(模式×α×pick)精确复现 token 流——注册表索引、ll=0 规则、模式变换、α 接线、pick 哈希全钉死。
+对齐过程修掉真坑:C++ `-ffp-contract` FMA 融合致镜像偏差,已加 `#pragma STDC FP_CONTRACT OFF`。
+
+**点火条件**(预注册不变):GPU 空档(主流 bench 五件套+CB 链完成后)先于 loom v6 数据落地——
+探针结论改变 v6 归因解读。评测:gsm8k n100+loopstress n24,±2pp 内判 parity。
+**遗留**:MSL runtime 编译/数学正确性待真机首跑;mock 验证 plumbing 非数学。

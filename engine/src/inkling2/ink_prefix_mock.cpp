@@ -1,8 +1,14 @@
 // Exercise the real serve scheduler with recurrent state and append-only global KV, without a GPU.
+// FP_CONTRACT OFF: the zsloom injection accumulator must round every multiply and add
+// separately so the python regression mirror reproduces the bit pattern exactly; the rest
+// of the mock performs no contractible float arithmetic, so this is behavior-neutral there.
+#pragma STDC FP_CONTRACT OFF
 #include "ink_serve.h"
 #include "ink_timeline.h"
+#include "ink_zsloom.h"
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -354,6 +360,74 @@ public:
     std::vector<std::array<uint64_t, 3>> rows_kv[2], rows_conv[2];
     int pkv_seen_prefill[2] = {}, pkv_replicated[2] = {};
 
+    // ---- INK_ZSLOOM loom-zeroshot probe emulation (plumbing only; there is no real
+    // attention math in the mock). Mirrors the metal runner's contract:
+    //   * registry[slot][pass][ll][head][128] holds the entity written at this token's
+    //     own pass-ll visit (write before inject; injection reads nearest upstream ll-1).
+    //   * layer ll=0 of every pass injects nothing (no same-pass upstream entity yet).
+    //   * identity forces alpha=1; scalar/rmsnorm honor the env alpha; alpha==0 in the
+    //     scaling modes emits NO fold at all (bitwise baseline; anti-vacuity).
+    //   * INK_TEST_ZSLOOM=1 swaps the hash-derived attention analog for positional
+    //     constants (ink_zsloom.h::test_entity_val) so the python mirror can reproduce
+    //     the exact injected magnitudes; registry indexing stays load-bearing because
+    //     reads still go through the registry arrays.
+    // The fold coupling injection into the recurrent stream is a plumbing-only device:
+    // acc mixes every injected element as a double, and the two 32-bit halves of its
+    // bit pattern fold into recurrent once per ingested token. All arithmetic is
+    // IEEE double in a fixed order, mirrored bit-for-bit in test_shared_prefix.py.
+    const ink2::zsl::Cfg zsl_cfg = ink2::zsl::parse_env();
+    const bool zsl_test = std::getenv("INK_TEST_ZSLOOM") != nullptr;
+    using ZslReg = std::array<double, ink2::zsl::kPasses * ink2::zsl::kCoreLen * ink2::zsl::kHeads * ink2::zsl::kHeadDim>;
+    ZslReg zsl_reg[2] = {};
+    static size_t zsl_off(int pass, int ll, int h, int d) {
+        return (((size_t)pass * ink2::zsl::kCoreLen + ll) * ink2::zsl::kHeads + h) * ink2::zsl::kHeadDim + d;
+    }
+    // One token's vertical chain: write every (pass, ll, head) entity, then inject the
+    // nearest-upstream entity scaled per mode; returns the accumulated injection mix.
+    double zsl_advance(int s, uint64_t r, int pos) {
+        if (!zsl_cfg.active()) return 0.0;
+        const bool inj = zsl_cfg.injects();
+        double acc = 0.0;
+        const double alpha = (double)zsl_cfg.eff_alpha();
+        for (int pass = 0; pass < ink2::zsl::kPasses; ++pass) {
+            for (int ll = 0; ll < ink2::zsl::kCoreLen; ++ll) {
+                for (int h = 0; h < ink2::zsl::kHeads; ++h) {
+                    double e[ink2::zsl::kHeadDim];
+                    for (int d = 0; d < ink2::zsl::kHeadDim; ++d) {
+                        e[d] = zsl_test ? ink2::zsl::test_entity_val(pass, ll, h, d)
+                                        : ink2::zsl::analog_entity_val(r, pass, ll, h, d);
+                        zsl_reg[s][zsl_off(pass, ll, h, d)] = e[d];
+                    }
+                    if (!inj || ll == 0) continue;
+                    const int sh = ink2::zsl::pick_head(zsl_cfg.pick, pos, pass, ll, h);
+                    const double* src = &zsl_reg[s][zsl_off(pass, ll - 1, sh, 0)];
+                    double fac = alpha;
+                    if (zsl_cfg.mode == ink2::zsl::kRmsNorm) {
+                        double ss = 0.0;
+                        for (int d = 0; d < ink2::zsl::kHeadDim; ++d) ss += src[d] * src[d];
+                        fac = alpha / std::sqrt(ss / 128.0 + 1e-6);
+                    }
+                    for (int d = 0; d < ink2::zsl::kHeadDim; ++d) acc += src[d] * fac;
+                }
+            }
+        }
+        return acc;
+    }
+    // Full per-token recurrent update: base chain step plus, when the probe injects, the
+    // injection-mix fold (bit pattern halves of the double accumulator). Used by BOTH the
+    // live ingest path and the rollback recompute so truncated replays are bit-identical
+    // to a fresh ingest of the same stream.
+    uint64_t zsl_update_recurrent(int s, uint64_t r, int32_t tok, int pos) {
+        r = r * 131 + (uint64_t)(uint32_t)tok;
+        if (zsl_cfg.active() && zsl_cfg.injects()) {
+            const double acc = zsl_advance(s, r, pos);
+            uint64_t u;
+            std::memcpy(&u, &acc, 8);
+            r = r * 131 + (u >> 32) + (uint32_t)u;
+        }
+        return r;
+    }
+
     // One token ingest shared by forward_batch/cand/amax: the rollback-recompute,
     // append/overwrite and recurrent update exactly as before, plus the pass-KV
     // bookkeeping when the emulation is active.
@@ -362,12 +436,12 @@ public:
         if (p < position[s]) {
             position[s] = p;
             uint64_t r = 0;
-            for (int gi = 0; gi < p; ++gi) r = r * 131 + global[s][gi];
+            for (int gi = 0; gi < p; ++gi) r = zsl_update_recurrent(s, r, global[s][gi], gi);
             recurrent[s] = r;
         }
         global[s].resize(p + 1);
         global[s][p] = tok;
-        recurrent[s] = recurrent[s] * 131 + tok;
+        recurrent[s] = zsl_update_recurrent(s, recurrent[s], tok, p);
         ++position[s];
         if (!pkv_cfg()) return;
         if ((int)rows_kv[s].size() < p + 1) rows_kv[s].resize(p + 1);

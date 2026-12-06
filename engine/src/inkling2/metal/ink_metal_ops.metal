@@ -2455,3 +2455,75 @@ kernel void ink_relpos_tree_gqa_splitk(
     }
 }
 
+
+// ============================================================================
+// loom-zeroshot probe (INK_ZSLOOM): zero-training vertical-information injection.
+// Design: docs/inkling-optimization/research/loom-zeroshot-probe-design.md
+// Registry layout (fp32): reg[slot][pass][ll][head][128], entity = the PRE-injection
+// attention output slice of that layer's own visit in the CURRENT step. Injection for
+// layer ll reads the nearest upstream entity (ll-1, same pass) at a router-free source
+// head (fixed middle or deterministic-uniform) and adds alpha * T(entity) onto the
+// GATED attention output pre-o_proj — gate-output-side injection, never a bypass.
+// ============================================================================
+
+// One threadgroup per (row m, head h), 128 threads: copy this visit's gated attention
+// output slice into the entity registry. Rows masked out for their slot (multi-row
+// same-slot steps keep only the max-position writer) skip the store.
+kernel void ink_zsloom_write(
+    device const float* attn_out  [[buffer(0)]],   // [M, 24, 128]
+    device float*       reg       [[buffer(1)]],   // [max_slots, 3, 12, 24, 128]
+    device const int*   slot_ids  [[buffer(2)]],   // [M]
+    device const int*   wmask     [[buffer(3)]],   // [M] 1 = this row is its slot's writer
+    constant int&       pass_idx  [[buffer(4)]],
+    constant int&       ll        [[buffer(5)]],
+    uint2 tgp  [[threadgroup_position_in_grid]],
+    uint tid   [[thread_index_in_threadgroup]]) {
+    const int m = int(tgp.x), h = int(tgp.y);
+    if (!wmask[m]) return;
+    const int slot = slot_ids[m];
+    device float* dst = reg + ((((size_t)slot * 3u + (uint)pass_idx) * 12u + (uint)ll) * 24u + (uint)h) * 128u;
+    dst[tid] = attn_out[((size_t)m * 24u + (uint)h) * 128u + tid];
+}
+
+struct InkZsloomArgs {
+    int pass_idx;
+    int ll;          // current loop-core layer (1..11 injects; 0 is never dispatched)
+    int mode;        // 1 identity, 2 scalar, 3 rmsnorm
+    int pick;        // 0 middle head 12, 1 deterministic-uniform per (pos, pass, ll, hq)
+    float alpha;     // already mode-adjusted host-side (identity == 1.0)
+};
+
+// One threadgroup per (row m, query head h): read the entity of layer ll-1 at the picked
+// source head, transform per mode, and accumulate alpha * T(e) onto attn_out pre-o_proj.
+kernel void ink_zsloom_inject(
+    device float*       attn_out  [[buffer(0)]],   // [M, 24, 128] read-modify-write
+    device const float* reg       [[buffer(1)]],
+    device const int*   slot_ids  [[buffer(2)]],
+    device const int*   pos_buf   [[buffer(3)]],
+    constant InkZsloomArgs& A     [[buffer(4)]],
+    uint2 tgp  [[threadgroup_position_in_grid]],
+    uint tid   [[thread_index_in_threadgroup]],
+    uint lane  [[thread_index_in_simdgroup]]) {
+    threadgroup float sh[4];
+    const int m = int(tgp.x), h = int(tgp.y);
+    const int slot = slot_ids[m];
+    int sh_src = 12;
+    if (A.pick == 1) {
+        uint x = (uint)pos_buf[m] * 2654435761u ^ (uint)A.pass_idx * 40503u ^ (uint)A.ll * 101u ^ (uint)h * 37u;
+        x ^= x >> 16;
+        x *= 2246822519u;
+        x ^= x >> 13;
+        x *= 3266489917u;
+        x ^= x >> 16;
+        sh_src = int(x % 24u);
+    }
+    device const float* src = reg + ((((size_t)slot * 3u + (uint)A.pass_idx) * 12u + (uint)(A.ll - 1)) * 24u + (uint)sh_src) * 128u;
+    const float e = src[tid];
+    float fac = A.alpha;
+    if (A.mode == 3) {
+        // rmsnorm: fp32 threadgroup sum in the canonical ops order, eps 1e-6, rsqrt
+        const float ss = ops_tg_sum(e * e, sh, tid, 128);
+        fac = A.alpha * rsqrt(ss / 128.0f + 1e-6f);
+    }
+    attn_out[((size_t)m * 24u + (uint)h) * 128u + tid] += e * fac;
+}

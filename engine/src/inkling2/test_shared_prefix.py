@@ -2877,5 +2877,172 @@ class SampledSpec(unittest.TestCase):
             self.assertIn(token, backend)
 
 
+
+# ---------------------------------------------------------------------------
+# loom-zeroshot probe (INK_ZSLOOM): mock-backend plumbing regression.
+# The mock has no attention math; what is validated here is the injection
+# CHAIN: env parsing, registry write/read indexing (via INK_TEST_ZSLOOM
+# positional constants that stay load-bearing through the registry arrays),
+# alpha scaling wiring, source-head pick, and deterministic stream shift.
+# Anti-vacuity iron rule: scalar/rmsnorm at alpha=0 must be bit-identical to
+# baseline. The exact-stream mirror replicates the mock's double-precision
+# arithmetic bit-for-bit (see ink_zsloom.h for the contract).
+# ---------------------------------------------------------------------------
+
+M2U64 = (1 << 64) - 1
+M2U32 = (1 << 32) - 1
+
+
+def zsl_pick_hash(pos, pass_i, ll, hq):
+    x = (pos * 2654435761) & M2U32
+    x ^= (pass_i * 40503) & M2U32
+    x ^= (ll * 101) & M2U32
+    x ^= (hq * 37) & M2U32
+    x ^= x >> 16
+    x = (x * 2246822519) & M2U32
+    x ^= x >> 13
+    x = (x * 3266489917) & M2U32
+    x ^= x >> 16
+    return x % 24
+
+
+def zsl_test_entity(pass_i, ll, h, d):
+    a = (pass_i * 7 + ll * 3 + h) % 16 - 8
+    return a / 64.0 + d / 4096.0
+
+
+def f32(v):
+    import struct
+    return struct.unpack("<f", struct.pack("<f", v))[0]
+
+
+class ZsLoomMirror:
+    """Bit-exact python replica of the mock's INK_TEST_ZSLOOM constant-entity chain."""
+
+    def __init__(self, mode, alpha, pick="middle"):
+        self.mode = mode
+        # the mock parses alpha with strtof: round through fp32 first
+        self.alpha = f32(alpha)
+        if mode == "identity":
+            self.alpha = f32(1.0)
+        self.pick = pick
+
+    def ingest(self, r, tok, pos):
+        r = (r * 131 + (tok & M2U32)) & M2U64
+        acc = 0.0
+        for pass_i in range(3):
+            for ll in range(12):
+                if ll == 0:
+                    continue
+                for hq in range(24):
+                    sh = zsl_pick_hash(pos, pass_i, ll, hq) if self.pick == "uniform" else 12
+                    src = [zsl_test_entity(pass_i, ll - 1, sh, d) for d in range(128)]
+                    fac = self.alpha
+                    if self.mode == "rmsnorm":
+                        ss = 0.0
+                        for d in range(128):
+                            ss += src[d] * src[d]
+                        import math
+                        fac = self.alpha / math.sqrt(ss / 128.0 + 1e-6)
+                    for d in range(128):
+                        acc += src[d] * fac
+        import struct
+        u = struct.unpack("<Q", struct.pack("<d", acc))[0]
+        r = (r * 131 + (u >> 32) + (u & M2U32)) & M2U64
+        return r
+
+    def stream(self, prompt, n_gen):
+        """Greedy stream for a cold single-slot request: prompt ingested in order,
+        then n_gen tokens each predicted as 1 + r % 62 (no vsl) and re-ingested."""
+        r = 0
+        for pos, tok in enumerate(prompt):
+            r = self.ingest(r, tok, pos)
+        out = []
+        pos = len(prompt)
+        for _ in range(n_gen):
+            t = 1 + r % 62
+            out.append(t)
+            r = self.ingest(r, t, pos)
+            pos += 1
+        return out
+
+
+class ZsLoom(unittest.TestCase):
+    PROMPT = list(range(1, 13))
+    NGEN = 3   # Engine.request hard-codes "GEN 3"
+
+    def run_engine(self, env_extra):
+        engine = Engine(env_extra=env_extra)
+        try:
+            return engine.request(self.PROMPT, pin=None)[0]
+        finally:
+            engine.close()
+
+    def zsl_env(self, mode, alpha, pick=None, test=True):
+        env = {"INK_ZSLOOM": f"{mode},{alpha}"}
+        if pick:
+            env["INK_ZSLOOM_PICK"] = pick
+        if test:
+            env["INK_TEST_ZSLOOM"] = "1"
+        return env
+
+    def test_alpha_zero_is_bitwise_baseline(self):
+        base = self.run_engine({})
+        for mode in ("scalar", "rmsnorm"):
+            out = self.run_engine(self.zsl_env(mode, "0.0"))
+            self.assertEqual(out, base, f"{mode},0.0 must be bit-identical to baseline (anti-vacuity)")
+
+    def test_exact_stream_mirror_constant_entities(self):
+        # The strongest plumbing check: the python mirror reproduces the exact token
+        # stream, which pins registry write/read indexing, source-layer ll-1, the
+        # ll==0 no-inject rule, per-mode transforms, alpha wiring and the pick hash.
+        for mode, alpha, pick in (("scalar", "0.2", None),
+                                  ("rmsnorm", "0.1", None),
+                                  ("identity", "1.0", None),
+                                  ("scalar", "0.4", "uniform"),
+                                  ("rmsnorm", "0.05", "uniform")):
+            out = self.run_engine(self.zsl_env(mode, alpha, pick))
+            want = ZsLoomMirror(mode, float(alpha), pick or "middle").stream(self.PROMPT, self.NGEN)
+            self.assertEqual(out, want, f"{mode},{alpha} pick={pick}: stream diverges from the exact mirror")
+
+    def test_injection_deterministically_shifts_output(self):
+        base = self.run_engine({})
+        out = self.run_engine(self.zsl_env("scalar", "0.2"))
+        self.assertNotEqual(out, base)
+        again = self.run_engine(self.zsl_env("scalar", "0.2"))
+        self.assertEqual(out, again, "injection must be deterministic")
+
+    def test_pick_mode_changes_stream(self):
+        mid = self.run_engine(self.zsl_env("scalar", "0.2"))
+        uni = self.run_engine(self.zsl_env("scalar", "0.2", pick="uniform"))
+        self.assertNotEqual(mid, uni, "uniform pick must route different entities than middle")
+
+    def test_mode_transforms_differ(self):
+        sc = self.run_engine(self.zsl_env("scalar", "1.0"))
+        rn = self.run_engine(self.zsl_env("rmsnorm", "1.0"))
+        self.assertNotEqual(sc, rn, "rmsnorm transform must differ from scalar at equal alpha")
+
+    def test_malformed_env_is_inactive(self):
+        base = self.run_engine({})
+        self.assertEqual(self.run_engine({"INK_ZSLOOM": "scalar"}), base)
+        self.assertEqual(self.run_engine({"INK_ZSLOOM": "bogus,0.2"}), base)
+
+    def test_alpha_scales_monotonically_into_stream(self):
+        # distinct alphas must give distinct streams (alpha is wired, not dropped)
+        a = self.run_engine(self.zsl_env("scalar", "0.1"))
+        b = self.run_engine(self.zsl_env("scalar", "0.2"))
+        self.assertNotEqual(a, b)
+
+    def test_analog_entities_deterministic_and_shifting(self):
+        # Non-test path (hash-derived attention analogs): no exact mirror, but the
+        # stream must be deterministic, shifted, and alpha=0 must stay bitwise baseline.
+        env = {"INK_ZSLOOM": "scalar,0.2"}
+        out = self.run_engine(env)
+        base = self.run_engine({})
+        self.assertNotEqual(out, base)
+        self.assertEqual(out, self.run_engine(env))
+        self.assertEqual(self.run_engine({"INK_ZSLOOM": "scalar,0.0"}), base)
+
+
 if __name__ == "__main__":
     unittest.main()
