@@ -1131,6 +1131,11 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
     // token reuse depth so TTFT attribution is arithmetic, not inference.
     size_t pfx_hits = 0, pfx_misses = 0, pfx_saves = 0, pfx_evicts = 0;
     size_t pfx_tokens_saved = 0, pfx_bytes_saved = 0;
+    // copy/ngram draft firing counters (process-wide): anti-vacuity evidence for
+    // INK_COPY_PROP/ngram A/B legs — a byte-identical A/B in which the copy path
+    // never fired proves nothing, and DONE lines only carry generic draft counters.
+    size_t copy_paths = 0, copy_offered = 0, copy_accepted = 0;
+    size_t ng_paths = 0, ng_offered = 0, ng_accepted = 0;
     static const bool pfx_on = [] {
         // Default OFF: INK_PREFIX_CACHE=1 enables the cross-slot content-addressed
         // cache. With the gate off every admission byte-stream is identical to the
@@ -1568,12 +1573,13 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         }
         if (line == "STATS") {
             auto st = backend.stats();
-            proto("STATS active_slots=%d max_slots=%d vram_experts=%zu ram_experts=%zu total_experts=%zu kv=%s expert_selections=%llu expert_misses=%llu pfx_hits=%zu pfx_misses=%zu pfx_saves=%zu pfx_evicts=%zu pfx_tokens_saved=%zu pfx_entries=%zu pfx_bytes=%zu",
+            proto("STATS active_slots=%d max_slots=%d vram_experts=%zu ram_experts=%zu total_experts=%zu kv=%s expert_selections=%llu expert_misses=%llu pfx_hits=%zu pfx_misses=%zu pfx_saves=%zu pfx_evicts=%zu pfx_tokens_saved=%zu pfx_entries=%zu pfx_bytes=%zu copy_paths=%zu copy_offered=%zu copy_accepted=%zu ng_paths=%zu ng_offered=%zu ng_accepted=%zu",
                   st.active_slots, st.max_slots, st.vram_experts_loaded, st.ram_experts_loaded, st.total_experts,
                   st.kv_dtype == KvDtype::FP8_E4M3 ? "fp8" : "fp16",
                   (unsigned long long)st.expert_selections, (unsigned long long)st.expert_misses,
                   pfx_hits, pfx_misses, pfx_saves, pfx_evicts, pfx_tokens_saved,
-                  pfx_entries.size(), pfx_bytes);
+                  pfx_entries.size(), pfx_bytes,
+                  copy_paths, copy_offered, copy_accepted, ng_paths, ng_offered, ng_accepted);
             return true;
         }
         if (line == "STOP") {
@@ -2437,6 +2443,9 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                     if (rq.ng_used) {
                         rq.drafts_offered_ng += drafted;
                         rq.drafts_accepted_ng += (n_emit > 1 ? n_emit - 1 : 0);
+                        ++ng_paths;
+                        ng_offered += drafted;
+                        ng_accepted += (n_emit > 1 ? n_emit - 1 : 0);
                         // acceptance-streak reset (reference logic): 5 consecutive rounds below
                         // 25% acceptance mean the table is poisoned for this content stream.
                         if (rq.ng_draft_last > 0) {
@@ -2456,6 +2465,9 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                         rq.drafts_offered_copy += drafted;
                         rq.drafts_accepted_copy += (n_emit > 1 ? n_emit - 1 : 0);
                         rq.copy_full_accept = (n_emit > 1 && n_emit - 1 == drafted) ? 1 : 0;
+                        ++copy_paths;
+                        copy_offered += drafted;
+                        copy_accepted += (n_emit > 1 ? n_emit - 1 : 0);
                     }
                     if (spec_adapt) gov_step(rq, n_emit, (now_s() - gov_t0) * 1000.0);
                     int kept = 0;
