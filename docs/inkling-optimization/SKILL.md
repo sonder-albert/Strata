@@ -10080,3 +10080,19 @@ loom v6 训练通道调研结论(Tinker 分支):Tinker API 的 forward_backward 
 
 三腿数字(12-06 落地,今终审):math500 93.4%(对照 94.4,-1.0pp 未触发联合训练门)、MMLU 85.2% vs 86.8%、**iso-acc 81.5% vs 84.0%——bias 在 RL 后模型上反向迁移**(base 上 +5.2pp 增益机制依赖的行为基底已被 RL 训掉)、termination 100% PASS、loopstress 0/24 PASS。
 判决:预注册第三分支"bias 不可移植"确认,**禁止发布 run10-step16+ctrlgate stacked 配置**;行动映射 ctrlgate-retune(在 RL 后底座重训 bias)立项,排队在 watchdog 自动队列不插队,优先级低于 loom/engram。次发现:math500 上 bias 近中性——retune 验收主指标应改 math500 而非 MMLU。全文 research/combo-ctrlgate-termination-verdict.md。**eval-orchestrator 全部遗留 verdict artifacts 结案。**
+
+## 2026-12-07 05:55 — wave75 侦察落地:zero-shot 垂直路由存在但必须带结构变换,loom-zeroshot 探针臂立项
+
+subagent 报告 research/wave75-zeroshot-vertical-scan.md(16 arXiv ID 一手核验,10 篇全文精读),判决要点:
+
+1. **"裸复用免费午餐"不存在**:跨层 KV/隐藏态复用的正收益实例(MiniCache 5.02×、CommonKV、BellowsKV 3.6×@99%)全部带校准投影/方向插值/阻尼变换;**裸共享 key 即使 oracle 挑选也掉点**(BellowsKV §2.1 原证:hidden cos 0.87 但 K/V cos≈0——冗余在 inputs 不在 caches)。patching/steering 文献零跨层替换先例。loom 的 zero-gated additive 起步路线被外部证据加固。
+2. **TF-Looped 附录 G 因果钉**:naive 无阻尼循环 PPL 13→1054 发散——Inkling 训练好的 gate 就是那个阻尼,**zero-shot 注入必须经 gate 不能旁路**;新增禁令:不做绕过 gate 的直接注入对照臂。
+3. **TF-Engram 是规则 A 的外部形态佐证**:train-free injection 打过参数匹配 LoRA(57.6→59.4)——post-hoc adapter 形态本身可行。
+4. **新增威胁登记:Depth-Attention(2606.05014)**——500M looped 3-loop 上 depth-wise value mixing 已验证(2.208→2.194),wave72/73 漏收,loom 最近的训练系邻居。新颖性表述收紧为"trained dense depth-mixing 之外,exact-entity hard top-N post-hoc retrieval 零命中维持"。
+5. **loom-zeroshot 探针臂立项**(唯一新增实验输入):冻结权重、同 pass ±2 层、手工 gate 扫描,本地零训练成本——双向值钱的下界参照:zero-shot 赢则 v6 win 归因打折,输则 trained router 价值反证。执行时机:GPU 空档(主流 bench 链后),先于 v6 判决。
+6. **diversity 探针增补**:同 pass 相邻层/head 实体余弦谱——若像 KV 侧 cos≈0,写端可训练化优先级进一步上调;若高,随机投影键是缺陷。
+
+## 2026-12-07 05:55 — bfcl 失败归因 + gen-budget 探针腿(85)上链
+
+bfcl leg(0.7917,cov 1.0)失败解剖:15.5% undecodable 全部(35/35)是 meta-narration 截断——模型先生成 "The user wants..." 分析段再出 function call,gen=512 预算内分析段没走完就断了(ntok 中位 75 的截断行 vs correct 68 的完整行)。correct 行证明完整输出 = 分析段 + `<|end_message|><|message_model|>` 切换 + 调用,行为本身正确,失败是**生成预算×说话习惯的交互**,不是纯格式缺陷。
+行动:85-bfcl-gencap 探针腿(同协议 gen1024)已 staged,cbchain 两级链自动点火(ruler4k → 84-cb 三腿 → 85)。读数:获救比例 vs ntok 成本——决定 serving gen-cap 默认值与 termination shaping 的推理期改造空间。run10 format 训练的行为烙印分布也将成为 dspark v3/ctrlgate-retune 的行为参照。
