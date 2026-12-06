@@ -10096,3 +10096,19 @@ subagent 报告 research/wave75-zeroshot-vertical-scan.md(16 arXiv ID 一手核�
 
 bfcl leg(0.7917,cov 1.0)失败解剖:15.5% undecodable 全部(35/35)是 meta-narration 截断——模型先生成 "The user wants..." 分析段再出 function call,gen=512 预算内分析段没走完就断了(ntok 中位 75 的截断行 vs correct 68 的完整行)。correct 行证明完整输出 = 分析段 + `<|end_message|><|message_model|>` 切换 + 调用,行为本身正确,失败是**生成预算×说话习惯的交互**,不是纯格式缺陷。
 行动:85-bfcl-gencap 探针腿(同协议 gen1024)已 staged,cbchain 两级链自动点火(ruler4k → 84-cb 三腿 → 85)。读数:获救比例 vs ntok 成本——决定 serving gen-cap 默认值与 termination shaping 的推理期改造空间。run10 format 训练的行为烙印分布也将成为 dspark v3/ctrlgate-retune 的行为参照。
+
+## 2026-12-07 06:00 — dflash2-official P0 判别实验终审落地:GRAY 定案(欠账结案)
+
+`/tmp/dflash2_p0_fixedengine.json`(12-05/06 落地,n-rounds 2 gen 256 parallel 4,D0/O1 两臂)对照预注册冻结门(mean_step ≥3.2 → ENGINE-CLEAN;<2.6 → FAULTY):
+
+| arm | mean_step | pos1_acc | acc_rate | 判决对照 |
+|---|---|---|---|---|
+| D0 蒸馏+current-rope | 3.149 | 0.760 | 0.355 | GRAY 区间内,接近 3.2 |
+| **O1 官方+rope+1(判别器)** | **3.077** | **0.780** | 0.396 | **GRAY——距 ENGINE-CLEAN 的 3.2 差 0.12,远离 FAULTY 的 2.6** |
+
+**定案:GRAY——引擎管道健康但未完全复现上游参照(vllm 3.58 / DFlash2 卡 3.52)。** 关键解读:
+1. pos1 两臂都 ≥0.75(官方 0.780)——首 token 对齐是干净的,问题不在 tap/rope 基础对齐;
+2. mean_step 缺口集中在**深度接受率衰减**:depth1 接受率两臂都 ~0.69(vllm 参照系隐含更高)——与 CurveK 结案结论互证(i=1 接受率 0.105 的断崖是**生产流量**上的,dflash2-p0 的 0.69 是 gsm8k 短题上的,不同流量不可直接比)——draft 第二步对齐仍是唯一剩余杠杆(dspark v2/v3 训练线,排队最后);
+3. SQ10 量化对齐对象错配假说既未证真也未证伪——GRAY 的精确含义:引擎无罪但 quant 噪声可能吃掉 0.4 mean_step。**不再投入引擎侧挖掘**(ROI 判负),缺口留给训练侧 draft 对齐弥合;
+4. byte-exactness 已由 spec-check 64/64 + merged-verify 生产路径保证,GRAY 不影响正确性故事。
+至此 dflash2-official P0 线正式结案,归档为 draft-alignment 的基线参照数。wave76(expert 流量)扫描已立项并行。
