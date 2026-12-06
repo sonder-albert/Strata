@@ -9409,3 +9409,25 @@ version 1 saved,**draft 不烧配额**)。push_watchdog_v7 已武装(screen dkvv
 **排队序列(配额刷新后自动执行)**:loom v6(六臂 250 步)+ depthkv(C 臂 288 标量
 +D0 探针)→ 落地自动收割判决。再往后:dspark-distill-v3(8135 窗 22GB 数据需分卷
 或走 A800)、engram(graft probe 降级后优先级最低)。
+
+## 2026-12-06 21:20 — ★run15 点火(wrong-long 序整形,TTL 驱动的无悔决策)
+
+**决策依据**:run15 预注册实现交付(Parfit,12 项契约单元测试全过,diff 审查只有
+整形项+更名),base checkpoint(run14-step16 trainer state)TTL 约 12-13 过期;
+Tinker 训练本身 $0(免费 SKU),与 Kaggle loom 判决零资源冲突——提前点火是无悔动作,
+loom 判决不否决 termination 谱系。
+
+**前置存储手术**:Tinker 免费层 59.5GB/24ckpt(90GB 撞墙过一次)——按 SKILL 9145
+保留清单删除 18 个冗余(重复 run14-step16、run14 中间步、全部 sampler_weights
+可重算、prime 已合并本地的双份),降至 **6 checkpoint / 26GB**:run10/11/12-step16
+终态 + run9-step24/28(adam 对照)+ run14-step16(run15 base)。注意:list 接口
+size_gigabytes 计数器滞后,以 checkpoint 枚举为准。
+
+**点火状态**(21:07):trainer 存活,run15-wronglong arm 启动,配置审计:
+steps16/group8/prompts32/rank32/lr1e-4/adam,池文件 sha256 与 run14 逐字节一致
+(5bf6215a),think_cap 1600+answer_cap 8192 与 run14 同。watcher(screen run15watch)
+武装:step16 checkpoint 出现或 trainer 正常结束时自动点火 run15_pipeline(收割链:
+download→merge→pack→sq10repack→dropfile 02g 四腿验收)。trainer 死亡有报警出口。
+
+**run15_pipeline 改造点**:TSTATE 从训练日志运行时解析(不再硬编码 uuid)——
+run14 的教训(快照漂移)在管道层的应用。
