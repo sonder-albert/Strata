@@ -9619,3 +9619,29 @@ profile 偏向大量并发 prefill(冷启动突发),重测价值上升。
 (nonfinite guard)在 speculative decode + 重复 prompt 下触发。不影响判决
 (两臂同行为),但提示 nonfinite guard 的触发条件值得单独审计(队列追加,
 优先级低:synthetic 重复 prompt 本就诱导退化)。
+
+---
+
+## 2026-12-06 (晚) run15 训练期 shaping 解剖 — 机制工作正常,H2c 悬念留到验收腿
+
+trajectory dump 逐行解剖(kept 组,step0/7/15):
+
+| step | penalty_n | pen_mean | correct ntok_med | wrong ntok_med | r_correct | r_wrong |
+|---|---|---|---|---|---|---|
+| 0 | 30 | -0.094 | 509.5 (n=226) | 866 (n=30) | +1.000 | -0.094 |
+| 7 | 24 | -0.137 | 479.5 (n=232) | 1419.5 (n=24) | +1.000 | -0.137 |
+| 15 | 33 | -0.122 | 372 (n=223) | 1252 (n=33) | +1.000 | -0.122 |
+
+**机制确认(三项全过)**:
+1. correct 行 reward 恒 +1.000、零整形——反 run12 硬约束在每一条轨迹上成立
+2. wrong 行 reward = penalty 本身(-ε·min(ntok/C,1) 的纯序整形),均值 -0.09~-0.14
+   与 ε=0.2×典型 wrong-ntok/2048 的设计值一致
+3. 序关系正确:wrong 行 ntok 中位(866→1252)始终远高于 correct(509→372),
+   整形梯度确实只压在研磨侧
+
+**判读预告(非判决)**:correct ntok 在池内下降(509→372)是 H2c 的反向信号,
+但三个混淆必须先排除才能解读:(a) trajectory dump 只含 kept 组,组组成漂移;
+(b) rollout 时模型还在训练早期权重的行为回放;(c) math500 验收腿测的是
+distribution-free 外推行为,池内 ntok 是训练分布内量。**H2c 判决只看 math500
+correct-ntok ≥200,池内解剖仅供参考**——这正是预注册要求验收腿的原因。
+wrong ntok 池内上升(866→1252)若延续到验收腿即 H2 失败信号,但同混淆适用。
