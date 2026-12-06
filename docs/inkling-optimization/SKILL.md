@@ -9475,3 +9475,25 @@ H1/H2/H2b/H2c/H3 全门写好,关键实现细节——math500 detail 条目里�
 `correct`(审计 run14 结果文件确认),wrong/correct ntok 分割按此字段。判读树三分支
 (全过→挑战发布位 / H2 过 H2c 破→ε 减半重试一次 / H2 不过→训练侧 termination 方向关闭)
 硬编码进输出,防止裁决时凭印象漂移。run14 判决脚本一并入库(原只在 /tmp,属流程漏洞补修)。
+
+---
+
+## 2026-12-06 (晚) Kaggle ERROR 状态真相 — 平台级 nbconvert 假死,训练产出可救
+
+**关键判决证据**:dspark-distill-v2 反复 ERROR(12-05 两次),但 `list_kernel_session_output` 显示
+`distill_windows.npz` **完整存在于 output**(7.37GB 全尺寸训练产物)。结论:12-05 起 Kaggle 平台
+kernel 生命周期出现回归——脚本 kernel 的**执行完成后的 notebook→html 渲染步骤**把 kernel.py
+原始脚本文本当 notebook JSON 解析(`NotJSONError: Notebook does not appear to be JSON: '"""Self-contained...'`),
+kernel 被标 ERROR,但**执行本身跑完了,产出无损**。同模式 kernel(loomsidecar 等)全部同构暴露,
+但 loomsidecar-adapt 此刻 RUNNING 正常,进一步支持"ERROR≠执行失败"。
+
+**行动**:
+1. dspark 产出抢救:aria2 八连接下载(发现 kaggle CLI 单连接被限速 ~320kB/s 而 aria2 首分钟 250MB/s),
+   screen `dkvrescue` 后台断点续传 + 完成后自动 npz 验证
+2. depthkv 反复 ERROR 的解读修正:它的 output 为空,可能是真没跑完(被 quota 掐死)也可能产出路径不同——
+   但因 ERROR 是假死旗标,新 slug(inkling-depthkv-adapt-v2,规避原 slug 可能的类型残留)已配置,
+   v7 watchdog 配额刷新后自动重推。当前 GPU 槽被占满(2 cap),即便配额外也无法 push 验证
+3. engram-graft 的 CANCEL_ACKNOWLEDGED 同理需重查——早前判死可能也是误读(待配额恢复后复查 output)
+
+**配额真相复核**:gpuQuota totalTimeAllowed 108000s(30h),timeUsed 109311s——超支 1311s 后 12-12 刷新。
+loom v6 和 depthkv v7 两个 watchdog 已武装,刷新后自动填满 2 个 batch 槽。
