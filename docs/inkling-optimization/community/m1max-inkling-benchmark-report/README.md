@@ -35,15 +35,37 @@ The report is useful because upstream `docs/TEST_REQUESTS.md` actively lacks rar
 
 | Area | Measurement | Status |
 |---|---|---|
-| Correctness | greedy byte-identical no-spec vs tree/spec/copy modes | `PENDING` |
-| Decode speed | tok/s no-spec, dspark, sampled-spec once enabled | `PENDING` |
-| Acceptance | per-depth acceptance + accepted tokens/cycle | `PENDING` |
-| Serving | parallel 1/2/4 throughput and TTFT | `PENDING` |
+| Correctness | greedy byte-identical no-spec vs tree/spec/copy modes | `PENDING-refresh` (prior: spec-check BITWISE-EXACT 64/64, 2026-11-28 — see §3.1) |
+| Decode speed | tok/s no-spec, dspark, sampled-spec once enabled | `PENDING-refresh` (prior: ~31 no-spec / ~42 dspark tree, acc 97/117, 2026-11-28) |
+| Acceptance | per-depth acceptance + accepted tokens/cycle | `PENDING` (sampled-spec grid queued in post-eval chain) |
+| Serving | parallel 1/2/4 throughput and TTFT | `PENDING-refresh` (prior step times: M1 31ms / M4 80ms / M8 113ms, marginal ~15ms/row, 2026-11-28) |
 | Prompt | 4K/16K/32K prompt tok/s where memory permits | `PENDING` |
 | Long context | needle R1-R4 style checks at 4K/32K/128K if feasible | `PENDING` |
 | Sampling quality | MT-Bench/Arena-hard subset or equivalent | `PENDING` |
 | Quality canary | GSM8K/MATH-500 subset top-1 consistency for changed inference paths | `PENDING` |
 | Failure evidence | failed/cancelled requests, memory pressure, swap, throttling | `PENDING` |
+
+### 3.1 Prior measurements (2026-11-28, pre-serve-stack, provenance-staged)
+
+These were measured on this same machine class (Apple M1 Max 32GB, macOS 26 line)
+with the SQ-10 pack before the CB-server/sampled-spec work landed. They are
+**not** submission-grade for the current tree — the report must re-measure at the
+submission commit — but they set expectations and any large regression against
+them is a red flag:
+
+| Measurement | Value | Context |
+|---|---|---|
+| no-spec single-stream decode | ~31 tok/s | SQ-10, greedy |
+| dspark tree decode | ~42 tok/s, acceptance 97/117 | spec-check BITWISE-EXACT 64/64 |
+| parallel decode step time | M=1: 31ms, M=4: 80ms, M=8: 113ms | marginal ~15ms/row (worse than M6's ~8ms — non-tensor-core path) |
+| agg throughput c=32 | 97.8 tok/s aggregate | 327ms step |
+| pass-k vs pass-3 argmax agreement | p1≈79.7%, p2≈85.4% (code) | LoopSpec probe, motivates multi-depth verify research |
+| post-coda top1 prob ≥0.95 calibration | 100% correct (n=93) | SQ-10 confidence preserved |
+| CB serving INK_SPEC_MULTI=1 | 3-conc/req ~25 tok/s, byte-identical to solo | INK_SPEC_BATCH=1 measured corrupt (5% acc) — known-bad, do not cite as supported |
+
+Known hardware-lane caveat: `is_apple10` gating means M1 Max runs the
+non-tensor-core path everywhere; MPP threshold M≥16, sk6_mm8 off. Expectations
+must not be extrapolated from M4/M5 community reports.
 
 ## 4. Planned run matrix
 
