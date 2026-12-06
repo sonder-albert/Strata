@@ -24,6 +24,11 @@ import re
 import struct
 import time
 
+# T4 显存死刑修复(2026-12-06):expandable_segments 抑制碎片,必须在 CUDA 初始化前设置。
+# run.py 在子进程 import 前已设置;这里防御性再设一次(CUDA 未初始化时才生效,已初始化则
+# 无害——env 读取发生在 caching allocator 初始化时)。
+os.environ.setdefault('PYTORCH_CUDA_ALLOC_CONF', 'expandable_segments:True')
+
 import numpy as np
 import torch
 import torch.nn as nn
@@ -172,19 +177,19 @@ class ExpertLinear(torch.autograd.Function):
     """y = x @ W^T where W is produced by dequant_fn() (frozen weight).
     Never stores W in the autograd tape: forward frees it immediately,
     backward re-dequantizes instead of holding ~8-15MB/expert bf16 copies
-    per call. This is what makes the A10 fit."""
+    per call. This is what makes the A10 fit.
+    2026-12-06:不再 save_for_backward(x)——backward 只算 grad_x = grad_out @ W,
+    不触及 x;旧实现白白把每层每次 firing 的输入激活钉到 step 结束。"""
     @staticmethod
     def forward(ctx, x, dequant_fn):
         with torch.no_grad():
             w = dequant_fn()
             y = F.linear(x, w)
         ctx.dequant_fn = dequant_fn
-        ctx.save_for_backward(x)
         return y
 
     @staticmethod
     def backward(ctx, grad_out):
-        (x,) = ctx.saved_tensors
         grad_x = None
         if ctx.needs_input_grad[0]:
             with torch.no_grad():
@@ -196,28 +201,72 @@ class ExpertLinear(torch.autograd.Function):
 # ---- torch.compile-fused dequant chains: measured on the A10 (2026-12-03):
 # eager elementwise chain 74ms vs compiled 3.7ms per 128-expert w13 tensor,
 # output bit-identical. this is the entire speed fix — no int4 requant needed.
+#
+# 2026-12-06 T4 死刑修复:Kaggle T4 (14.56GB) 上 depthkv 第一步 forward OOM,
+# 现场 = _nvfp4_chain 内 fp32 中间体分配 2.53GB(128 experts × 2304 × 2304 × 4B)。
+# 两个结构性错误:(a) 为 torch.compile 单一静态形状把 uniq experts pad 到 128,
+# n_real 通常远小于 128,pad 把 fp32 中间体和 bf16 输出放大数倍;
+# (b) pad 后的输出用切片 out[:n_real] 返回——torch 切片是 view,整份 pad 显存永不释放。
+# 修复设计(与旧 fp32-chain-then-cast 参考实现 bit-identical,本地实权重逐位验证):
+#   * 不再 pad 到 128;按 DEQ_CHUNK=8 experts 分块,compile 只需一个静态形状,
+#     compile 失败/禁用时的 eager fallback 峰值也被 chunk 钳住(单 chunk 中间体 <200MB)。
+#   * nvfp4 链改为 bf16-exact 代数:E2M1 vals(≤3 尾数位)× e4m3 scales(≤4 尾数位,
+#     无次正规溢出)的积只需 ≤8 尾数位,bf16 恰好无损;唯一舍入在 ×gsc(fp32 提升)后
+#     cast bf16——与 fp32 链逐位一致(数学证明 + hf-orig 实权重逐位验证,见 payload/
+#     compare_dequant 验证记录)。eager fallback 的 fp32 中间体因此从 4 份降到 1 份。
+#   * 分块输出 cat 进紧凑缓冲,pad 行被 cat 排除——物理上不存在未释放的 pad。
 _dequant_nvfp4_compiled = None
 _dequant_mxfp8_compiled = None
 
 
-def _nvfp4_chain(w_u8, s_u8, gsc, b2v):
+def _nvfp4_chain_ref_fp32(w_u8, s_u8, gsc, b2v):
+    """参考实现:旧版 fp32 中间体链(bit-exactness 验证的对照基准,不进热路径)。"""
     w = w_u8.long()
-    vals = b2v[w]
+    vals = b2v.float()[w]
     n, R, halfK = vals.shape[0], vals.shape[1], vals.shape[2]
     vals = vals.reshape(n, R, halfK * 2)
     scales = f8e4m3_decode_gpu(s_u8).repeat_interleave(16, dim=-1)
     return (vals * scales * gsc.reshape(-1, 1, 1)).to(torch.bfloat16)
 
 
+def _nvfp4_chain(w_u8, s_u8, gsc, b2v):
+    """bf16-exact nvfp4 dequant:与 _nvfp4_chain_ref_fp32 逐位一致。
+    b2v 须为 bf16 LUT(_byte_lut_bf16);scales decode fp32 后立即 cast bf16(e4m3 全部
+    值在 bf16 无损)。广播乘替代 repeat_interleave:reshape 后每 16 列共享一个 scale,
+    与 repeat_interleave(16, dim=-1) 元素级等价。"""
+    w = w_u8.long()
+    vals = b2v[w]                                       # bf16 [n,R,halfK,2]
+    n, R, halfK = vals.shape[0], vals.shape[1], vals.shape[2]
+    vals = vals.reshape(n, R, halfK * 2)                # bf16 [n,R,K]
+    scales = f8e4m3_decode_gpu(s_u8).to(torch.bfloat16)  # bf16 [n,R,K/16],e4m3 无损
+    K = halfK * 2
+    prod = vals.reshape(n, R, K // 16, 16) * scales.unsqueeze(-1)   # bf16,broadcast,精确
+    # ×gsc 是唯一舍入点:bf16 积提升 fp32 与 fp32 gsc 相乘后 cast bf16,
+    # 与 fp32 链 ((vals*scales)*gsc).to(bf16) 逐位一致。
+    return (prod.reshape(n, R, K).float() * gsc.reshape(-1, 1, 1)).to(torch.bfloat16)
+
+
 def _mxfp8_chain(w_u8, s_u8):
+    """mxfp8 链保持 fp32 中间体(e4m3 vals × e8m0 scales 的指数范围超出 bf16,
+    提前 cast 会双舍入——bit-exactness 不许)。chunking 钳住 eager 峰值。"""
     vals = f8e4m3_decode_gpu(w_u8)
-    scales = torch.exp2(s_u8.to(torch.int32).float() - 127.0).repeat_interleave(32, dim=-1)
-    return (vals * scales).to(torch.bfloat16)
+    scales = torch.exp2(s_u8.to(torch.int32).float() - 127.0)
+    n, R, K = vals.shape
+    prod = vals.reshape(n, R, K // 32, 32) * scales.unsqueeze(-1)
+    return prod.reshape(n, R, K).to(torch.bfloat16)
+
+
+def dequant_compile_enabled():
+    return os.environ.get('DEPTHKV_NO_COMPILE', '0') != '1'
 
 
 def get_compiled_chains():
     global _dequant_nvfp4_compiled, _dequant_mxfp8_compiled
     if _dequant_nvfp4_compiled is None:
+        if not dequant_compile_enabled():
+            _dequant_nvfp4_compiled = _nvfp4_chain
+            _dequant_mxfp8_compiled = _mxfp8_chain
+            return _dequant_nvfp4_compiled, _dequant_mxfp8_compiled
         try:
             _dequant_nvfp4_compiled = torch.compile(_nvfp4_chain, mode='max-autotune-no-cudagraphs')
             _dequant_mxfp8_compiled = torch.compile(_mxfp8_chain, mode='max-autotune-no-cudagraphs')
@@ -230,19 +279,21 @@ def get_compiled_chains():
 class GroupedExpertLinear(torch.autograd.Function):
     """xg @ Wg^T batched over experts: xg [n, M, K], W from dequant_batch() -> [n, K, N] as
     in F.linear layout (weight rows = outputs). backward re-dequantizes the batch once
-    instead of holding [n,K,N] bf16 copies in the tape."""
+    instead of holding [n,K,N] bf16 copies in the tape.
+    2026-12-06:不再 save_for_backward(xg)——backward 只算 grad_xg = grad_out @ W,
+    xg 根本不进公式。旧实现把每个 firing 的 gather 输入(depthkv b1 s1024 ~113MB、
+    loom b4 s512 ~226MB)钉在 tape 上到 step 结束,48 个 loop firing 累计 5-11GB——
+    这是比 dequant pad 更大的 T4 杀手,且在 A10 上就吃掉了大半余量。"""
     @staticmethod
     def forward(ctx, xg, dequant_batch):
         with torch.no_grad():
             w = dequant_batch()
             y = torch.bmm(xg, w.transpose(1, 2))
         ctx.dequant_batch = dequant_batch
-        ctx.save_for_backward(xg)
         return y
 
     @staticmethod
     def backward(ctx, grad_out):
-        (xg,) = ctx.saved_tensors
         grad_x = None
         if ctx.needs_input_grad[0]:
             with torch.no_grad():
@@ -262,7 +313,8 @@ class JITExperts:
 
     def _byte_lut(self):
         if self.b2v is None:
-            e = torch.tensor(E2M1, device=self.device, dtype=torch.float32)
+            # bf16 LUT:E2M1 全部值在 bf16 无损(≤2 尾数位),bf16-exact 链的输入。
+            e = torch.tensor(E2M1, device=self.device, dtype=torch.bfloat16)
             byte = torch.arange(256, device=self.device)
             self.b2v = torch.stack((e[byte & 0xF], e[byte >> 4]), dim=-1)  # [256,2]
         return self.b2v
@@ -283,7 +335,9 @@ class JITExperts:
         return vals * scales
 
     # ---- batched dequant (one kernel chain per unique-expert SET, not per expert) ----
-    DEQ_CHUNK = 64
+    # chunk=8:compile 只需一个静态形状(pad 到 8 的倍数);eager fallback 单 chunk
+    # fp32 中间体 ~43MB(8×2304×2304×4B)而不是 pad-128 的 2.5GB——T4 死刑的直接修复。
+    DEQ_CHUNK = 8
 
     def _dequant_nvfp4_triton(self, w_u8, s_u8, amax, denom, idxc):
         """fused nvfp4 dequant: bf16 straight out of one kernel launch per row,
@@ -305,15 +359,18 @@ class JITExperts:
         return out
 
     def _dequant_nvfp4_b(self, w_u8, s_u8, amax, denom, idx):
-        """[n,R,K] fp32-out for the torch-fallback path; bf16 straight from the
-        compiled chain. Compiled output is bf16 — SAME values as fp32-chain-then-cast
-        (verified bit-identical on the instance), so downstream .to(dtype) is a no-op."""
+        """[n,R,K] bf16-out,chunked over experts。与 fp32-chain-then-cast 参考实现逐位一致
+        (bf16-exact 代数,见 _nvfp4_chain 头注释;hf-orig 实权重 CPU 逐位验证)。
+        2026-12-06 修复:(1) pad 目标从 128 改为 DEQ_CHUNK 的倍数——n_real ~20-40 时
+        计算量/显存降 3-6x;(2) 输出 cat 成紧凑缓冲,pad 行物理消失——旧实现
+        out[:n_real] 切片是 view,整份 pad-128 显存被引用到 step 结束。"""
         idxc = idx.cpu() if idx.device.type != 'cpu' else idx
         nv_c, _ = get_compiled_chains()
         n_real = idxc.numel()
-        # pad to the full expert count: one static compile shape, dup rows sliced off
-        if n_real < 128:
-            pad = idxc[0].repeat(128 - n_real)
+        ch = self.DEQ_CHUNK
+        n_pad = ((n_real + ch - 1) // ch) * ch
+        if n_pad != n_real:
+            pad = idxc[0].repeat(n_pad - n_real)
             idxc = torch.cat([idxc, pad])
             idxp = torch.cat([idx.to(idxc.device), pad])
         else:
@@ -321,34 +378,49 @@ class JITExperts:
         wg = w_u8[idxc].to(self.device, non_blocking=True)
         sg = s_u8[idxc].to(self.device, non_blocking=True)
         gsc = (amax[idxp.to(amax.device)].float() / denom.float().reshape(-1)[0]).to(self.device)
-        out = nv_c(wg, sg, gsc, self._byte_lut())
-        return out[:n_real] if n_real < 128 else out
+        if n_pad == n_real and n_real <= ch:
+            return nv_c(wg, sg, gsc, self._byte_lut())
+        lut = self._byte_lut()
+        parts = []
+        for i in range(0, n_pad, ch):
+            part = nv_c(wg[i:i + ch], sg[i:i + ch], gsc[i:i + ch], lut)
+            # 末 chunk 裁掉 pad 行再 cat:输出物理紧凑,pad 显存随临时张量释放。
+            # (不能 cat 后切片:连续张量的前缀切片 contiguous() 是 no-op view。)
+            valid = min(ch, n_real - i)
+            parts.append(part if valid == ch else part[:valid])
+        return parts[0] if len(parts) == 1 else torch.cat(parts, dim=0)
 
     def _dequant_mxfp8_b(self, w_u8, s_u8, idx):
         idxc = idx.cpu() if idx.device.type != 'cpu' else idx
         _, mx_c = get_compiled_chains()
         n_real = idxc.numel()
-        if n_real < 128:
-            pad = idxc[0].repeat(128 - n_real)
+        ch = self.DEQ_CHUNK
+        n_pad = ((n_real + ch - 1) // ch) * ch
+        if n_pad != n_real:
+            pad = idxc[0].repeat(n_pad - n_real)
             idxc = torch.cat([idxc, pad])
         wg = w_u8[idxc].to(self.device, non_blocking=True)
         sg = s_u8[idxc].to(self.device, non_blocking=True)
-        out = mx_c(wg, sg)
-        return out[:n_real] if n_real < 128 else out
+        if n_pad == n_real and n_real <= ch:
+            return mx_c(wg, sg)
+        parts = []
+        for i in range(0, n_pad, ch):
+            part = mx_c(wg[i:i + ch], sg[i:i + ch])
+            valid = min(ch, n_real - i)
+            parts.append(part if valid == ch else part[:valid])
+        return parts[0] if len(parts) == 1 else torch.cat(parts, dim=0)
 
     def _cache_key(self, which, idx, dtype):
         return (which, int(idx.numel()), int(idx[0]) if idx.numel() else -1, dtype)
 
     def dequant_w13_b(self, idx, dtype=torch.bfloat16):
         """idx: LongTensor of unique expert ids -> [n, R, K] with Interleave applied.
-        Cached per training step: grad-checkpoint replay and ExpertLinear backward
-        recompute would otherwise re-stream the same bytes 6x per step."""
-        key = ('w13', dtype)
-        cache = getattr(self, '_wcache', None)
-        if cache is None:
-            cache = self._wcache = {}
-        # cache validity is only safe because callers always pass the same uniq set
-        # within a layer-pass and we wipe per step; a mismatched idx falls through.
+        2026-12-06:_wcache 整体删除。旧实现只写不读(cache.get 从未存在)——
+        backward 的"重 dequant"设计本来就每次重算,cache 的唯一效果是把每层每次
+        firing 的 bf16 权重副本(uniq≈128 时 w13+w2 ~2.2GB/layer-pass)钉到 step 结束,
+        深度方向累计可达数十 GB。loomsidecar 甚至没有 wipe 逻辑,必死。
+        显存语义回到 GroupedExpertLinear 头注释的原始设计:tape 不存权重,
+        backward 重算。"""
         st = self.store
         if st.kind == 'nvfp4':
             q = self._dequant_nvfp4_b(st.w13, st.s13, st.a13, st.d13, idx)
@@ -356,22 +428,13 @@ class JITExperts:
             q = self._dequant_mxfp8_b(st.w13, st.s13, idx)
         n, R, K = q.shape
         q = q.reshape(n, R // 2, 2, K).transpose(1, 2).reshape(n, R, K).contiguous()
-        out = q.to(dtype)
-        cache[key] = (out, idx.clone())
-        return out
+        return q.to(dtype)
 
     def dequant_w2_b(self, idx, dtype=torch.bfloat16):
-        key = ('w2', dtype)
-        cache = getattr(self, '_wcache', None)
-        if cache is None:
-            cache = self._wcache = {}
         st = self.store
         if st.kind == 'nvfp4':
-            out = self._dequant_nvfp4_b(st.w2, st.s2, st.a2, st.d2, idx).to(dtype)
-        else:
-            out = self._dequant_mxfp8_b(st.w2, st.s2, idx).to(dtype)
-        cache[key] = (out, idx.clone())
-        return out
+            return self._dequant_nvfp4_b(st.w2, st.s2, st.a2, st.d2, idx).to(dtype)
+        return self._dequant_mxfp8_b(st.w2, st.s2, idx).to(dtype)
 
     def dequant_w13(self, e, dtype=torch.bfloat16):
         st = self.store
@@ -443,10 +506,21 @@ class JITExperts:
 
         w13fn = lambda: self.dequant_w13_b(uniq, in_dtype)     # [n, 2I, H]
         gate_up = GroupedExpertLinear.apply(xg, w13fn)         # [n, max_cnt, 2I]
-        gate, up = gate_up.float().chunk(2, dim=-1)
         sc_gate = self.mod.act_fn.gate_softcap
         sc_up = self.mod.act_fn.up_softcap
-        hmid = (sc_gate(gate) * torch.sigmoid(gate) * sc_up(up)).to(gate_up.dtype)
+
+        def _nonlin(gu):
+            gate, up = gu.float().chunk(2, dim=-1)
+            return (sc_gate(gate) * torch.sigmoid(gate) * sc_up(up)).to(gu.dtype)
+
+        # 2026-12-06 T4 修复:fp32 softcap 链的中间体(sc_gate/sc_up/sigmoid 输出及
+        # 乘积,合计 ~5x fp32 gate_up ≈ 150-250MB/firing)此前全部驻留到 backward——
+        # 48 个 loop firing 累计 7-12GB,比 dequant 更致命。checkpoint 后只 save
+        # bf16 输入 gate_up,backward 重算同一条确定链:数值逐位不变,显存降 ~90%。
+        if torch.is_grad_enabled() and xg.requires_grad:
+            hmid = torch.utils.checkpoint.checkpoint(_nonlin, gate_up, use_reentrant=False)
+        else:
+            hmid = _nonlin(gate_up)
 
         w2fn = lambda: self.dequant_w2_b(uniq, hmid.dtype)     # [n, H, I]
         yout = GroupedExpertLinear.apply(hmid, w2fn)           # [n, max_cnt, H]
@@ -900,7 +974,9 @@ class DepthKVPatch:
                         key_states, value_states = cache.update(
                             key_states, value_states, attn.layer_idx + cache_offset, kwargs=kwargs)
 
-                    position_bias = attn.relative_position_bias(
+                    # position_bias 延迟到 checkpoint 内计算(见 merge_depth_attention_ckpt
+                    # 头注释):省掉每个 loop firing 一份 [B,H,T,T] 的 autograd 驻留。
+                    position_bias_fn = lambda: attn.relative_position_bias(
                         hidden_states, relative_distance, kwargs['position_ids'])
                     sinks = attn.sink_proj(hidden_states).transpose(1, 2).unsqueeze(-1)
 
@@ -913,7 +989,7 @@ class DepthKVPatch:
                                             device=query_states.device)
                     attn_out, stats = merge_depth_attention_ckpt(
                         query_states, key_states, value_states,
-                        attention_mask, attn.scaling, position_bias, sinks,
+                        attention_mask, attn.scaling, position_bias_fn, sinks,
                         writers, dbias, attn.num_key_value_groups,
                         fixed_depth_offset=patch.annealed_offset)
                     if patch.capture_stats and stats['n_depth'] > 0:
@@ -1023,26 +1099,36 @@ def merge_depth_attention_ckpt(query_states, key_states, value_states, attention
     backward 时重算而非持有——depth bias 的梯度经重算图流回,数学不变。
     仅当确有梯度需求时启用(eval/probe no_grad 下直接跑原函数,零开销)。
 
+    position_bias 传**零参数 callable**(返回 [B,H,T,T] 偏置)而非张量本身:
+    2026-12-06 T4 修复——bias 与 attn_weights 同尺寸,若在 checkpoint 外算好传入,
+    它作为输入被 checkpoint save 到 backward,每个 loop firing 驻留一份 [B,H,T,T]
+    (depthkv b1 s1024 bf16 50MB × 36 firings ≈ 1.8GB)。改为闭包后 bias 只在
+    forward/重算时短暂存在;relative_position_bias 是输入的确定函数,数学不变。
+    兼容直传张量(自动包闭包,不省显存,仅防旧调用点崩溃)。
+
     非张量标量与 None mask 走闭包,writer 张量展平成位置参数(torch.utils.checkpoint
     use_reentrant=False 对闭包捕获的非输入张量正确接线,标量/None 不参与梯度)。"""
+    if position_bias is not None and not callable(position_bias):
+        _pb = position_bias
+        position_bias = (lambda: _pb)
     need_grad = torch.is_grad_enabled() and torch.is_tensor(depth_bias) and depth_bias.requires_grad
     if not need_grad:
         return merge_depth_attention(query_states, key_states, value_states, attention_mask,
-                                     scaling, position_bias, sinks, depth_writers, depth_bias,
+                                     scaling, position_bias(), sinks, depth_writers, depth_bias,
                                      num_key_value_groups, fixed_depth_offset)
 
     n_writers = len(depth_writers)
 
-    def fn(q, k, v, pbias, sk, dbias, *flat):
+    def fn(q, k, v, sk, dbias, *flat):
         writers = [(depth_writers[i][0], flat[2 * i], flat[2 * i + 1]) for i in range(n_writers)]
-        return merge_depth_attention(q, k, v, attention_mask, scaling, pbias, sk,
+        return merge_depth_attention(q, k, v, attention_mask, scaling, position_bias(), sk,
                                      writers, dbias, num_key_value_groups, fixed_depth_offset)
 
     flat = []
     for _tag, kd, vd in depth_writers:
         flat.extend((kd, vd))
     out, stats = torch.utils.checkpoint.checkpoint(
-        fn, query_states, key_states, value_states, position_bias, sinks, depth_bias,
+        fn, query_states, key_states, value_states, sinks, depth_bias,
         *flat, use_reentrant=False)
     return out, stats
 

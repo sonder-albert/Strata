@@ -8869,3 +8869,85 @@ H1 判决在 math500 难度分布上,不在训练池。
   代理不对应真无进展"分支不成立,真正对应的解读是"触发条件不进训练分布"。
   备选后续(留给 leader):loop-mix 池加难(让 cap/重复真的发生,暴露通道打开)
   或验收后解剖 math500 失败轨迹的 stall_ratio 分布验证探测器覆盖。
+
+## T4 显存死刑修复:dequant pad 消除 + bf16-exact 链 + autograd 驻留清除(2026-12-06)
+
+**死亡证据**(depthkv kernel v4,Kaggle T4 14.56GB):加载成功(trunk bf16 6.53GB GPU alloc),
+training 第一步 forward 即 OOM——`torch.OutOfMemoryError: tried to allocate 2.53 GiB`,
+现场在 `depthkv_common.py` `_nvfp4_chain` 的 `(vals * scales * gsc).to(bf16)`。
+loomsidecar v2(b4 s512)在途排队,共享同一 `depthkv_common.py`,同墙。
+
+**根因(逐项,按贡献排序)**:
+
+1. **`GroupedExpertLinear`/`ExpertLinear` 的 `save_for_backward(xg)` 是纯粹的浪费**(最大项):
+   backward 只算 `grad_x = grad_out @ W`,xg/hmid 根本不进公式,却被钉在 tape 上到 step 结束。
+   depthkv b1 s1024:每 firing ~113MB × 48 firings ≈ 5.4GB;loom b4 s512 ~226MB × 48 ≈ 10.8GB。
+   A10(24GB)上就吃掉了大半余量,T4 必死。**已删除**——backward 语义不变(本来就不用)。
+2. **`_wcache` 只写不读**:`cache[key] = ...` 存在,`cache.get` 从未存在。唯一效果是把每层每
+   firing 的 bf16 权重副本(n=128 时 w13 1.36GB + w2 0.68GB)钉住。depthkv 训练每 micro-step
+   wipe(空转),loomsidecar **连 wipe 都没有**(持续增长,独立死刑)。**整体删除**——
+   backward 重 dequant 是原设计,tape 不存权重。
+3. **dequant pad-to-128 + 切片不释放**:为 torch.compile 单一静态形状把 uniq experts pad 到
+   128(n_real 通常远小),且 `out[:n_real]` 是 view——整份 pad 显存永不释放。fp32 中间体
+   4×2.53GB(pad-128 w13),OOM 现场即此。修复:**chunk=8 分块**(compile 只需一个静态形状;
+   eager fallback 峰值被钳在单 chunk ~43MB fp32 级),末 chunk 裁掉 pad 行**再 cat**
+   (cat 后切片 contiguous() 是 no-op view 的坑已避开)。
+4. **fp32 中间体链**:nvfp4 改 **bf16-exact 代数**——E2M1 vals(≤3 尾数位)× e4m3 scales
+   (≤4 尾数位,无次正规溢出)积只需 ≤8 尾数位 = bf16 恰好无损;唯一舍入在 ×gsc(fp32 提升)
+   后 cast bf16,与 fp32-chain-then-cast **逐位一致**(数学论证 + hf-orig 实权重 CPU 逐位验证:
+   nvfp4/mxfp8 × w13/w2 × n∈{1,3,8,23,64,128} 全 PASS,compiled/eager 两路均 PASS)。
+   mxfp8 链保持 fp32 中间体(e4m3×e8m0 指数范围超 bf16,提前 cast 会双舍入)但同样 chunk 化。
+5. **fp32 softcap 非线性中间体**(MLP):`sc_gate(gate)*sigmoid(gate)*sc_up(up)` 的 fp32 链
+   ~5×gate_up 驻留到 backward,48 firings 累计 7-12GB。修复:`torch.utils.checkpoint` 微检查点
+   (save bf16 输入 gate_up,backward 重算确定链,**数值逐位不变**)。
+6. **HF eager attention 的 fp32 softmax 输出驻留**:`combined_logits.float()` 的 softmax 输出
+   被 autograd 保存,b4 s512 每 firing ~150MB(+bf16 copy +bias)~200MB。depthkv loop 层已被
+   merge checkpoint 覆盖,非 loop 层 12 firings 驻留 ~0.9-1.8GB 仍存(预算内);loom 无 merge
+   路径,48 firings ~7-10GB——**这是 loom 单靠 dequant 修复救不活的第二堵墙**。
+7. **loom 的 CE 显存炸弹**:`model()` 全量 logits b4 s512 vocab200k = bf16 1.64GB + .float()
+   1.6GB + autograd ~5GB。修复:text_model + chunked softcap CE(depthkv 同款,数学与原
+   logits 路径一致且补上原路径漏掉的 tanh(30) softcap)。
+8. **潜伏对齐 bug(两条线都有,未爆)**:inp/gold 已移位(T-1),`hiddens[:, :-1]` 再砍一行
+   变 T-2 对不齐——首轮 OOM 死在 dequant 才没暴露,修显存后第一步必崩。train/probe/val
+   三处已修。loom 的 CE 重写自然规避。
+
+**修复手段落地清单**(depthkv_common.py 三处 byte-identical,md5 890aa253…):
+- pad-128 → pad-to-8-chunked,紧凑输出(cat 前裁剪),compact slicing 消除
+- nvfp4 bf16-exact 链(单实现,eager/compile 共用,bit-identical 硬门通过)
+- `_wcache` 删除;`save_for_backward(xg/x)` 删除;nonlin checkpoint 化
+- `position_bias` 闭包传入 merge checkpoint 内计算(省每 firing 一份 [B,H,T,T] 驻留,
+  depthkv b1 s1024 ~1.8GB/36 firings)
+- `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`(run.py 顶部 + depthkv_common 防御)
+- train_depthkv/loom/probe 的 [:, :-1] 对齐修复;loom micro-batch 化(LOOM_MICRO_BATCH 默认 1,
+  **非配置削减**:有效 batch、rng 抽样序列、optimizer 步数不变,仅批内逐条累积——
+  depthkv --grad-accum 同款既定模式);loom CE chunked softcap 化
+- 前两步 `[mem] peak` 日志:kernel 前 5 分钟自证 headroom
+
+**峰值预算表**(T4 14.56GB;uniq=n,mc=max_cnt;w13 瞬态 [n,2304,2304]bf16=10.6MB×n,
+w2 [n,2304,1152]=5.3MB×n,firing 内释放):
+
+| 项 | depthkv b1 s1024 | loom b4s512→micro1 s512 |
+|---|---|---|
+| trunk bf16 冻结 | 6.53 | 6.53 |
+| dequant 瞬态峰值(n=64 典型) | ~1.0 | ~1.0 |
+| dequant 瞬态峰值(n=128 上限) | ~2.2 | ~2.2 |
+| MLP 激活(48 firings,ckpt 后) | ~2.0-2.5 | ~0.6-1.0 |
+| attention 驻留(loop ckpt 输入 / HF eager) | ~2.0-2.9 | ~1.2-2.4 |
+| CE/杂项/碎片 | ~0.7 | ~0.5 |
+| **合计(典型/上限)** | **~11.2 / ~13.4** | **~9.8 / ~12.6** |
+| **headroom** | **3.3 / 1.1** | **4.7 / 1.9** |
+
+loom micro1 典型 headroom ≥2GB 达标;depthkv 上限场景(n=128 uniq + 最长样本)余量偏薄,
+Kaggle v6 日志 `[mem] peak` 自证后裁决。激活规模 ∝ tokens×topk 与 pad 桶,上表按
+tokens≈seq、uniq≈64-128 估。
+
+**push 状态**:depthkv **v6 已 pushed**(2026-12-06 08:53,v5 排队中被取代,v5 缺 nonlin
+checkpoint 修复);loomsidecar kernel.py 已重建(v3 ready)——**在途 v2 run 不动**,
+等其自然死亡/完成后 push v3: `cd ~/dageno-modelbench/kaggle-loomsidecar && kaggle kernels push -p .`
+
+**未动训练语义**:步数/数据/rng 种子/优化器/冻结项/有效 batch 全部不变;dequant 数值
+bit-identical(硬门);无配置削减(micro-batch 是显存等价变换不是削减)。
+
+**遗留风险**:torch.compile 在 T4 的行为未实测——若 inductor 失败回落 eager,单 chunk 峰值
+有界但 dequant 吞吐降至 ~1/6,1500 步 ETA 可能超 12h 会话上限;届时按 v6 日志的
+step-time 裁决(而非显存)。DEPTHKV_NO_COMPILE=1 可强制 eager 对照。
