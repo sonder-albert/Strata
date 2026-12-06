@@ -10325,3 +10325,74 @@ GLM-5.4 技术报告未落地(arXiv 零命中,z.ai blog 无 PDF)——两条 wat
 
 **路线确认不变**:Floodgates 主线 + LOON 执行三移植项排进 CB server v2 设计修订;
 draft 对齐阶段开工时 algr 长 prompt 微调配方一并评估(wave78 信号)。
+
+## 2026-12-07 12:00 — DLA 精读落地:介入时机谱系三分定局,零成本消融臂入 lla-probe 设计
+
+精读报告 `research/dla-deepread.md`(2612.02990 v2,华为+北大/北信科,摘要页核验通过):
+
+**谱系判决(最高价值结论)**:三家跨 loop KV 压缩**不是竞品而是介入时机谱系**——
+LLA=post-hoc 唯一先例(成品冻结线唯一正确参照系,地位未被动摇);
+DLA=任务微调期(backbone+压缩映射联合 CE,无冻结臂——论文里 LLA 数字是同监督适配版,
+禁止与 LLA 原论文 post-hoc 数字排同一列);TALA=预训练期。三家数字活在三个不可通约的协议里。
+
+**机制要点**:固定正交基(Hadamard/Helmert,n=3 用 Helmert)显式分解跨 loop 轨迹 =
+全维均值(逐 token 原样存储,结构性无损旁路)+ n−1 个 contrast 各压到 p=16 维。
+参数量比 LLA 小 14.7-38.2×(Ouro 0.035 vs 0.516 GiB);压缩强度 Ouro ~2.9× / Huginn ~5.2×,
+12 组配对全部内存更低、7 组分数胜。DLA-SW 滑窗解决"块并行训练 × 逐 token 推理 cache 依赖
+精确一致"(B≤W 归纳证明)——若未来训练线立项,这是已读文献中唯一给出该证明的设计;
+窗口 64/128/256 无一致最优,128 是默认非上限。
+
+**对 Inkling 的增量(不是部署先例而是分解形式)**:
+1. mean-sharing 零参数 baseline 意外强硬(Ouro/QASPER 41.74 > FullKV 39.79)——三方互证
+   "跨 loop 共享分量是 KV 信息主体"(LLA loop 轴低秩/TALA base+stage/DLA 均值旁路);
+2. **lla-probe 零成本消融臂**:均值能量占比测量 + "Helmert 固定基+per-contrast SVD"对照
+   "整体低秩轨迹"——同一批 capture 上离线后处理,不加 GPU 时间;
+3. 训练成本警示:交错细化 4.78-12× 训练时间乘数(Table 2)必须进任何微调线预算。
+
+## 2026-12-07 12:10 — Shallow-RL 精读落地:RL 对齐成本模型定界,ds=1 对 Inkling 结构性无效
+
+精读报告 `research/shallowrl-deepread.md`(2612.03067 v1,2026-12-02):
+
+**核心结论**:GRPO/RL 对齐可用浅 loop 训练省钱,但只有一条窄路 **ds=2→D=3**
+(前向节省上限 ~1.5×,wall-clock 更低——论文实测扩散侧 4-pass/1-pass 单步成本比仅 1.6,
+远小于深度比)。边界三条:
+1. **ds=1 不可行**——Inkling message gate 在 pass1 无输入、结构性不吃梯度,
+   论文的 ds=1 证据对其无效(此约束论文测不到,与 FP-Solve 结论互证);
+2. 必须先测 **κ(2)=2-pass/3-pass base 得分比**:κ<~0.5 高风险、<~0.3 不要训
+   (Huginn κ=11.8% 训完比 base 还差,负迁移在恢复全深度后依然存在);
+3. 论文 6 模型全是 fixed-depth 部署(利好 Inkling),GRPO/DAPO 直接覆盖,
+   但**无 MoE 受试者、无 rejection-sampling 臂**,pass3 专属 gate 行为须自验。
+
+**管线位置**:远期训练线(draft 对齐之后的 RL 阶段)成本模型直接输入;
+κ(2) 测量本身是零训练成本的本地推理实验(2-pass vs 3-pass base 得分比),
+可在 GPU 空档搭车任何 gsm8k/math500 run——登记入评测队列候选,不单独占腿。
+
+## 2026-12-07 13:00 — Final-Loop Mixtures 精读落地:介入时机谱系四分定局,pass-3 边际收益 probe 立项
+
+精读报告 `research/finalloop-mixtures-deepread.md`(2612.04683 v1,Princeton——**只有 v1**,
+任务提到的 v2 不存在;§2 直接点名 Inkling 2 Mini 为 model-loop 家族成员,四篇已读文献唯一):
+
+**谱系最终形态**:LLA=post-hoc / DLA=任务微调 / TALA=预训练(压缩) / **FLM=预训练(计算图)**。
+FLM 是唯一不以压缩为目标的——回答"loop 算力怎么花"(宽 vs 深),与三家"KV 怎么省"正交可叠加。
+对冻结 checkpoint **有反向证据而非无证据**:论文自己的冻结随机 offset 实验在 3/4-loop
+equal-FLOP 明确输给 plain,post-hoc 极限形态被亲手封死。
+
+**与 Inkling 最对口的速度证据**:B=1 decode 下并行分支替换串行 loop 快 14-29%/token、
+KV cache 不增、prefill 近免费;代价是推理 FLOPs +4-23%(memory-bound 纯赚、compute-bound 反噬)。
+M1 Max 单用户 decode 权重流主导,并行分支把一次权重流摊两路——收益结构比 A100 还有利。
+引用价值:draft-verify 本质也是"并行宽换串行深"家族,Table 7 可作 B=1 并行化收益的量化先例。
+
+**移植第一风险(比 n=3 重要)**:论文机制前提是 progressive loss 把**最后 loop** 训成
+state→分布完整映射(含共享读出);Inkling loop 的是**中间块**,最后 pass 还要过 unshared
+output 层——不是训练有素的预测映射,offset 分支起点有效性不能直接继承。
+
+**loom 线直接可用的机制教训**:附录 K 负结果——硬 best-of-K oracle 目标训练会吹大扰动幅度、
+训出测试时不存在的 oracle(top-N 硬选择器同类失败模式预警);附录 L 责任度加权梯度
+(每分支按 posterior 受训、无分支断梯度)是硬路由问题的现成参照。hindsight-headroom
+(21-22% 不随规模收窄)是分支健康度量——loom 多路径方案应监测同类量,塌缩归零则并行纯亏。
+
+**立项 probe(零训练,挂 lla-probe 线)**:pass-3 边际收益测量——冻结 Inkling 上每 pass 后
+过 unshared output 层+读出测 held-out 困惑度,量 pass2→pass3 边际。薄(<~0.3%)则"第三 pass
+串行深度是否值得"成真问题(FLM 方向立项有据);厚则 Inkling 未到深度收益递减区,FLM 线关闭。
+与既有 pass-exit probe 不重复:那个测 readout agreement(1.1%),这个测困惑度边际信息。
+若训练线重启:progressive loss 递进权重 w_l=2l/(L(L+1)) 必须继承(8/8 设置优于均匀)。
