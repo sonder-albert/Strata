@@ -2527,7 +2527,23 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
             double dcut_draft_ms = 0.0;
             int dcut_sel = 0;
             const bool dcut_active = dcut_on && !dcut.disabled;
-            if (dcut_on && nd > 0) {
+            // nongreedy-spec-decoding-spec.md §8 guard: a SAMPLED chain carries no argmax
+            // margins (the runner zeroes them deliberately), so feeding them through
+            // dcut_c_from_margin would silently read every step as low-confidence and
+            // crush the depth to 1 — a pseudo-combination that eats the entire sampled
+            // speedup while looking "enabled". D-cut therefore stays OFF for sampled
+            // chains until the q(d)-confidence calibration lands; greedy/copy chains in
+            // the same process are unaffected (their margins are real).
+            const bool chain_sampled = spec_sampled && backend.dspark_sampled_row(rq.slot, 0) != nullptr;
+            if (dcut_on && chain_sampled) {
+                static bool dcut_sampled_warned = false;
+                if (!dcut_sampled_warned) {
+                    dcut_sampled_warned = true;
+                    fprintf(stderr, "[dcut] sampled chain detected — D-cut depth selection disabled "
+                                    "for sampled chains (no margins; see nongreedy-spec-decoding-spec.md §8)\n");
+                }
+            }
+            if (dcut_on && nd > 0 && !chain_sampled) {
                 const double wall_ms = (now_s() - dcut_draft_t0) * 1000.0;
                 InkBackend::DraftFeedback fb;
                 backend.dspark_draft_feedback(rq.slot, fb);

@@ -9893,3 +9893,7 @@ stage-2 预设计的完整实现,v6 判决落地当天即可点火。**leader �
 ## 2026-12-07 06:00 — D-cut × sampled-spec 交互设计定案(短期互斥,长期 q(d) 置信校准)
 
 nongreedy-spec-decoding-spec.md 追加§八:(1) 当前 sampled 链不写 margins,直接组合会被 D-cut 误读为低置信、静默把深度压到 1——生产组合禁止。(2) 短期采用互斥 guard 语义(当前实现行为已是事实互斥,文档固化);(3) 长期方向是 **q(d_i) 作置信输入**(readback 行免费可得,数学上贴合采样链),但映射必须等 `sampled_spec_ab.py` 网格的 per-position 接受率按 q(d) 分桶实测校准,禁止未校准直接插现有 sigmoid。margin 沿用方案被否:μ=13/S=8.5 是 greedy 链校准,采样链上分布漂移。
+
+## 2026-12-07 06:10 — D-cut sampled-chain guard 实装(mock 105/105 PASS)
+
+§八文档语义落地为真 guard 而非措辞:solo 链若实为 sampled(`backend.dspark_sampled_row(slot,0) != nullptr`),D-cut 深度选择整块跳过并发一次性 stderr witness;greedy/copy 链 margins 为真,不受影响。新增 mock 测试(非贪心链 witness  firing + 同配置 greedy 链不 firing)。mock 回归 **105/105 PASS**,serve 编译 PASS。此前实现的"memset 零 margins"从此不再可能被误读为低置信压深度——组合语义从静默降级变为显式互斥。

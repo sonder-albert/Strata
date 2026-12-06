@@ -1799,6 +1799,35 @@ class DCutAdaptiveDepth(unittest.TestCase):
         self.assertNotIn("EMAK witness", err)
         self.assertIn("dcut witness: enabled", err)
 
+    def test_dcut_guard_disables_depth_selection_for_sampled_chains(self):
+        """nongreedy-spec-decoding-spec.md §8: with INK_SPEC_SAMPLED=1 + a sampled-capable
+        backend, a NON-GREEDY chain carries no margins. D-cut must not read the zeroed
+        margins as low confidence and crush the depth — the guard disables depth
+        selection for sampled chains (stderr witness) while a greedy chain in the same
+        configuration still gets normal D-cut treatment."""
+        env = {"INK_SPEC_DCUT": "1", "INK_SPEC_SAMPLED": "1", "INK_TEST_DSPARK_SAMPLED": "1"}
+        # non-greedy solo request: sampled chain -> guard witness
+        p = self._spawn(env)
+        p.stdin.write("GEN 60 temperature=0.8 seed=5 " + ",".join(map(str, self.SHORT)) + "\n")
+        p.stdin.flush()
+        while True:
+            line = p.stdout.readline()
+            if not line or line.startswith("DONE "):
+                break
+        err = self._close(p)
+        self.assertIn("sampled chain detected — D-cut depth selection disabled", err)
+        # greedy request in the SAME env configuration: argmax chain, margins real —
+        # the guard must not fire.
+        p2 = self._spawn(env)
+        p2.stdin.write("GEN 60 seed=5 " + ",".join(map(str, self.SHORT)) + "\n")
+        p2.stdin.flush()
+        while True:
+            line = p2.stdout.readline()
+            if not line or line.startswith("DONE "):
+                break
+        err2 = self._close(p2)
+        self.assertNotIn("sampled chain detected", err2)
+
 
 class DeferRepair(unittest.TestCase):
     """INK_SPEC_DEFER_REPAIR=1 deferred dsp_ctx repair (the experiment that removes the only
