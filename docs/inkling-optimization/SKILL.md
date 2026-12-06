@@ -9669,3 +9669,36 @@ sidecar/headcar 即使训练赢也要先扣 M∝T 长上下文字节税)。
 **loom v5 在途状态**:T4 上 base 臂 step0 loss 2.6089 anchor 已捕获,曲线碎片化
 (stream 重连丢段);v5 无 checkpoint 修复,headattn 臂必 OOM——v5 数据一律只作参考,
 判决等 v6 确认轮(预注册规则 C 已编码)。
+
+---
+
+## 2026-12-06 (深夜) — 管线修复:eval orchestrator 静默死亡缺口 + respawner 武装
+
+**事故解剖(无损失,差 20 分钟就掉链子)**:eval_orchestrator 队列排空即 ALL-GROUPS-DONE
+**退出进程**,而它只在腿部循环内 scan dropdir——死掉的编排器永远不会看到新 dropfile。
+run15 收割链的验收 dropfile 恰好计划在编排器死后落地,验收腿会永远排队。
+**修复**:`tools/eval_orch_respawner.sh`(screen `evalrespawn`)——60s 轮询,dropfile 或
+持久队列非空时重拉编排器。**教训入库:扫描循环嵌在工作循环内的 watcher,
+进程退出即失明——spawn 方(harvest 链)不负责拉起时,必须有独立 respawner。**
+
+**次生坑(已排)**:respawner 上线后立刻暴露 stale-queue 反弹循环——队列文件里两条
+已完成的腿(run14-ifeval/cut3-byteexact)每次重启都 skip-then-exit,respawner 每分钟
+重拉一次空转。按手术协议清空(pkill → 删 /tmp/eval_orch_queue.json;两腿产物核实完整:
+ifeval 541/541 行、byteexact 3/3 slot identical=true)。**教训:skip-if-done 的腿
+不出队是持久化设计的选择,不是 bug——但意味着队列文件是"待办视图"不是"历史",
+陈旧条目必须由人工/手术清理,respawner 不能区分。**
+
+**loom v6 发射前第二轮增补(已 push,commit 见 git log)**:
+diversity probe(post-training,no_grad,测训练后 router 的实体使用分布:entities_touched/
+effective/top1_share/mean_entropy)——预注册规则三-2 要求的归因证据第一轮就有;
+判读规则写入预注册第七节:effective<4 且 top1>0.3 = 坍缩/冗余(归因降级),
+dense 熵饱和本身构成 topn 优先证据。smoke 全量复跑 PASS,kernel.py 已重建(62KB)。
+
+**wave66 文献核查(loom headattn 定位,subagent 一手来源)**:
+Loom(2611.30634)明说 exact-entity vertical attention 太贵然后绕开——**从未测试,
+headattn 正是它的缺失对照**;DSA 式 top-N 深度轴稀疏 + 跨 loop-pass head 实体注册表
+文献零命中(最强新颖性核心);MHAR(2607.27230)子空间读层分歧证据=motivation;
+stage-2 配方:DSA 两阶段 router warmup(KL 对齐稠密分布后解冻)、MoE aux loss
+(Fedus 2022)、熵坍缩监控、pass-index 实体键嵌入、delta 形实体注册(2605.18855,
+对比度 max≈0.6)、N 扫描 {4,8,16,32}(mHC 证据:实际仅用 ~2 条流)。全部写入
+loom-headattn-preregistration.md 第六节,仅判决触发后启用。
