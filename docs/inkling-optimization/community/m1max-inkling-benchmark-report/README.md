@@ -37,13 +37,13 @@ The report is useful because upstream `docs/TEST_REQUESTS.md` actively lacks rar
 |---|---|---|
 | Correctness | greedy byte-identical no-spec vs tree/spec/copy modes | `PENDING-refresh` (prior: spec-check BITWISE-EXACT 64/64, 2026-11-28 — see §3.1) |
 | Decode speed | tok/s no-spec, dspark, sampled-spec once enabled | `PENDING-refresh` (prior: ~31 no-spec / ~42 dspark tree, acc 97/117, 2026-11-28) |
-| Acceptance | per-depth acceptance + accepted tokens/cycle | `PENDING` (sampled-spec grid queued in post-eval chain) |
+| Acceptance | per-depth acceptance + accepted tokens/cycle | **MEASURED 2026-12-07** (see §3.2) |
 | Serving | parallel 1/2/4 throughput and TTFT | `PENDING-refresh` (prior step times: M1 31ms / M4 80ms / M8 113ms, marginal ~15ms/row, 2026-11-28) |
 | Prompt | 4K/16K/32K prompt tok/s where memory permits | `PENDING` |
 | Long context | needle R1-R4 style checks at 4K/32K/128K if feasible | `PENDING` |
 | Sampling quality | MT-Bench/Arena-hard subset or equivalent | `PENDING` |
 | Quality canary | GSM8K/MATH-500 subset top-1 consistency for changed inference paths | `PENDING` |
-| Failure evidence | failed/cancelled requests, memory pressure, swap, throttling | `PENDING` |
+| Failure evidence | failed/cancelled requests, memory pressure, swap, throttling | **partial** (near-tie + costscan divergences analyzed, see §3.2) |
 
 ### 3.1 Prior measurements (2026-11-28, pre-serve-stack, provenance-staged)
 
@@ -66,6 +66,47 @@ them is a red flag:
 Known hardware-lane caveat: `is_apple10` gating means M1 Max runs the
 non-tensor-core path everywhere; MPP threshold M≥16, sk6_mm8 off. Expectations
 must not be extrapolated from M4/M5 community reports.
+
+### 3.2 Fresh measurements (2026-12-07, commit `82cb2266a` era, production serve binary)
+
+**Sampled-spec acceptance grid** (`tools/sampled_spec_ab.py`, 5 open-ended prompts x2 repeats, gen 192, sq10 pack, solo slot-0, depth-7 default chain):
+
+| T | no-spec tok/s | greedy-spec tok/s (speedup) | sampled-spec tok/s (speedup) | accept rate greedy/sampled |
+|---:|---:|---:|---:|---:|
+| 0.60 | 25.30 | 21.28 (0.841x) | 20.52 (0.811x) | 26.7% / 26.2% |
+| 0.75 | 25.26 | 20.11 (0.796x) | 19.97 (0.791x) | 23.5% / 25.1% |
+| 0.90 | 24.53 | 19.52 (0.796x) | 19.77 (0.806x) | 23.2% / 25.4% |
+
+Reading: spec decode is net-negative on open-ended generation at depth 7 solo
+(acceptance too low to cover verify cost) but net-positive on structured
+math/code traffic (acc ~83%, +37-57% measured in byteident harness). greedy vs
+sampled draft acceptance differs <1.5pp in-domain — sharpness calibration
+headroom is small. **Parallel merged-verify production economics differ**
+(rows amortized across slots); the production cost model below is the
+authoritative input for serving configuration, not this solo table.
+
+**Merged-verify cost model** (`tools/spec_cost_table.py`, 567 verify witnesses,
+parallel 2/4 x depth 2/4/7 grid, least squares R2=0.943):
+
+```
+verify_ms = 25.6 + 13.2*rows + 11.7*n_spec_drafts + 14.6*prefill_rows
+```
+
+Cross-check: solo costscan marginal row cost 14.7ms agrees within 10%.
+Depth-8 rows measured ~8-10ms cheaper than depth-7 in both flavors
+(unexplained kernel-path effect; rows=8 is rare in production).
+
+**Production accepted-depth distribution** (`/tmp/pspec_base.verrow.jsonl`,
+1018 reconstructed chains): conditional acceptance i=0: 73%, i=1: 10.5%,
+i=2: 67%, i=3: 80% — the second draft token fails ~90% of the time on real
+traffic. Throughput-optimal fixed depth is k=1; even a perfect per-cycle
+oracle depth selector gains only +4.0% over k=1.
+
+**Near-tie margins** (`/tmp/neartie_margin.json.verrow.jsonl`, 993 detail rows):
+median top1-top2 logit gap 23.7; rows under margin 2.0 are 0.5%, under 0.1
+are zero. Batched-vs-serial ulp flips are therefore rare-event-level on this
+model — byte-identity A/B gates should tolerate ~1/500-1/1000 row-level
+divergence or use first-diff-position distributions.
 
 ## 4. Planned run matrix
 
@@ -131,7 +172,7 @@ Limits:
 
 ## 7. Current known blockers before submission
 
-1. `run15 math500` eval is occupying the GPU/service chain; do not interfere with it.
-2. Sampled-spec Metal implementation is compile/mock/Monte-Carlo validated but not real-device A/B measured yet.
+1. ~~run15 math500~~ — LANDED 2026-12-07 04:07 (verdict: run15 CLOSED, run10-step16 keeps release slot). Mainstream 5-harness suite (gpqa/lcb/bfcl/mtbench/ruler4k) now running against run10-step16 — fills Sampling-quality/Quality-canary rows.
+2. ~~Sampled-spec real-device A/B~~ — LANDED 2026-12-07 (§3.2).
 3. D-cut interaction with sampled chains is unresolved; do not present combined results as production-ready.
 4. Exact CI notification cause is only partly resolved: historical `cancelled` checks appear to be concurrency supersession, while the newest pushes currently have zero check-runs recorded; this must be stated accurately rather than blamed on title prefix.
