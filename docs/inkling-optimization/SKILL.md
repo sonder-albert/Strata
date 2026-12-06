@@ -9950,3 +9950,20 @@ d2_gate(调度层微批填隙)移植评估立项合法。注意 3.3% 的上限�
 **附带证伪:depth-7<depth-6 monotone violation 在 passlog 分解中坐实为真实现象而非噪声**(amax/logits 双 flavor 同向,n≥218):verify_ms ≈ 31ms 固定 + 14.7ms/行(rows 1-7 严格线性),rows=8 反而比 rows=7 便宜 8-10ms——rows=8 有未解释的 kernel 路径优势(tile/对齐效应候选,未证实)。但 rows=8 在 production 分布里占比极小,不改变成本模型主体:线性模型 verify_ms[r] = 31 + 14.7×r 对 r≤7 可直接进 CurveK/cost-table 先验。
 
 **方向判决:D-cut(margin-置信度深度裁剪)关闭,不留尾巴**。grep 它复活前必须回答:为什么 margin 0.79 判别力能提升到剪不错。继承者位置由 CurveK(accepted-depth 直方图在线 k 选择,wave71 ADAPT)接管——它不依赖 per-position 置信度,信息需求低一个量级。
+
+## 2026-12-07 04:55 — packed repair 真机 A/B 终审:速度中性 + byte 发散,默认 OFF 维持(分析欠账结案)
+
+`packrepair_ab_fixed`(55 号腿,ink_env_on 修复后的真 ON/OFF 版本;49 号旧腿按 12-05 18:15 条目作废)分析结案:
+
+| 指标 | A=off | B=on | 判读 |
+|---|---|---|---|
+| tok/s(parallel=4) | 10.98 | 11.02 | speedup 1.004——**中性,无收益** |
+| 接受率 | 63.5% | 63.1% | 同(同流量同链) |
+| byte-identical | — | 4/8 | **FAIL:发散点在 116-426 token 深处,非早期 flip** |
+
+**机制判读**:
+1. 速度中性的原因:repair 事件在当前流量上不够密。acceptance 63% 下每链平均接受 1.7 token,修复频率本来不低,但 packed 压缩的是 repair forward 的权重流——而 parallel=4 merged verify 已经把大部分权重流摊掉了,repair 单独成行(~31ms)相对整链吞吐占比太小。LOON 的 47→17 量化证据是相对"每槽独立完整 forward"的极端形态,我们现状早已不是那个形态。
+2. byte 发散的机制候选:packed 多行 repair 的 batched GEMM tiling/reduction 顺序与逐槽 M=1 forward 不同,产生 ulp 级数值差,在 near-tie 处翻转 argmax——**这正是 neartie-margin 猎捕(prob<0.4 near-tie)要定量的同一现象族**。发散首发位置深(116-426)符合"稀有近平局累积触发"而非系统性错误。
+3. 综合:零收益 + 非零正确性风险 = **默认 OFF 维持,不转正**。env flag 保留(opt-in)给未来高 repair 密度的 serving 形态;若那时启用,必须先过 near-tie 定量门。
+
+**教训入库**:offline 推演(LOON 2.8x)在本机流量上不迁移的原因始终是**基线形态不同**——评估任何 packing/合并类优化前必须先问"当前 critical path 上这个目标占多少字节",dcut 的 +11.3% 假预言与本次是同族错误。
