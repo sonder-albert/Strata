@@ -101,6 +101,11 @@ def resolve(page, target):
     path = unquote(target.split("#", 1)[0].split("?", 1)[0])
     if not path:
         return None
+    # source citation form `file.ext:LINE` (e.g. ink_batch.h:510) — the trailing
+    # line number is not part of the filename.
+    m = re.match(r"^(.*\.[A-Za-z0-9]+):\d+$", path)
+    if m:
+        path = m.group(1)
     base = ROOT if path.startswith("/") else os.path.dirname(os.path.join(ROOT, page))
     return os.path.normpath(os.path.join(base, path.lstrip("/") if path.startswith("/") else path))
 
@@ -115,7 +120,20 @@ def check_page(page, want_anchors=False):
         if dest is None:
             continue
         if not os.path.exists(dest):
-            problems.append((page, n, t, "missing file"))
+            alt = None
+            # Bare-filename citations (no path separator in the target, e.g.
+            # `[5, 23, 41, 48](ink_batch.h:510)`) are source-file references into
+            # the engine tree, not relative links — resolve them there.
+            base = os.path.basename(dest)
+            target_is_bare = base and not os.sep in unquote(t.split("#", 1)[0].split("?", 1)[0])
+            if target_is_bare:
+                for cand_root in ("engine/src/inkling2", "engine/src"):
+                    cand = os.path.join(ROOT, cand_root, base)
+                    if os.path.exists(cand):
+                        alt = cand
+                        break
+            if alt is None:
+                problems.append((page, n, t, "missing file"))
         elif want_anchors and frag and dest.endswith(".md") and os.path.isfile(dest):
             if frag.lower() not in {a.lower() for a in anchors(dest)} and not re.match(r"^L\d+", frag):
                 problems.append((page, n, t, "no such heading or anchor"))
