@@ -10075,3 +10075,8 @@ loom v6 训练通道调研结论(Tinker 分支):Tinker API 的 forward_backward 
 ## 2026-12-07 05:30 — wave75 扫描立项:推理期零训练垂直路由(可能绕开训练瓶颈)
 
 已派 subagent 扫描"training-free / zero-shot 深度轴信息复用"文献。动机:loom headattn 训练被算力阻塞,如果文献存在**不训练 router、直接用现成 QK/激活统计做跨层跨 head 复用**的先例,则 loom 可能以推理期 adapter 形态落地、完全绕开训练阻塞。子问题:CLA/CLLA/YOCO 的 post-hoc 启用版本、activation patching 证据、training-free depth reuse 通用框架。报告落 `research/wave75-zeroshot-vertical-scan.md`。同时并行:百度 A800 通道打通 subagent(paddle payload 端到端 smoke 目标)。
+
+## 2026-12-07 05:45 — ctrlgate×termination 组合终审:bias 不可移植,禁止 stacked 发布(分析欠账全部结案)
+
+三腿数字(12-06 落地,今终审):math500 93.4%(对照 94.4,-1.0pp 未触发联合训练门)、MMLU 85.2% vs 86.8%、**iso-acc 81.5% vs 84.0%——bias 在 RL 后模型上反向迁移**(base 上 +5.2pp 增益机制依赖的行为基底已被 RL 训掉)、termination 100% PASS、loopstress 0/24 PASS。
+判决:预注册第三分支"bias 不可移植"确认,**禁止发布 run10-step16+ctrlgate stacked 配置**;行动映射 ctrlgate-retune(在 RL 后底座重训 bias)立项,排队在 watchdog 自动队列不插队,优先级低于 loom/engram。次发现:math500 上 bias 近中性——retune 验收主指标应改 math500 而非 MMLU。全文 research/combo-ctrlgate-termination-verdict.md。**eval-orchestrator 全部遗留 verdict artifacts 结案。**
