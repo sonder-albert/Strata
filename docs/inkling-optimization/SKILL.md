@@ -9829,3 +9829,14 @@ v6 判决落地当天即可直接进入实现的接口级预设计,十个章节�
 ## 2026-12-07 03:40 — loom v7 payload 实现落地(kaggle-loomsidecar-v7/,镜像 payload-v7/)
 
 stage-2 预设计的完整实现,v6 判决落地当天即可点火。**leader 独立复核 PASS**:selftest S1-S9 全过(EMA fp32 精确更新/STE 未选位梯度/commitment 对 read_q+gate 零泄漏/λ_open 死锁防护/温度重启上限与状态机/checkpoint 状态往返);**回归金标准:--write-keys frozen --no-key-rmsnorm 下 dense+topn 两臂 12 步 loss 序列、最终参数、最终输出与 v6 逐位一致(diff 0.000e+00)**——v7 是严格的 v6 超集,frozen 模式即 v6。三变体冒烟 PASS(含 headattn-ffn:180 实体/36 FFN 注册表)。实现纪律性取舍(均合理):v7 配方由 --v7-recipe 一键开启(默认关闭保逐位兼容);pass_emb 零初始化(梯度来自 commitment);FFN 实体不入 commitment/EMA;Gumbel 噪声修了一个 Python 优先级 NaN bug(S8 锁定)。点火路径:v6 判决 → A-win 组合按触发矩阵决定子实验 → kernel.py 从 payload-v7 重建(与 v6 同一 watchdog 机制,但**必须等 v6 判决,不得提前点火稀释预注册**)。
+
+## 2026-12-07 04:00 — 非贪心投机解码规格定案 + 实现开工(本线最大收益项)
+
+**动机定量**:生产/bench 全部跑 temp 0.6-0.9,而 ink_serve.h 2269/2816 行的 greedy() 门控把投机解码对非贪心请求**完全关闭**——链式 spec 的 +30-40% 收益在生产采样条件下为零。这是 decode 速度盘上比 megakernel 边际更大的未开采项。
+**规格**(research/nongreedy-spec-decoding-spec.md,149 行,Aristotle 子代理,全部一手源码核验):
+1. **勘误入库**:verify_draft_logits 注释自称"有偏"放错了条件——q one-hot(greedy/copy 提案)时 accept=p(d) 恰是 Leviathan 精确特例,**线上现状是精确的**;真正的漏洞是"采样 draft 配现 verify"才有偏。修正顺序:先建 q 通道再开门控,不可颠倒。
+2. **生产惯例**:vLLM/SGLang/llama.cpp 走完整 Leviathan(q 行在 GPU 免费),oMLX/exllamav3 走 sampler-match,**无任何主流引擎用近似接受跑非贪心**;mlxcel 的 MTP/DFlash 路 temp>0 直接拒服务,保守立法。关键推导:sampler-match 对强 drafter 反而劣于 greedy(Σp² vs max p)——首选完整 Leviathan。
+3. **实现 contract**:accept 测试 u·q(xi)<p(xi) 标量,残余 (p_eff−q)+ 行级采样;q 行 UMA readback ~512KB/位置对 GB 级 verify 字节流可忽略。penalties 请求维持排除(独立性破坏,exllamav3 教训)。
+4. **验收三层**:Monte Carlo 分布保真(vLLM 式,决定性)+ 配对统计 + bench canary。
+**实现已开工**(Ampere 子代理):drafter 采样+β 锐化旋钮(INK_DSPARK_SAMPLED/BETA)、q readback、verify 重写、solo+merged 门控放开、Monte Carlo+mock 回归。默认 OFF 逐位兼容。后续接 CE-rate sharpness 校准(β 扫描)。
+**dspark v2 遗产复核**:Kaggle output 确认 v2 只有 distill_windows.npz(mtp_ft 随 export 崩溃蒸发,无权重可评)——rescue 下载(~1h 剩余,52%)的真正价值= v3 的 8135 窗弹药补齐;v1 mtp_ft(635MB)已取回备用。v3 点火排队在 loom 之后,数据集需分卷(22GB>20GB 限制)。
