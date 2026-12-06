@@ -9702,3 +9702,44 @@ stage-2 配方:DSA 两阶段 router warmup(KL 对齐稠密分布后解冻)、MoE
 (Fedus 2022)、熵坍缩监控、pass-index 实体键嵌入、delta 形实体注册(2605.18855,
 对比度 max≈0.6)、N 扫描 {4,8,16,32}(mHC 证据:实际仅用 ~2 条流)。全部写入
 loom-headattn-preregistration.md 第六节,仅判决触发后启用。
+
+---
+
+## 2026-12-06 (深夜) — wave67 文献判决:cross-loop KV 压缩通道开启,LLA 前提探针 kernel 已武装
+
+**文献判决(subagent Laplace,一手来源;修正 wave11 边界的精确形状)**:
+- **cross-pass KV 共享死刑被文献确认并强化**:BeNice(2610.31633)指出可共享性的使能性质是
+  训练塑造的收缩动力学,Inkling 实测几何(pass 角 65-70°、无收缩)正是其失败模式。
+- **但文献已分化为两条线**——共享(训练侧,死)vs **loop 轴压缩(post-hoc,从未被死刑覆盖)**:
+  LLA(2607.15456,K/V 跨 loop 短低秩轨迹,post-hoc codec,SVD 初始化+KL/注意力输出蒸馏,
+  decoder-independent eval 近无损至 32×)、LoopVQ(2611.05304,跨 loop 联合子 1-bit VQ,
+  32K 下 decode 延迟近半)、LoopKV(2611.04137,training-free 逐 (loop,layer) cell planner,
+  4bit/2bit/复用末 pass KV,单 fused kernel)。
+- **NSA/DSA/MoTA/LoopFill 系全部维持 REJECT/defers**:batch-1 4K decode 是字节绑定,
+  稀疏 attention 节省的是 FLOPs 不是字节;MoTA 实为 Moment-Tilted Attention(2611.39477,
+  训练动力学机制,推理侧零提取物);CED/Yoco 全系 from-scratch,defer 判决不变。
+- **FlashLoop(2609.29812)** 是唯一 training-free 跨 pass attention 计算削减论文
+  (lazy token update + 稳定稀疏 key 列 + KV 残差量化),但其前提是收敛结构——Inkling
+  division-of-labor 几何恰好相反;判定 ADAPT-with-probe(仅全局层可能部分成立),
+  且其 compute-sparsity 一半在 batch-1 本就无字节价值。
+
+**LLA 前提探针(已落地 `~/dageno-modelbench/kaggle-lla-probe/`,push watchdog `llapush` 武装)**:
+- 测量:loop core 12 层 × 3 pass × 8 kv-head 的 per-token K/V 轨迹的 loop 轴奇异谱
+  (3×128 矩阵 e1 能量占比 + pass 间 cosine)。**架构事实使测量干净:Inkling 无 RoPE
+  (学习式 relpos bias),K/V 是纯线性投影,loop 轴低秩性不含位置相位混淆**。
+- 预注册阈值(写入 kernel docstring,数据落地前):e1≥0.80 → 压缩通道开,进 codec-fitting
+  探针;0.65-0.80 → 部分成立,仅残差混合编码(LoopKV 式)可行;e1<0.65 → 前提失败,
+  通道关闭(与共享死刑同等终局性)。iid 3×128 随机基线 e1≈0.39(selftest 校准)——
+  0.65 阈值远高于 chance,判决带宽充足。
+- 实现:KVCapturePatch 全量重实现 forward(DepthKVPatch 协议)——**关键审计发现:
+  conv state 在 k_proj 内部经 cache.update_conv_state 就更新,capture-then-call-orig
+  的 naive 设计会双重执行 conv 污染状态;必须一次性计算+单份 cache.update**,
+  attention 走 merge_depth_attention 空 depth 集(depthkv selftest 1/5 已证与 HF eager
+  bitwise 一致)。分析器 selftest PASS(iid/低秩/正交三对照鉴别力验证)。
+- 排队现实:Kaggle 2 槽满(loom v5 + 1),配额 115725s/108000s 超支中——push 会排队到
+  v5 寿终(≤12-07 10:00 台北)或 12-12 配额刷新。探针本身 ~15-20min,是刷新后最便宜的
+  判决性实验,优先级:loom v6 > lla-probe > depthkv-v7(lla 是纯探针,不占训练预算)。
+
+**diversity probe 解析器闭环**(tools/parse_loom_verdict.py 扩展):[diversity] 行解析 +
+坍缩归因判读(effective<4 且 top1>0.3 → "路由未激活"而非机制死刑)+ dense 熵饱和检测,
+合成日志单测通过。判决协议自动化程度:v6 落地后一条命令出完整判决。
