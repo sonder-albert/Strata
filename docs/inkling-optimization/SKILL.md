@@ -9346,3 +9346,16 @@ train_arm 内 opts 构建在训练循环之前。kernel push 前 build_loom_kern
 **对 loomsidecar 的影响**:零——六臂判决仍是第一优先级;wave14 无任何候选改变
 stage-1 判读树。MoTA 是 loom 判决之后训练方向的并列候选(若 headattn 线 DROP,
 MoTA+ctrlgate 家族接管"纵向信息传递"问题)。
+
+## 2026-12-06 21:30 — HeadStart 前置工程成本重估(钩子已在,成本大降)
+
+wave14 登记的"strata 暴露 verify 中间态钩子"前置工程核查:**已经存在**。
+ink_backend.h forward_batch 的 `TapCapture* taps_out` 参数捕获 [4, n_tokens, hidden]
+fp32,对应 visits [5, 23, 41, 48](ink_batch.h:510)——INK_HTAP 仪表链在 outcome-probe
+工作中已用。HeadStart probe 训练数据收集(verify 中间态 → 拒绝位置/纠正 token)只需在
+merged-verify 路径把 taps_out 接到 verrow dump 同款 JSONL 落盘,工程量级是几十行 host 侧
+代码,**不是引擎手术**。draft 阶段立项时此项从"未知"降级为"small"。
+
+**补充 loom v6 状态**:kernel.py 本地重建验证通过——五个 payload(含新的
+run_loom_singleproc/sparrow_ndim)gzip 解压后与本地逐字节一致,v5 subprocess 循环已确认
+不在嵌入的 run.py 中。push_watchdog_v6(screen loomv6push)配额窗口检测已武装。
