@@ -19,5 +19,6 @@
 
 ctrlgate bias 在 RL 后模型上反向迁移(iso-acc 81.5 vs 84.0,research/combo-ctrlgate-termination-verdict.md)。
 v3 retune 配方变更:训练底座从 hf-orig base 换成 run10-format-step16 的**合并权重**(LoRA merge 后 HF 格式,需转换链),
-验收主指标 math500(而非 MMLU——bias 在 math 流量近中性,MMLU 负迁移)。转换链未建,是 retune 点火的前置任务。
+验收主指标 math500(而非 MMLU——bias 在 math 流量近中性,MMLU 负迁移)。**2026-12-07 资产审计升级:blocker 从"转换链未建"升级为"底座资产丢失"。** run10-format-step16 的 LoRA adapter/merged HF 权重本地不存在(只有 run13/14/15 adapter 留存);磁盘清理删除了 merged 中间层时标注的重建路径依赖 Tinker checkpoint,而 tinker ckpt TTL 7 天,run10 训练于 ~11-28,已过期不可恢复。sq10repack 终态不可逆(量化+格式转换有损)。
+含义:(a) ctrlgate-retune 无限期冻结——除非未来重新 RL 训练出 run10 等价物(与 run15 termination-训练关闭判决不冲突:retune 不是 termination 目标);(b) **资产纪律修订:今后所有 run 系列的 adapter safetensors 必须落盘归档,不得只留 repack 终态**——adapter 才 1.4GB,merged/repack 都不可逆。(c) loom/engram 线的冷启动不受影响(它们以 hf-orig 19.5GB 原生权重为底座,该资产完整)。
 优先级:loom v6/v7 与 engram 之后,watchdog 队列尾部,不插队。
