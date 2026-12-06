@@ -9131,3 +9131,28 @@ run14 方向按判读树 H1-不过分支:转 token 级信息增量度量(候选:
 
 13:48 点火,screen run14launch,16 步预期数小时。完成后验收链与 run13 同款
 (gsm8k/math500/ifeval/loopstress 四门)+ 难池特有 H3(L5≥75%)。
+
+## 2026-12-06 14:05 — Tinker 免费层存储墙事故 + run14 复活(step12 resume)
+
+**事故**:run14 训练 step0-15 全部完成,但 step16 checkpoint 保存时撞免费层存储墙
+(90.5GB 用量,checkpoint 4.35GB/个+sampler 1.45GB/个),TrainingClient 被 poison 关闭——
+**训完的 step16 权重没落盘**。死亡点恰在最后一步,运气极差但损失可控。
+
+**复活操作**(全部经 SDK,无 console 手工):
+1. `list_user_checkpoints` + `delete_checkpoint_from_tinker_path` 清点删除 20 个冗余
+   checkpoint:run9/10/11/12/13 全部中间步 + run13-step16 终态(死亡实验,已 merged
+   落本地 sq10repack,谱系死刑无复活需求)。**保留**:每 run 的 step16 终态
+   (run10/11/12)+ run11-step16(析因链 base)+ run14 全家 + run9-step24/28
+   (adam 对照终态)。
+2. 用量从 90.5GB 降到 ~50GB 后,`launch_run14_resume.sh` 从 step12 checkpoint
+   resume 续训 step12-15(start-step 12 保 RNG 快进保真,vendor train_rl.py:615
+   有逐位保真机制)。
+3. **教训固化**:免费层每个 run 4 个 checkpoint 就占 ~23GB,两个 run 并行即撞墙。
+   今后训练 harness 完成后应立即删中间步 checkpoint(终态 merged 落本地后连终态
+   都可删)——写进 run15+ 的标准流程。另外 `load_state` 已 deprecated,下轮迁移到
+   `create_training_client_from_state_with_optimizer`。
+
+**run14 训练侧观察(step0-11 有效数据)**:reward 0.688→0.738 爬升;effort 0.9
+(0.755-0.764)持续高于 effort 0(0.51-0.6)——难池上高 effort 确实更能打,与
+"难池需要长思考"的设计直觉一致;think_tok_mean 150→205 爬升需盯 H2 门。
+hidden-gate step12 gsm8k strict 53/64 未过(中间步,终门看 step16)。
