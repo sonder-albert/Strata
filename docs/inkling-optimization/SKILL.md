@@ -9549,3 +9549,25 @@ v5 截尾数据按预注册本来就只作参考。sidecar/headcar/base/lora 四
 
 **流程教训入库**:vacuous-leg 审计的第一手证据必须在 trajectory dump 层,step 事件遥测只是
 vendor 遗产格式——下次审计直接 grep penalty_wronglong,不要被 r_*=0 误导。
+
+---
+
+## 2026-12-06 (晚) INK_EF_PROF 决定性测量 — early-flush 路关闭(cut 队列项 1 结案)
+
+**测量**(手动 GEN-protocol 驱动,run14-sq10repack,draft off,decode 段):
+```
+[ink EFPROF] n=64  mean encode 0.364ms gpu 27.873ms enc/gpu 1.3% ndisp 616
+[ink EFPROF] n=128 mean encode 0.335ms gpu 21.679ms enc/gpu 1.5% ndisp 605
+[ink EFPROF] n=192 mean encode 0.322ms gpu 19.464ms enc/gpu 1.7% ndisp 602
+```
+**判决**:enc/gpu 1.3-1.7%,远低于设计文档的 5% 关闭线(更低于 20% 激活线)。
+host encode 不是气泡源——GPU 等待的 98%+ 是真实执行。按预注册的测量链逻辑,
+**INK_EARLY_FLUSH A/B 不必做,此路关闭**。气泡主战场判定转移到 d2_gate 的
+waitUntilCompleted 路径(队列项 2 的移植评估对象)。注:本测量是 batch-1 decode 形态;
+若未来 CB 大批次流量 encode 显著增长(行元数据序列化),重测一次再议,但 MoE 执行
+边际成本随路由熵增长,encode 占比只会更低不会更高——关闭判决稳健。
+
+**附带结案**:早前两条 efprof dropfile 腿(03/04)stderr_tail 为空属 harness 采集面限制
+(serve 进程 stderr 每次覆盖写 /tmp/inkengine_last.stderr,跑完即清),并非真空腿——
+机制本身有效,本次手动驱动即拿到数据。A/B 铁律的教训:探针类腿的 witness 必须落进
+结果 JSON 本体,不能只依赖 stderr 转储。
