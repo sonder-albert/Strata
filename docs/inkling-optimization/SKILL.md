@@ -9156,3 +9156,19 @@ run14 方向按判读树 H1-不过分支:转 token 级信息增量度量(候选:
 (0.755-0.764)持续高于 effort 0(0.51-0.6)——难池上高 effort 确实更能打,与
 "难池需要长思考"的设计直觉一致;think_tok_mean 150→205 爬升需盯 H2 门。
 hidden-gate step12 gsm8k strict 53/64 未过(中间步,终门看 step16)。
+
+## 2026-12-06 15:15 — loomsidecar v4 自测假阴性解剖 + v5(noise-floor 校准)已推
+
+**v4 死法**:不是显存、不是加载——memprobe 全程 6.4GB 平坦(显存修复继续成立),
+死在 admission gate:`zero-init invariance max-abs-diff = 3.9e-05` vs 门槛 exact 0.0。
+**这是假阴性**:GPU bf16 forward 非逐位确定(非结合累加+atomics),同一个模型
+跑两次都有 ULP 级噪声——测试设计假设了不存在的逐位确定性。sensitivity(30.5)
+和 grad(2.9e7)都健康,门本身是死的,测试把自己咬死了。**代价惨重**:每次假阴性
+烧掉一个完整 T4 session(1105s 加载+近 4000s selftest forward,83 分钟)外加
+Kaggle 排队位。**v5 修复**:用未 patch 的重跑测噪声地板,门 = diff ≤ 4×floor
+(sensitivity+grad 双门仍在,真泄漏逃不掉)。已 push(v4,槽位当前空闲,depthkv
+QUEUED 中)。
+
+**教训固化**:GPU 上的 admission gate 禁止 `diff == 0.0` 精确判等——必须先测
+噪声地板。这是 A/B 必须能失败原则的镜像:**健康检查也必须能误杀,设计时要给
+误杀留预算**。
