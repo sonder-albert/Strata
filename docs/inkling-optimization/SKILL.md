@@ -10043,3 +10043,35 @@ accepted/rejected 两类的 margin 分布几乎一致(23.72 vs 23.76)——**验
 3. 对未来 verify 路径变更(CB server v2、新 kernel)的正确性门建议:byte-identity 发散率 ~1/500-1/1000 行是本底噪声,**A/B 的 byte-identity gate 应容忍这个量级或改用 first-diff-position 分布判断**(系统性错误首发位置靠前且密集,ulp 随机翻转稀疏且位置均匀)。
 
 **至此 eval-orchestrator 欠账分析全部结案**:dcut-costscan(线性成本模型+rows8 异常)、dcut-solo-ab(FAIL)、packrepair-ab-fixed(中性+divergence)、neartie-margin(本文)、outcome-fit2(结构性卡点,12-06 已判)、dcut-longctx(NO-DECAY,已判)。spec-decoding 全家福判决链完整:固定 tier 表是局部最优,draft 对齐(训练侧)是唯一剩余杠杆。
+
+## 2026-12-07 05:25 — CB v2 激活实验预检:prefixcache 腿 vacuous-by-construction 修复 + batchprefill 重定向 + 82 组撤销
+
+84-cb-activation 点火前审计(vacuous-leg 纪律:gate 不能失败的不算 gate),三腿全部重新设计或核实:
+
+1. **prefixcache 腿原设计 vacuous-by-construction(确定)**:
+   - dspark_speedab 的 prompt 只有 10-80 token,远低于 512-token cache-block 边界——`pfx_lookup` 在数学上不可能命中;
+   - 且 speedab 两轮相同 prompt 并发发射(4 槽同时),round-1 admission 先于 round-0 完成+导出,即使长 prompt 也永不命中。
+   - 若按原设计跑,两臂都是无缓存引擎,byte-identity 会"通过"但测量的是同一引擎两次——正是 q13/q47 的 failure shape。
+   - **修复**:`tools/pfx_ab_driver.py`(已提交推送 567ffcc32)——专用顺序流量 A/B:3 prime + 5 distinct-suffix probe,700-token 共享前缀(xorshift 确定性 token 流,排除 tokenizer 混淆),parallel=1 严格逐条。三重门:hits_on>=5 anti-vacuity、probe byte-identity 正确性、prompt_ms 总和加速比。
+   - **mock 端到端验证(真实协议输出)**:probe DONE reused=512、STATS pfx_hits=1/pfx_saves=1/pfx_tokens_saved=512 全 firing、T/DONE/STATS 解析全部对齐 —— driver 测量链不是空转。
+
+2. **batchprefill 腿重定向(vmerge 默认 ON 后的活问题)**:
+   - 原设计 INK_SPEC_BATCH_PREFILL 0-vs-1 在 12-06 `INK_VERIFY_MERGE_PREFILL` 默认 ON 后失去意义:sbp yield credit 只在 separate-forward 模式 engaged,vmerge ON 时 prefill rows 直接骑 verify pass——原腿测的是死路径旋钮。
+   - **重定向**:A=vmerge-on(生产默认) vs B=vmerge-off+sbp-on——回答"默认翻案的 vmerge 在真实混合流量下真的赢吗",byte-identity 必须。
+
+3. **passcomposer 腿有效**:INK_PASS_COMPOSER=1 有 stderr witness 行("PassComposer witness: enabled"),driver 捕获 stderr,vacuity 证据链完整,保留原设计。
+
+4. **82-mainstream 组撤销**:mmlu 0.868(n=500)/math500 0.944(n=500,cov1.0)/humaneval pass1 0.866(142/164) 全是 run10-format-step16-sq10repack 现成实测——重跑纯浪费 ~5 GPU 小时。hold/82-*.json 已改名 .cancelled。
+
+5. **chain 接线**:`tools/cb_activation_chain.sh`(screen cbchain,5 分钟轮询)——ruler4k(主线五件套末腿)产出落地即自动 cp 84-cb-activation 进 dropdir,orchestrator 自动消费。全自动,无需人工。
+
+未决等待项:bfcl 腿(04:47 起跑,cap 135min)→ mtbench → gpqa → lcb → ruler4k,全程 ~32 GPU 小时。期间 GPU 微基准类工作全部排队。
+
+## 2026-12-07 05:30 — Tinker 承载 loom v6 判定:不可行(架构修改超出 API 能力)
+
+loom v6 训练通道调研结论(Tinker 分支):Tinker API 的 forward_backward 是**服务端固定架构前向**——客户只能通过 custom loss(给 logits 回传逐 token 损失导数)和 LoRA 秩旋钮影响训练。loom headattn 的实体注册表、跨 head attention 读、zero-gated pre-o_proj 注入全部是**前向内部结构修改**,Tinker 无法承载。lora 对照臂理论上可跑,但对照臂单独跑无意义(它存在的全部价值是给 headattn 系做参数匹配基准)。
+**推论**:loom v6 通道收敛为三条——魔搭 192GB(用户滑块即通)、Kaggle(12-12 配额)、百度 A800(paddle payload 齐,通道打通中)。$10 Tinker 余额保留给 run 系列 LoRA/GRPO 续训(run14-step16 checkpoint 2026-12-13 过期,过期前如不再需要应主动放弃而非抢救——run15 方向已 H2 FAIL 关闭)。
+
+## 2026-12-07 05:30 — wave75 扫描立项:推理期零训练垂直路由(可能绕开训练瓶颈)
+
+已派 subagent 扫描"training-free / zero-shot 深度轴信息复用"文献。动机:loom headattn 训练被算力阻塞,如果文献存在**不训练 router、直接用现成 QK/激活统计做跨层跨 head 复用**的先例,则 loom 可能以推理期 adapter 形态落地、完全绕开训练阻塞。子问题:CLA/CLLA/YOCO 的 post-hoc 启用版本、activation patching 证据、training-free depth reuse 通用框架。报告落 `research/wave75-zeroshot-vertical-scan.md`。同时并行:百度 A800 通道打通 subagent(paddle payload 端到端 smoke 目标)。
