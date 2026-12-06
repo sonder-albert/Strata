@@ -10222,3 +10222,16 @@ spec tree step 全跳过(注册表语义跨 tree 分支未定义);多行同 slot
 **点火条件**(预注册不变):GPU 空档(主流 bench 五件套+CB 链完成后)先于 loom v6 数据落地——
 探针结论改变 v6 归因解读。评测:gsm8k n100+loopstress n24,±2pp 内判 parity。
 **遗留**:MSL runtime 编译/数学正确性待真机首跑;mock 验证 plumbing 非数学。
+
+## 2026-12-07 08:50 — lla-probe 升级三轴谱测量(LLA Fig.2 完整复刻)push 前自检 PASS
+
+deepread §8 移植清单第一项:"先测 Inkling teacher cache 的 loop/head/layer 三轴谱(复刻 Fig.2),
+再决定 codec 立项"。原 kaggle-lla-probe 只测 loop 轴(3-pass 轨迹 e1/cosine)——升级到三轴:
+- **loop 轴**(原):每 (token,kv-head) 3×128 矩阵 SVD,判决门 0.80/0.65 预注册不变;
+- **head 轴**(新):每 token 的 KV-head 向量组(per-head 单位归一化后展平),participation-ratio
+  有效秩——LLA 参照:Ouro 上接近满秩(flat);
+- **layer 轴**(新):12 loop 层堆叠谱(pass 0/2 分别)。
+selftest 4/4 PASS(低秩轴 ern=0.125 vs 各向同性轴 0.996 判别清晰)。watchdog 每次 push 前强制
+rebuild kernel.py,升级自动进舱——12-12 配额刷新后一次跑着三轴全谱,直接对照 LLA 的
+"loop 轴 0.61-0.63 vs head/layer 满秩"图谱,**Inkling 的三轴指纹是 codec 立项/否决的一手判决证据**。
+注意 T=3 秩天花板不变:loop 轴谱的形态学解读必须放在固定 3-pass 非收敛轨迹语境(deepread §4 风险 1)。
