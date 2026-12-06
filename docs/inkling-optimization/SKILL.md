@@ -9934,3 +9934,19 @@ eval 队列最后一腿落地:M=1 no-spec 下 inter-step GPU idle 占比 **3.3%*
 (idle_gap 0.582ms / gpu 16.942ms,final_n=320)。verdict=GO:idle 比例虽小但非零,
 d2_gate(调度层微批填隙)移植评估立项合法。注意 3.3% 的上限决定了 d2_gate 的
 理论收益天花板——这是必要性证据不是充分性证据,优先级低于 loom/engram 主线。
+
+## 2026-12-07 04:45 — D-cut 采纳门终审 FAIL(offline +11.3% 预测被真机 -7.7% 证伪,方向关闭)
+
+`dcut_solo_ab` verdict artifact 的分析欠账今日结案(腿本身 12-05 已跑完,state 标 manual-audit "needs analysis")。实验设计(12-05 02:55 预登记):parallel=1 强制 solo chain + INK_SPEC_ND=7 强制深链 + greedy byteident,A=dcut off / B=dcut on(gamma=1.00 conf=margin,witness 确认 enabled firing)。
+
+| 指标 | A=off | B=dcut on | 判定 |
+|---|---|---|---|
+| tok/s | **42.57** | 39.29 | **B -7.7%,FAIL(转正要求 B>A)** |
+| 接受率 | 83.3% | 80.9% | -2.4pp,剪掉的深度里有真接受 |
+| tokens/offered | 2692/2305 | 2692/2217 | offered 仅 -3.8%——D-cut 几乎没剪动 |
+
+**机制判读**:在 acc 83% 的 greedy 深链上,链利用率已经很高——margin 判别力 0.79 不足以在低置信区准确区分"将失败的尾行"和"将成功的尾行",剪掉的 offered 里 4/5 本来会被接受;且剪深度省的 verify 行成本(~13.6ms/行边际)抵不上多跑一轮 draft+verify 循环的固定成本(~31ms/循环 + t_draft)。离线重放 +11.3% 的预测错在把"省行"当纯收益,没建模"剪错后重草"的整循环成本——**离线 replay 对 chain-depth 政策的效率预测不可信,此类判决必须真机 A/B**。
+
+**附带证伪:depth-7<depth-6 monotone violation 在 passlog 分解中坐实为真实现象而非噪声**(amax/logits 双 flavor 同向,n≥218):verify_ms ≈ 31ms 固定 + 14.7ms/行(rows 1-7 严格线性),rows=8 反而比 rows=7 便宜 8-10ms——rows=8 有未解释的 kernel 路径优势(tile/对齐效应候选,未证实)。但 rows=8 在 production 分布里占比极小,不改变成本模型主体:线性模型 verify_ms[r] = 31 + 14.7×r 对 r≤7 可直接进 CurveK/cost-table 先验。
+
+**方向判决:D-cut(margin-置信度深度裁剪)关闭,不留尾巴**。grep 它复活前必须回答:为什么 margin 0.79 判别力能提升到剪不错。继承者位置由 CurveK(accepted-depth 直方图在线 k 选择,wave71 ADAPT)接管——它不依赖 per-position 置信度,信息需求低一个量级。
