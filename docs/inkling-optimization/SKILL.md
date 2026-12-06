@@ -10112,3 +10112,21 @@ bfcl leg(0.7917,cov 1.0)失败解剖:15.5% undecodable 全部(35/35)是 meta-nar
 3. SQ10 量化对齐对象错配假说既未证真也未证伪——GRAY 的精确含义:引擎无罪但 quant 噪声可能吃掉 0.4 mean_step。**不再投入引擎侧挖掘**(ROI 判负),缺口留给训练侧 draft 对齐弥合;
 4. byte-exactness 已由 spec-check 64/64 + merged-verify 生产路径保证,GRAY 不影响正确性故事。
 至此 dflash2-official P0 线正式结案,归档为 draft-alignment 的基线参照数。wave76(expert 流量)扫描已立项并行。
+
+## 2026-12-07 06:15 — wave76 expert 流量文献终扫:方向全线封案,ELR 首 loop 复用成唯一存活杠杆
+
+subagent 报告 research/wave76-expert-traffic-scan.md(修正后范围;幻觉防火墙两次立功——MiniMesh 正确编号 2612.03838,档案/leader 渠道的 2612.04031 是幻影):
+
+**封案矩阵(最终版)**:
+| 方向 | 判决 | 关键证据 |
+|---|---|---|
+| latentmoe 训练/转换 | 死(维持) | Tying-the-Loop/MoRE/Foil 全纯 pretrain,conversion 零命中 |
+| 跨 pass expert 复用 | 死(维持+加固) | DuoMI:跨 round 重合度是**训练产物**非架构常数——Inkling 实测落随机侧即终局 |
+| verify dedup 无训练版 | 死(新) | training-free rerouting 需存储层级(UMA 无)、PuzzleMoE 需元素级相似(lorexperts 正交性先否)、S2-MoE 需训练 |
+| expert prefetch/pipeline | **死(新,三重死刑)** | (1) MiniMesh:prefill top-16 仅覆盖 decode 28.6%——预测前提不存在;(2) Bevy:cache 越准预测越不准,错误预取负收益;(3) UMA 全驻留无层级,预取不省字节只重排时序,带宽饱和下零增益 |
+| per-pass expert 子集特化 | **结构性不可能(新)** | pass 身份不在 router 输入里,pass 特化只能训练期注入——冻结 checkpoint 下做不了,不是没人做过。这解释了 Q-B 的文献空白 |
+| W4A8/A16 | 非问题 | 本仓库热路径已是最优形态(原生低比特权重+FP32 activation) |
+
+**唯一存活杠杆(低优先级登记)**:Q4 sub-4bit 认知资产——LoopQuant(2610.16368,首个 looped 专用 PTQ,确认早期 loop 误差递归传播机理)+ RTAQ(2611.37751,2bit MoE,关键在 ~2% 终止 expert 非均匀 bit 分配)。Inkling 已是原生 NVFP4,二次 PTQ 零先例;可移植的是**评估纪律**(per-pass 分层测量)与非均匀分配思想。立项前置依赖激活统计设施,不排期。
+
+**expert 流量方向总账**:字节削减只剩 NVFP4 原生 checkpoint(训练侧/社区侧,PR #7458 管道已备)与 ELR 式首 loop 复用(11.7%,训练期正则依赖,需训练预算)。引擎侧 expert 流量优化**全部封案,禁止重扫**。推理速度主攻面收敛为:CB serving 摊薄(在测)、draft 对齐(训练,排队最后)、架构魔改(loom/engram,算力阻塞)。
