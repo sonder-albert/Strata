@@ -9096,3 +9096,18 @@ run14 方向按判读树 H1-不过分支:转 token 级信息增量度量(候选:
 3. 现有 142 条解剖文本存档 `/tmp/stall_anatomy_run13{fail,correct}.jsonl`,
    是 run14 preference 对的种子数据(注意:是同协议重采样,非同轨迹配对——
    真正的配对采集需要跑"同题多样本"腿,run14 设计时决定)。
+
+## 2026-12-06 13:20 — run14 预注册落地 + 实现开工(Noether)+ Kaggle 双 kernel 排队
+
+- **run14 预注册**(`research/run14-preregistration.md`):难池暴露(math500 风格 L3-L5,
+  L5≥40%,13-gram 去重强制)+ GRPO 纯结果奖励(全部惩罚项删除)——两变量合一的辩护
+  是"同一机制的供需两侧"。验收门 H1 math500≥90% / H3 L5≥75% / H2 ntok 中位≤200。
+  判读树含"H1 不过 → 训练侧 termination 方向关闭转推理期工程"的终局分支。
+- 组内方差预检:math500 L5 单样本 acc 68% → 8-sample group 95% 概率同时含对错,
+  GRPO advantage 信号天然存在,不需要手写惩罚。
+- run13 池实测参照:maths(OpenR1)训练正确率 62%——难度其实不算低,run13 零暴露
+  主因是惩罚代理失明而非池子(与解剖结论一致)。
+- 实现委派子代理 Noether(dry-run 级,不点火);Tinker 配额决策(免费层 vs $10)点火前定。
+- Kaggle:depthkv v7(lm_head 修复版)与 loomsidecar v4 **双双 QUEUED**——配额幽灵
+  解除,硬件分配排队中。注意周配额约束(21600s/周)下两任务不可能都跑完 1500 步,
+  loom 优先裁决不变:depthkv 若 step-time 暴露 compile-eager 灾难立即 cancel。
