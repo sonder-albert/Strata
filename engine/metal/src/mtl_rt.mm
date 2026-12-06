@@ -460,6 +460,18 @@ double Context::run_graph(const std::vector<Dispatch>& ds, size_t count) {
     // The wait spins on the buffer's status for up to 20 ms before it blocks: waitUntilCompleted's thread wake costs ~0.5 ms
     // a window (M5 Max, Q2_0 decode: +5% tok/s, same tokens).  STRATA_METAL_SPIN=0: the blocking wait.
     static const bool spin = !(std::getenv("STRATA_METAL_SPIN") && std::string(std::getenv("STRATA_METAL_SPIN")) == "0");
+    // INK_GAPPROF=1: inter-step GPU-idle probe (2026-12-06, d2_gate premise measurement).
+    // d2_gate (nanoattention) pre-encodes the NEXT token's forward while the current one
+    // runs, eliminating the GPU idle between "GPU finished step k" and "host commits step
+    // k+1". Before porting that protocol we must know the bubble's actual size here:
+    // measure wall(GPU-complete -> next commit) per step. Since forward_batch encodes
+    // everything into ONE command buffer and the host orchestration (argmax readback,
+    // sampler, cache bookkeeping, next-step dispatch build) happens strictly after
+    // waitUntilCompleted, this gap IS the d2-addressable serialization cost.
+    // Pure measurement, zero behavior change.
+    static const bool gap_prof = std::getenv("INK_GAPPROF") != nullptr;
+    static double last_complete_wall = 0.0;
+    static double gap_sum = 0.0, gpu_sum2 = 0.0; static long gap_n = 0;
     // INK_EF_PROF=1: encode-vs-GPU-time probe for the early-flush (split commit) experiment.
     // If host encode time is a significant fraction of GPU execution time, the GPU idles at
     // the start of every step and split_runs()-style early commits recover that bubble
@@ -509,6 +521,12 @@ double Context::run_graph(const std::vector<Dispatch>& ds, size_t count) {
             [cb commit];
         }
         impl_->touch();
+        // INK_GAPPROF: the commit instant is the END of the previous step's idle gap
+        // (everything since the last command buffer's completion was host orchestration
+        // with an idle GPU). Record it before the wait so the NEXT step's gap is measured
+        // against THIS step's completion, captured right after waitUntilCompleted below.
+        const double commit_wall = std::chrono::duration<double>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
         if (spin) {
             const auto t0 = std::chrono::steady_clock::now();
             while (cb.status < MTLCommandBufferStatusCompleted &&
@@ -518,6 +536,26 @@ double Context::run_graph(const std::vector<Dispatch>& ds, size_t count) {
         if (cb.status != MTLCommandBufferStatusCompleted) {
             std::fprintf(stderr, "mtl: command buffer failed: %s\n", [[cb.error localizedDescription] UTF8String]);
             std::exit(5);
+        }
+        if (gap_prof) {
+            // GPU wall-complete time ~= now (spin loop exits within microseconds of
+            // completion; the blocking-wait fallback adds the thread-wake cost which
+            // slightly inflates the measured gap — conservative for the d2 verdict,
+            // since d2 eliminates wake too). The idle gap of THIS step was
+            // commit_wall - last_complete_wall; the GPU-busy part of the step is
+            // GPUEnd-GPUStart. Report the idle fraction of the full step period.
+            const double complete_wall = std::chrono::duration<double>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            const double gpu_ms = (cb.GPUEndTime - cb.GPUStartTime) * 1e3;
+            if (last_complete_wall > 0.0) {
+                const double gap_ms = (commit_wall - last_complete_wall) * 1e3;
+                gap_sum += gap_ms; gpu_sum2 += gpu_ms; ++gap_n;
+                if (gap_n % 64 == 0)
+                    std::fprintf(stderr, "[ink GAPPROF] n=%ld mean idle-gap %.3fms gpu %.3fms idle-frac %.1f%%\n",
+                                 gap_n, gap_sum / gap_n, gpu_sum2 / gap_n,
+                                 100.0 * gap_sum / std::max(1e-9, gap_sum + gpu_sum2));
+            }
+            last_complete_wall = complete_wall;
         }
         if (ef_prof) {
             static double enc_sum = 0, gpu_sum = 0; static long n = 0; static size_t nd_sum = 0;
