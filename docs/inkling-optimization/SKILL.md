@@ -9784,3 +9784,9 @@ McClintock 实测复核:**(1) CLI 产线 coupon 是账户级死路**——产线
 
 **crash-resume**(payload 已改,kernel.py 已重建,单元检查 PASS):per-arm journal 文件镜像 stdout 训练行 + 每 eval-every 边界存全量 checkpoint(bank/lora+optimizer+numpy RNG 位置,权重仅几 MB)。重启语义:已完成 arm 重放 journal 后跳过(parser 重建完整曲线);进行中 arm 重放前缀+从 checkpointed step 精确恢复——同样本流、同优化器状态。新增 `--total-hours` 全局预算旗(剩余 <20% 跳余臂,截断声明)。**截断纪律重申:跨重启 arm 的曲线按预注册"截断 arm 可判负"规则处理,resume 只是把截断概率降到最低,不改变判决口径。**
 **ModelScope lane 可行性终审(CAN-HOST,NEEDS-USER-ACTION)**:V100 24GB/8核32GB/torch2.13+CUDA13 预装(无百度 torch 禁令),GPU 配额剩 70900 单位(单位未明,首次 boot 跑 1 分钟复查判定);唯一不能自动化的是启动(滑块验证——用户历史"点了仍下线"的真相是**滑块从未真正过完**,GmtModifiedTime 冻结 12-02 为证)。`screen ms-vigil4` 值守链已就绪:启动后自动建 terminal exec 通道+keepalive+runner+NAS 回拉。**单用户动作:modelscope.cn/my/mynotebook 点 GPU 启动,弹滑块先过完验证再确认。** loom v6 迁移前提(crash-resume+路径参数化)已全部落地。
+
+## 2026-12-07 01:30 — ModelScope loom lane 全链路就绪(只欠用户一次启动点击)
+
+**relay repo 已推**(ms-relay master c90f013):ms_loom_run.sh + run_loom_singleproc.py(crash-resume 版)+ train_loomsidecar_cloud.py + depthkv_common.py + sparrow_ndim.py。**事故记录:首次推送时 loom commit 误删 engram/ctrlgate payload 文件(.git/config 缺失导致 git 状态误读),已立即恢复并单独提交——教训:relay repo 操作前先验证 `git remote -v` 与 `git status` 一致性,`.git/config` 缺失(/tmp 老化)是静默腐败的早期信号。**
+**runner 设计**(ms_loom_run.sh):NAS 持久化 loom journal+ckpt(/mnt/workspace/loom-v6/out),native nvfp4 checkpoint NAS 一次性下载(modelscope.cn 同区内网),torch 链 dequant(_HAS_TRITON=False 已固化),LOOM_OUTDIR 环境变量,8h total-hours 预算,done-gate 幂等(六臂全完成自动空转)。**vigil BOOT_CMD 已更新**:ctrlgate → engram → **loom** 链式 wake loop;Mac 侧 harvest 清单加六条 loomjournal。第一次 boot 需复查 quota 单位(quota-probe.done 已埋点)。
+**纪律核查**:transformers>=5.25.0(inkling2_loop)强制升级+硬验证,与 engram runner 同一门禁;liger 未用(loom 的 CE 走 chunked_softcap_ce)。
