@@ -214,6 +214,43 @@ public:
         (void)slot; (void)prompt_len;
     }
 
+    // Sampled-draft annotations (nongreedy-spec-decoding-spec.md, full Leviathan chain verify).
+    //
+    // `dspark_note_sampling` is the backend-facing contract for INK_SPEC_SAMPLED=1: called
+    // once per slot right before its dspark_draft call with the requesting sampling options.
+    // Semantics: when the backend implements sampled drafting (INK_DSPARK_SAMPLED=1) AND
+    // `greedy()` is false AND no penalties are set, the next dspark_draft call on this slot
+    // produces a chain SAMPLED from the drafter distribution q (dense-probability rows are
+    // then available through dspark_sampled_row) instead of the argmax chain. When greedy()
+    // is true or penalties are set the draft stays the argmax chain — the fused tree/copy
+    // verify handles greedy and penalties are excluded from non-greedy speculation
+    // (independence violation, exllamav3 lesson). Pure annotation default no-op: backends
+    // without sampled drafting ignore it and their argmax chain keeps the legacy exact
+    // one-hot-q verify semantics.
+    virtual void dspark_note_sampling(int slot, bool greedy, bool penalties, float temperature) {
+        (void)slot; (void)greedy; (void)penalties; (void)temperature;
+    }
+
+    // True when the backend can produce sampled chains + dense q rows (INK_DSPARK_SAMPLED=1
+    // wired end to end). The serve layer uses this to open the merged-verify gate for
+    // non-greedy requests: greedy slots are unaffected (their chains stay argmax and the
+    // one-hot verify path is exact for them).
+    virtual bool dspark_sampled_capable() const noexcept { return false; }
+
+    // Dense drafter probability row q_i(.) of chain position i (0-based, the i-th draft
+    // token) from the most recent dspark_draft call on `slot`, in the same indexing space
+    // the backend's logits rows use (crop rows under vocab shortlist). q is the EXACT
+    // normalized distribution the chain token was sampled from (Gumbel-softmax sampling on
+    // device, host-normalized dense row — mathematically identical, fp32-write rounding
+    // only). Returns nullptr when the last draft on this slot was an argmax chain or the
+    // backend does not sample: callers treat nullptr as the one-hot q of the legacy path,
+    // for which accept-with-p(d) verify is the exact Leviathan special case. The pointer is
+    // owned by the backend and stays valid until the next dspark_draft call on the slot.
+    virtual const float* dspark_sampled_row(int slot, int i) const noexcept {
+        (void)slot; (void)i;
+        return nullptr;
+    }
+
     // D-cut observability of the MOST RECENT dspark_draft call on this slot
     // (dcut-port-spec.md §2/§4). gpu_ms is the draft forward's own GPU time (run_graph
     // is synchronous and the draft graph is one call), 0 when the backend has no GPU

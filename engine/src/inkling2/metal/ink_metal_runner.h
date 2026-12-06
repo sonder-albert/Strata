@@ -227,6 +227,8 @@ struct InkMetalRunner {
     mtl::Pipeline p_dsp_comb_s1, p_dsp_comb_s2;
     mtl::Pipeline p_dsp_add_bias7, p_dsp_top512, p_dsp_score512_bf16, p_dsp_score512_q8, p_dsp_score512_sk6, p_dsp_score512_red;
     mtl::Pipeline p_dsp_build_meff_q8, p_dsp_meff_argmax_q8, p_dsp_meff_top3_q8, p_dsp_top3_red;
+    mtl::Pipeline p_dsp_meff_gumbelscan_q8;   // INK_DSPARK_SAMPLED=1 dense-row + Gumbel chain scan
+    mtl::Pipeline p_dsp_qsum_red, p_dsp_qnorm_apply;  // sampled-chain softmax stats reduce + q materialize
     // D-cut (INK_SPEC_DCUT=1, spec dcut-port-spec.md): Top-2 chain argmax + margin reduce.
     mtl::Pipeline p_dsp_meff_argmax2_q8, p_dsp_margin2_red;
     mtl::Pipeline p_dsp_meff_top4_q8, p_dsp_beam4_init_s1, p_dsp_mjoint_beam4_bf16, p_dsp_mjoint_beam4_q8;
@@ -276,6 +278,34 @@ struct InkMetalRunner {
     // plen of the request currently occupying each backend slot, fed by the serve
     // layer through dspark_note_plen() before each draft (-1 = unknown/noted nowhere).
     int draft_slot_plen[64] = {};
+
+    // ---- INK_DSPARK_SAMPLED=1 (nongreedy-spec-decoding-spec.md, full Leviathan chain) ----
+    // When set AND the serve layer notes the request as non-greedy + penalty-free
+    // (dspark_note_sampling), dspark_draft_block8 draws each chain step from the drafter
+    // distribution q = softmax(alpha·z) via exact Gumbel-argmax sampling on device
+    // (dspark_meff_gumbelscan_q8) instead of the argmax. alpha = beta / T_draft folds the
+    // CE-rate sharpness power transform into the draft temperature: INK_DSPARK_DRAFT_TEMP
+    // (default: the request temperature noted by the serve layer), INK_DSPARK_DRAFT_BETA
+    // (default 1.0). The dense corrected z rows are materialized into bd_qrows as a scan
+    // side output, read back over UMA after the graph (~800KB x 7 rows, microseconds
+    // against the verify pass's GB-scale stream) and normalized in fp64 on the host into
+    // sampled_qrows — the exact distribution the Gumbel rule implements. Greedy or
+    // penalties requests keep the argmax chain verbatim (one-hot q), and with the env
+    // unset the entire path is cold: no dispatches change, bitwise identical.
+    // Requires use_dspark_meff (the dense corrected row only exists in the M_eff factored
+    // scan); the classic hidden_out path falls back to argmax with a one-time warning.
+    bool use_dspark_sampled = [] {
+        const char* e = std::getenv("INK_DSPARK_SAMPLED");
+        return e && e[0] == '1';
+    }();
+    float draft_note_temp[64] = {};       // request temperature noted per slot (0 = greedy)
+    bool draft_note_sample[64] = {};      // non-greedy && penalty-free note per slot
+    std::mt19937_64 draft_rng;            // independent stream, seeded on first sampled draft
+    bool draft_rng_seeded = false;
+    mtl::Buffer bd_qrows;                 // [7, vn] dense rows: z after scan, normalized q after qnorm_apply
+    mtl::Buffer bd_qn_part, bd_qn_stat;   // scan softmax partials [nparts*2] + per-step stats [7*2]
+    std::vector<float> sampled_qrows;     // host-normalized q rows [7 * vn], valid after a sampled draft
+    int sampled_qrows_n = 0;              // rows valid in sampled_qrows (0 = last draft was argmax)
 
     // Limits & capacities
 int max_slots = 1;
@@ -673,6 +703,9 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         p_dsp_build_meff_q8 = cx->pipeline(lib_dspark, "dspark_build_meff_q8");
         p_dsp_meff_argmax_q8 = cx->pipeline(lib_dspark, "dspark_meff_argmax_q8");
         p_dsp_meff_argmax2_q8 = cx->pipeline(lib_dspark, "dspark_meff_argmax2_q8");
+        p_dsp_meff_gumbelscan_q8 = cx->pipeline(lib_dspark, "dspark_meff_gumbelscan_q8");
+        p_dsp_qsum_red        = cx->pipeline(lib_dspark, "dspark_qsum_reduce");
+        p_dsp_qnorm_apply     = cx->pipeline(lib_dspark, "dspark_qnorm_apply");
         p_dsp_margin2_red    = cx->pipeline(lib_dspark, "dspark_margin2_reduce");
         p_dsp_meff_top8scan_q8 = cx->pipeline(lib_dspark, "dspark_meff_top8scan_q8");
         p_dsp_top8_reduce      = cx->pipeline(lib_dspark, "dspark_top8_reduce");
@@ -1091,6 +1124,13 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             }
             bd_cand_val    = cx->alloc(7ul * 512ul * sizeof(float));
             bd_cand_idx    = cx->alloc(7ul * 512ul * sizeof(int32_t));
+            if (use_dspark_sampled) {
+                // dense corrected z rows for the sampled chain scan; width follows the
+                // backend logits rows (crop width under vocab shortlist, full otherwise).
+                bd_qrows = cx->alloc(7ul * (size_t)vn * sizeof(float));
+                bd_qn_part = cx->alloc(16384ul * 2 * sizeof(float));
+                bd_qn_stat = cx->alloc(7ul * 2 * sizeof(float));
+            }
 
             // Precompute EXACT low-rank M_eff = unembed @ hidden_out.weight [V, 256] as Q8_ROW (~52 MiB, ~12 ms at init)!
             const auto& uti = mod->man.get("model.llm.unembed.weight");
@@ -4765,6 +4805,42 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         bd_tok_chain.as<int32_t>()[0] = anchor_tok;
         std::memset(bd_state.ptr, 0, 256 * sizeof(float));
 
+        // Sampled-chain decision (INK_DSPARK_SAMPLED=1): only when the serve layer noted
+        // this slot's request as non-greedy + penalty-free AND the M_eff factored scan is
+        // live. Everything else keeps the argmax chain verbatim. The draft RNG stream is
+        // independent of the target sampler and reproducible under INK_DSPARK_SAMPLED_SEED.
+        bool sampled_chain = false;
+        float sampled_alpha = 1.0f;
+        if (use_dspark_sampled && slot >= 0 && slot < 64 && draft_note_sample[slot]) {
+            if (use_dspark_meff) {
+                if (!draft_rng_seeded) {
+                    draft_rng_seeded = true;
+                    const char* se = std::getenv("INK_DSPARK_SAMPLED_SEED");
+                    draft_rng.seed(se ? std::strtoull(se, nullptr, 10) : 20261207ULL);
+                }
+                static const float beta = [] {
+                    const char* e = std::getenv("INK_DSPARK_DRAFT_BETA");
+                    return e ? (float)atof(e) : 1.0f;
+                }();
+                static const float temp_ovr = [] {
+                    const char* e = std::getenv("INK_DSPARK_DRAFT_TEMP");
+                    return e ? (float)atof(e) : -1.0f;
+                }();
+                const float td = temp_ovr > 0.0f ? temp_ovr
+                    : (draft_note_temp[slot] > 0.0f ? draft_note_temp[slot] : 1.0f);
+                sampled_alpha = beta / td;
+                sampled_chain = true;
+            } else {
+                static bool sampled_warned = false;
+                if (!sampled_warned) {
+                    sampled_warned = true;
+                    std::fprintf(stderr, "[ink dspark] INK_DSPARK_SAMPLED requires the M_eff chain path "
+                                         "(use_dspark_meff); classic hidden_out path drafts argmax chains "
+                                         "(verify falls back to the exact one-hot rule)\n");
+                }
+            }
+        }
+
         std::vector<mtl::Dispatch> ds;
         ds.reserve(256);
 
@@ -4929,7 +5005,46 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             if (use_dspark_meff) {
                 const size_t boff = (size_t)(s - 1) * (size_t)V * sizeof(float);
                 mtl::Dispatch dm;
-                if (use_draft_top8 && use_dspark_meff) {
+                if (sampled_chain) {
+                    // Sampled chain (INK_DSPARK_SAMPLED=1 + non-greedy penalty-free note):
+                    // dense z rows materialize into bd_qrows as a scan side output and the
+                    // token is the Gumbel-argmax of alpha·z — exact softmax sampling, no
+                    // inverse-CDF cumsum error. The reduce is the same ink_argmax_part_reduce
+                    // the classic scan uses (the partials carry noise-added values; only the
+                    // winning id matters downstream).
+                    const uint64_t step_seed = draft_rng();
+                    dm.p = &p_dsp_meff_gumbelscan_q8;
+                    dm.grid[0] = (uint32_t)nparts_meff; dm.tg[0] = 256;
+                    dm.args = {mtl::Arg::B(b_logits, boff), mtl::Arg::B(bd_meff_sc), mtl::Arg::B(bd_meff_q),
+                               mtl::Arg::B(bd_latent),
+                               mtl::Arg::B(bd_qrows, (size_t)(s - 1) * (size_t)V * sizeof(float)),
+                               mtl::Arg::B(bd_part_val), mtl::Arg::B(bd_part_idx),
+                               mtl::Arg::V(V), mtl::Arg::V(sampled_alpha),
+                               mtl::Arg::V((long long)step_seed),
+                               mtl::Arg::B(bd_qn_part)};
+                    ds.push_back(std::move(dm));
+                    mtl::Dispatch dr;
+                    dr.p = &p_argmax_part; dr.grid[0] = 1; dr.tg[0] = 256;
+                    dr.args = {mtl::Arg::B(bd_part_val), mtl::Arg::B(bd_part_idx),
+                               mtl::Arg::B(bd_tok_chain, (size_t)s * 4), mtl::Arg::V(nparts_meff)};
+                    ds.push_back(std::move(dr));
+                    // q materialization in-graph: merge the scan's softmax partials, then
+                    // rewrite the dense z row in place to normalized q. bd_qrows therefore
+                    // holds exact fp32 q rows when the graph completes — the host readback
+                    // is a plain copy, no host math in the sampling rule.
+                    mtl::Dispatch qs;
+                    qs.p = &p_dsp_qsum_red; qs.grid[0] = 1; qs.tg[0] = 256;
+                    qs.args = {mtl::Arg::B(bd_qn_part),
+                               mtl::Arg::B(bd_qn_stat, (size_t)(s - 1) * 2 * sizeof(float)),
+                               mtl::Arg::V(nparts_meff)};
+                    ds.push_back(std::move(qs));
+                    mtl::Dispatch qa;
+                    qa.p = &p_dsp_qnorm_apply; qa.grid[0] = (uint32_t)((V + 255) / 256); qa.tg[0] = 256;
+                    qa.args = {mtl::Arg::B(bd_qrows, (size_t)(s - 1) * (size_t)V * sizeof(float)),
+                               mtl::Arg::B(bd_qn_stat, (size_t)(s - 1) * 2 * sizeof(float)),
+                               mtl::Arg::V(V), mtl::Arg::V(sampled_alpha)};
+                    ds.push_back(std::move(qa));
+                } else if (use_draft_top8 && use_dspark_meff) {
                     // INK_DRAFT_TOP8_DUMP collection scan: dspark_meff_top8scan_q8 writes the
                     // SAME stride-2 top-2 partials as dspark_meff_argmax2_q8 (bit-identical
                     // scan order and tie-break), plus stride-8 top-8 partials and capped-
@@ -5016,10 +5131,22 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         }
 
         last_draft_gpu_ms = tl_run_graph(ds) * 1e3;
-        if (use_dcut_margins) {
+        if (use_dcut_margins && !sampled_chain) {
             std::memcpy(last_draft_margins, bd_dcut_margin.ptr, 8 * sizeof(float));
         } else {
             std::memset(last_draft_margins, 0, sizeof(last_draft_margins));
+        }
+        // Sampled chain: bd_qrows already holds normalized q rows (scan -> qsum_reduce ->
+        // qnorm_apply all in-graph), so the host side is a plain UMA copy. The rows are the
+        // exact distribution the Gumbel scan implements up to fp32 noise/Z rounding — the
+        // verify's accept scalar and residual read these rows, never a reconstruction.
+        if (sampled_chain) {
+            const int V = vn;
+            sampled_qrows.resize((size_t)n_steps * (size_t)V);
+            std::memcpy(sampled_qrows.data(), bd_qrows.ptr, (size_t)n_steps * (size_t)V * sizeof(float));
+            sampled_qrows_n = n_steps;
+        } else {
+            sampled_qrows_n = 0;
         }
         const int32_t* chain = bd_tok_chain.as<int32_t>();
 
@@ -5031,7 +5158,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         // prefill-less harnesses). ids are ORIGINAL vocab ids (the in-graph vsl remap ran
         // inside the chain dispatch list); probs are softmax over cap*tanh(z/cap) capped
         // logits, exact full-vocab normalization (Z accumulated on GPU in fp32).
-        if (use_draft_top8 && use_dspark_meff) {
+        if (use_draft_top8 && use_dspark_meff && !sampled_chain) {
             const bool vsl_on = vsl.active;
             static FILE* t8fp = [] {
                 const char* p = std::getenv("INK_DRAFT_TOP8_DUMP");

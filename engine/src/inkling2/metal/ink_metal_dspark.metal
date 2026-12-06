@@ -855,6 +855,194 @@ kernel void dspark_meff_argmax_q8(
 }
 
 // ============================================================================
+// 11b. Sampled chain scan (INK_DSPARK_SAMPLED=1, nongreedy-spec-decoding-spec.md):
+//      the same full-vocab M_eff dot scan as dspark_meff_argmax_q8, but instead of the
+//      argmax it writes, per threadgroup:
+//        - the dense corrected logit row z(v) = base(v) + meff(v)·latent into dense_row
+//          (the host normalizes these rows into the q the verify's Leviathan residual
+//          needs — same buffer space as the backend's logits rows, crop rows under vsl)
+//        - partials of argmax_v (alpha*z(v) + G_v), G i.i.d. standard Gumbel from a
+//          counter-based splitmix64 hash keyed by a host-seeded per-step seed.
+//      Gumbel-argmax is mathematically EXACT softmax sampling: argmax_v(alpha z(v) + G_v)
+//      is distributed exactly as softmax(alpha z) for continuous i.i.d. Gumbel noise —
+//      no cumulative-sum fp error anywhere in the sampling rule (unlike inverse-CDF).
+//      The host-side q row reports softmax(alpha z) normalized in fp64, so acceptance
+//      scalars and the residual use the exact distribution the sampler implements up to
+//      fp32 addition rounding in the noise addition itself (~1e-7, the same class as
+//      vLLM/SGLang fp32 samplers; tie-mass-scale deviations only).
+//      alpha = beta / T_draft folds the CE-rate sharpness power transform q ∝ p^beta at
+//      draft temperature T_draft into one scalar: softmax(alpha·z) == softmax(z/T)^beta
+//      normalized.
+//      RNG discipline: the host drives an independent std::mt19937_64 stream (seeded by
+//      INK_DSPARK_SAMPLED_SEED, reproducible), one 64-bit seed per chain step consumed at
+//      dispatch-BUILD time; the kernel expands it positionally, so the GPU needs no RNG
+//      state and the stream never entangles with the target sampler's mt19937_64.
+// ============================================================================
+static inline ulong dsp_splitmix64(ulong x) {
+    x += 0x9E3779B97F4A7C15ul;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ul;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBul;
+    return x ^ (x >> 31);
+}
+static inline float dsp_gumbel(ulong seed, uint v) {
+    const ulong h = dsp_splitmix64(seed ^ dsp_splitmix64((ulong)v + 0x632BE59BD9B4E019ul));
+    // top 53 bits -> (0,1); endpoints can't occur (bit 52..0 all-zero/all-one patterns
+    // hit exactly 0/1 with measure < 2^-53; clamping keeps log finite regardless)
+    float u = (float)(h >> 11) * (1.0f / 9007199254740992.0f);
+    u = clamp(u, 1.0e-7f, 1.0f - 1.0e-7f);
+    return -log(-log(u));
+}
+
+// grid (ceil(V / 32), 1, 1), 256 threads (8 SGs x 4 rows/SG) — same shape/scan order as
+// dspark_meff_argmax_q8 so the dense rows are the very floats the argmax chain compares.
+kernel void dspark_meff_gumbelscan_q8(
+    device const float* base_row [[buffer(0)]],  // [V] for slot s-1
+    device const float* meff_sc  [[buffer(1)]],  // [V]
+    device const char* meff_q    [[buffer(2)]],  // [V, 256]
+    device const float* latent   [[buffer(3)]],  // [256]
+    device float* dense_row      [[buffer(4)]],  // [V] out: corrected z(v)
+    device float* part_v         [[buffer(5)]],  // [ceil(V/32)] noisy argmax partials
+    device int* part_i           [[buffer(6)]],  // [ceil(V/32)]
+    constant int& V              [[buffer(7)]],
+    constant float& alpha        [[buffer(8)]],  // beta / T_draft
+    constant ulong& seed         [[buffer(9)]],  // per-chain-step host seed
+    device float* qn_part        [[buffer(10)]], // [ceil(V/32) * 2] per-TG [sumexp(alpha z, local max), local max]
+    uint tg  [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]]) {
+    threadgroup float4 sh_lat[64];
+    threadgroup float sh_v[8];
+    threadgroup int sh_i[8];
+    threadgroup float sh_se[8];
+    threadgroup float sh_mx[8];
+    if (tid < 64u) sh_lat[tid] = ((device const float4*)latent)[tid];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const uint sg = tid >> 5, lane = tid & 31;
+    const int v0 = int(tg) * 32 + int(sg) * 4;
+    float bv = -1e30f; int bi = 0;
+    if (v0 < V) {
+        const bool h1 = (v0 + 1) < V, h2 = (v0 + 2) < V, h3 = (v0 + 3) < V;
+        const int l0 = int(lane) * 2, l1 = l0 + 1;
+        const float4 x0 = sh_lat[l0], x1 = sh_lat[l1];
+        device const char4* q0 = (device const char4*)(meff_q + (size_t)v0 * 256);
+        device const char4* q1 = (device const char4*)(meff_q + (size_t)(v0 + (h1 ? 1 : 0)) * 256);
+        device const char4* q2 = (device const char4*)(meff_q + (size_t)(v0 + (h2 ? 2 : 0)) * 256);
+        device const char4* q3 = (device const char4*)(meff_q + (size_t)(v0 + (h3 ? 3 : 0)) * 256);
+        float a0 = dot(float4(q0[l0]), x0) + dot(float4(q0[l1]), x1);
+        float a1 = h1 ? (dot(float4(q1[l0]), x0) + dot(float4(q1[l1]), x1)) : 0.0f;
+        float a2 = h2 ? (dot(float4(q2[l0]), x0) + dot(float4(q2[l1]), x1)) : 0.0f;
+        float a3 = h3 ? (dot(float4(q3[l0]), x0) + dot(float4(q3[l1]), x1)) : 0.0f;
+        float z0 = base_row[v0] + simd_sum(a0) * meff_sc[v0];
+        float z1 = h1 ? base_row[v0 + 1] + simd_sum(a1) * meff_sc[v0 + 1] : 0.0f;
+        float z2 = h2 ? base_row[v0 + 2] + simd_sum(a2) * meff_sc[v0 + 2] : 0.0f;
+        float z3 = h3 ? base_row[v0 + 3] + simd_sum(a3) * meff_sc[v0 + 3] : 0.0f;
+        if (lane == 0) {
+            dense_row[v0] = z0;
+            if (h1) dense_row[v0 + 1] = z1;
+            if (h2) dense_row[v0 + 2] = z2;
+            if (h3) dense_row[v0 + 3] = z3;
+            // per-simdgroup softmax accumulators over alpha·z (same rescale pattern as the
+            // top8scan instrumentation, on the SAMPLING-scaled logits): local max first,
+            // then the exp-sum against it. Only valid rows contribute.
+            const float az0 = alpha * z0;
+            const float az1 = h1 ? alpha * z1 : -1e30f;
+            const float az2 = h2 ? alpha * z2 : -1e30f;
+            const float az3 = h3 ? alpha * z3 : -1e30f;
+            float mx = az0;
+            if (h1 && az1 > mx) mx = az1;
+            if (h2 && az2 > mx) mx = az2;
+            if (h3 && az3 > mx) mx = az3;
+            float se = precise::exp(az0 - mx);
+            if (h1) se += precise::exp(az1 - mx);
+            if (h2) se += precise::exp(az2 - mx);
+            if (h3) se += precise::exp(az3 - mx);
+            sh_se[sg] = se;
+            sh_mx[sg] = mx;
+        }
+        bv = alpha * z0 + dsp_gumbel(seed, (uint)v0);
+        bi = v0;
+        if (h1) { const float s1 = alpha * z1 + dsp_gumbel(seed, (uint)(v0 + 1)); if (s1 > bv) { bv = s1; bi = v0 + 1; } }
+        if (h2) { const float s2 = alpha * z2 + dsp_gumbel(seed, (uint)(v0 + 2)); if (s2 > bv) { bv = s2; bi = v0 + 2; } }
+        if (h3) { const float s3 = alpha * z3 + dsp_gumbel(seed, (uint)(v0 + 3)); if (s3 > bv) { bv = s3; bi = v0 + 3; } }
+    }
+    if (lane == 0) { sh_v[sg] = bv; sh_i[sg] = bi; }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0) {
+        float tv = sh_v[0]; int ti = sh_i[0];
+        for (int s = 1; s < 8; ++s)
+            if (sh_v[s] > tv || (sh_v[s] == tv && sh_i[s] < ti)) { tv = sh_v[s]; ti = sh_i[s]; }
+        part_v[tg] = tv; part_i[tg] = ti;
+        // merge the 8 per-simdgroup softmax accumulators with global-max rescale
+        float gmx = -1e30f;
+        for (int s = 0; s < 8; ++s) if (sh_mx[s] > gmx) gmx = sh_mx[s];
+        float se = 0.0f;
+        for (int s = 0; s < 8; ++s) se += sh_se[s] * precise::exp(sh_mx[s] - gmx);
+        qn_part[tg * 2 + 0] = se;
+        qn_part[tg * 2 + 1] = gmx;
+    }
+}
+
+// Sampled-chain softmax stats reduce (INK_DSPARK_SAMPLED): merges the nparts per-TG
+// [sumexp, max] pairs of one chain step into the step's global [Z, gmax] over alpha·z.
+// Same rescaling merge as dspark_top8_reduce; fp32 accumulation across 32-row tiles —
+// the normalization error this introduces is ~1e-6 relative worst-case, the same class
+// as the fp32 sampler noise, and applies identically to every readout of q. 1 TG x 256.
+kernel void dspark_qsum_reduce(
+    device const float* qn_part  [[buffer(0)]],  // [nparts * 2]
+    device float* qn_stat        [[buffer(1)]],  // [2] out: [0]=Z(rescaled to gmax), [1]=gmax
+    constant int& nparts         [[buffer(2)]],
+    uint tid [[thread_index_in_threadgroup]]) {
+    threadgroup float sh_se[256];
+    threadgroup float sh_mx[256];
+    float se = 0.0f;
+    float mx = -1e30f;
+    // two passes in registers: max over this thread's partials, then rescaled sum
+    for (int ppart = int(tid); ppart < nparts; ppart += 256) {
+        const float m = qn_part[ppart * 2 + 1];
+        if (m > mx) mx = m;
+    }
+    sh_mx[tid] = mx;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 128; s > 0; s >>= 1) {
+        if (tid < s && sh_mx[tid + s] > sh_mx[tid]) sh_mx[tid] = sh_mx[tid + s];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    const float gmx = sh_mx[0];
+    for (int ppart = int(tid); ppart < nparts; ppart += 256) {
+        se += qn_part[ppart * 2 + 0] * precise::exp(qn_part[ppart * 2 + 1] - gmx);
+    }
+    sh_se[tid] = se;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 128; s > 0; s >>= 1) {
+        if (tid < s) sh_se[tid] += sh_se[tid + s];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (tid == 0) {
+        qn_stat[0] = sh_se[0];
+        qn_stat[1] = gmx;
+    }
+}
+
+// Sampled-chain q-row materialization: q(v) = exp(alpha·z(v) - gmax) / Z in place over the
+// dense z row the scan wrote. After this kernel the row IS the normalized dense
+// probability row the serve-side Leviathan verify consumes (crop rows under vsl — the
+// same indexing space as the backend's logits rows, per the ABI contract).
+// grid (ceil(V / 256), 1, 1), 256 threads, one vocab entry per thread.
+kernel void dspark_qnorm_apply(
+    device float* dense_row      [[buffer(0)]],  // [V] in: z(v), out: q(v)
+    device const float* qn_stat  [[buffer(1)]],  // [2]: [0]=Z, [1]=gmax
+    constant int& V              [[buffer(2)]],
+    constant float& alpha        [[buffer(3)]],
+    uint tg  [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]]) {
+    const uint v = tg * 256u + tid;
+    if (int(v) >= V) return;
+    const float Z = qn_stat[0];
+    const float gmx = qn_stat[1];
+    dense_row[v] = (Z > 0.0f) ? precise::exp(alpha * dense_row[v] - gmx) / Z : 0.0f;
+}
+
+// ============================================================================
 // 12b. D-cut per-step confidence extraction (spec: docs/inkling-optimization/dcut-port-spec.md)
 //      Identical full-vocab M_eff scan to dspark_meff_argmax_q8, but each partial tracks its
 //      LOCAL Top-2 so the reduce stage can compute the global top1 - top2 margin of every

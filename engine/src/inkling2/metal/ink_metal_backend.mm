@@ -974,6 +974,20 @@ public:
             }
             ++ordinals[slot];
         }
+        // Sampled-chain q row capture: valid only when the runner actually sampled this
+        // chain (sampled_qrows_n > 0); otherwise the slot's rows clear and the verify
+        // falls back to the exact one-hot rule for the argmax chain.
+        if (slot >= 0 && slot < 64) {
+            if (n > 0 && runner_.sampled_qrows_n > 0) {
+                const size_t V = (size_t)runner_.vn;
+                const int rows = std::min(n, runner_.sampled_qrows_n);
+                qrows_slot[slot].assign(runner_.sampled_qrows.begin(),
+                                        runner_.sampled_qrows.begin() + (size_t)rows * V);
+                qrows_nd[slot] = rows;
+            } else {
+                qrows_nd[slot] = 0;
+            }
+        }
         for (int i = 0; i < n; ++i) out_draft_ids[i] = tmp[i];
         return n;
     }
@@ -985,6 +999,29 @@ public:
 
     void dspark_note_plen(int slot, int prompt_len) override {
         if (slot >= 0 && slot < 64) runner_.draft_slot_plen[slot] = prompt_len;
+    }
+
+    // INK_DSPARK_SAMPLED=1 / INK_SPEC_SAMPLED=1 sampled-chain plumbing
+    // (nongreedy-spec-decoding-spec.md). The serve layer notes the sampling intent per
+    // slot before each draft; the runner decides argmax vs Gumbel-sampled at dispatch
+    // build time. q rows are copied into per-slot host storage after each draft so the
+    // merged-verify consumption can read every slot's rows after all drafts ran (the
+    // runner's sampled_qrows scratch belongs to the most recent draft call only).
+    void dspark_note_sampling(int slot, bool greedy, bool penalties, float temperature) override {
+        if (slot < 0 || slot >= 64) return;
+        runner_.draft_note_sample[slot] = !greedy && !penalties;
+        runner_.draft_note_temp[slot] = temperature;
+    }
+    bool dspark_sampled_capable() const noexcept override {
+        return runner_.use_dspark_sampled && runner_.use_dspark_meff;
+    }
+    mutable std::vector<float> qrows_slot[64];
+    mutable int qrows_nd[64] = {};
+    const float* dspark_sampled_row(int slot, int i) const noexcept override {
+        if (slot < 0 || slot >= 64 || i < 0 || i >= qrows_nd[slot]) return nullptr;
+        const size_t V = (size_t)runner_.vn;
+        if (qrows_slot[slot].size() < ((size_t)i + 1) * V) return nullptr;
+        return qrows_slot[slot].data() + (size_t)i * V;
     }
 
     double last_forward_gpu_ms() const override { return runner_.last_gpu_ms; }

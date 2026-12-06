@@ -285,16 +285,39 @@ inline bool finite_logits(const float* lg, int V) noexcept {
 }
 
 // Exact lossless speculative verification sampler for DSpark (Leviathan et al., 2023):
-// Given target logits `lg[0..V-1]` and a deterministic draft token `draft_tok`:
+// Given target logits `lg[0..V-1]` and a draft token `draft_tok`:
 //   - If greedy: picks argmax and accepts iff argmax == draft_tok.
 //   - If non-greedy (temperature > 0 / top_k / min_p / top_p / penalties):
-//     Computes exact target distribution p(x), accepts `draft_tok` with probability p(draft_tok),
-//     else samples from exact residual p(x) / (1 - p(draft_tok)) over x != draft_tok.
-// Marginal distribution of emitted tokens is 100% mathematically identical to sample_logits()!
+//     Two q regimes, unified:
+//       (a) q_row == nullptr — legacy one-hot q (argmax/copy-proposal chains): accepts with
+//           probability p(draft_tok), else samples from the exact residual p(x) over
+//           x != draft_tok. This IS the Leviathan rule for a deterministic proposal:
+//           min(1, p(d)/q(d)) with q(d)=1 reduces to p(d), and max(0, p - q) normalized
+//           is p with d deleted. Bit-for-bit the pre-INK_SPEC_SAMPLED implementation.
+//       (b) q_row != nullptr — full Leviathan rejection sampling for a SAMPLED draft
+//           (nongreedy-spec-decoding-spec.md). q_row[x] is the dense normalized drafter
+//           probability of crop-row x, exactly the distribution the chain token was
+//           sampled from. Accept iff u * q(d) < p(d) (u ~ U(0,1) — including the q(d)=0
+//           contradiction corner, where any positive u cannot satisfy u*0 >= p(d) < 1 and
+//           the token is accepted iff p(d) > 0). On rejection, sample the correction from
+//           the residual r(x) ∝ max(0, p_eff(x) - q(x)) over the effective target support
+//           (p_eff is zero outside its top_k/min_p/top_p truncation, so only q values
+//           inside the support are ever needed — the full dense row is present anyway).
+//           The residual's q is the untruncated dense q by construction; p is the
+//           truncated+renormalized effective distribution, exactly the asymmetry the
+//           math requires. Fallback when the residual mass underflows to <= 0 (possible
+//           only when p_eff is essentially one-hot at d while rejection still fired —
+//           measure-zero fp corner): sample plain p_eff over the kept support. This
+//           corner's mass is bounded by the fp error of p/q (~1e-7 relative), far below
+//           any measurable deviation and identical in kind to every production engine's
+//           fp32 residual.
+// Marginal (and joint, under inverse-CDF coupling) distribution of emitted tokens is
+// mathematically identical to sample_logits() in both regimes.
 inline int32_t verify_draft_logits(
     float* lg, int V, const SampleOpts& s, const std::vector<int32_t>& hist,
     std::mt19937_64& rng, int32_t draft_tok, bool& accepted,
-    const InkVsl* vsl = nullptr) {
+    const InkVsl* vsl = nullptr,
+    const float* q_row = nullptr) {
     // vocab-shortlist mode: rows live in the cropped space, draft_tok arrives as an original token id
     // (the backend-facing drafter contract). Reverse-mapped to its crop row once; an off-list draft
     // token keeps draft_pos -1, so its acceptance probability is exactly 0 and it is always rejected
@@ -360,6 +383,55 @@ inline int32_t verify_draft_logits(
     if (z <= 0.0) return to_orig(idx[0]);
     const double p_draft = (draft_pos >= 0) ? (p[draft_pos] / z) : 0.0;
     std::uniform_real_distribution<double> u01(0.0, 1.0);
+
+    if (q_row != nullptr) {
+        // Full Leviathan. q(d) is read in crop space (draft_tok was unmapped above);
+        // an off-list draft token or an out-of-truncation one has p_draft == 0 exactly
+        // as the one-hot path computes it.
+        const double q_draft = (draft_pos >= 0 && idx[draft_pos] >= 0 && idx[draft_pos] < V)
+            ? static_cast<double>(q_row[idx[draft_pos]]) : 0.0;
+        bool acc = false;
+        if (p_draft > 0.0) {
+            const double u = u01(rng);
+            acc = (u * q_draft < p_draft);
+        }
+        if (acc) {
+            accepted = true;
+            return to_orig(draft_tok);
+        }
+        // Rejected: sample from r(x) ∝ max(0, p_eff(x) - q(x)) over the kept support.
+        double zr = 0.0;
+        for (int i = 0; i < keep; ++i) {
+            const double qv = (idx[i] >= 0 && idx[i] < V) ? static_cast<double>(q_row[idx[i]]) : 0.0;
+            const double rv = p[i] / z - qv;
+            if (rv > 0.0) zr += rv;
+        }
+        if (zr <= 0.0) {
+            // fp-underflow corner (see the header comment): plain p_eff over the support.
+            const double rr = u01(rng) * z;
+            double c = 0.0;
+            int last_valid = idx[0];
+            for (int i = 0; i < keep; ++i) {
+                last_valid = idx[i];
+                c += p[i];
+                if (rr <= c) return to_orig(idx[i]);
+            }
+            return to_orig(last_valid);
+        }
+        const double rr = u01(rng) * zr;
+        double c = 0.0;
+        int last_pos = -1;
+        for (int i = 0; i < keep; ++i) {
+            const double qv = (idx[i] >= 0 && idx[i] < V) ? static_cast<double>(q_row[idx[i]]) : 0.0;
+            const double rv = p[i] / z - qv;
+            if (rv <= 0.0) continue;
+            last_pos = i;
+            c += rv;
+            if (rr <= c) return to_orig(idx[i]);
+        }
+        return to_orig(idx[last_pos >= 0 ? last_pos : 0]);
+    }
+
     if (draft_pos >= 0 && (keep == 1 || u01(rng) < p_draft)) {
         accepted = true;
         return to_orig(draft_tok);
@@ -2202,9 +2274,19 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 std::string rerr;
                 std::vector<float> rlg((size_t)V);
                 if (backend.forward_batch(rb, rlg.data(), nullptr, rerr)) {
-                    int32_t best = 0;
-                    for (int v = 1; v < V; ++v) if (rlg[v] > rlg[best]) best = v;
-                    if (vsl.active) best = vsl.map(best);   // crop-row argmax -> original token id
+                    // The repair forward's logits are the true next-token distribution at
+                    // pos+1 — the continuation MUST be drawn from it with the request's own
+                    // sampling options, not argmaxed. Plain argmax is exact for greedy rows
+                    // (sample_logits greedy branch reduces to the same scan) but was a real
+                    // distribution bias for non-greedy rows: the emitted continuation of a
+                    // partial accept was the mode instead of a sample (pre-existing bug,
+                    // surfaced by the INK_SPEC_SAMPLED audit — penalties rows are excluded
+                    // from merged verify but can reach this path in solo chains).
+                    // sample_logits applies penalties/history identically to the baseline
+                    // sampling path; rq.hist already carries every emitted token including
+                    // the correction, so the penalty view is the correct one.
+                    auto& rrq = reqs[rr.slot];
+                    const int32_t best = sample_logits(rlg.data(), V, rrq.s, rrq.hist, rrq.rng, nullptr, &vsl);
                     rr.out_tok = best;
                     rr.fired = true;
                 } else if (pack_repair) {
@@ -2426,6 +2508,14 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
             const double gov_b0 = now_s();
             const double dcut_draft_t0 = now_s();
             backend.dspark_note_plen(rq.slot, rq.prompt_len);
+            // INK_SPEC_SAMPLED=1 master switch (nongreedy-spec-decoding-spec.md): tells a
+            // sampled-capable backend whether this request's chain should be drawn from q
+            // (non-greedy, no penalties) or stay the argmax chain (greedy or penalties).
+            // Default OFF: unset env sends no note at all, the backend never samples, and
+            // the verify below keeps the legacy one-hot q semantics — bit-identical.
+            static const bool spec_sampled = ink_env_on("INK_SPEC_SAMPLED");
+            if (spec_sampled)
+                backend.dspark_note_sampling(rq.slot, rq.s.greedy(), rq.s.penalties(), rq.s.temperature);
             int nd = backend.dspark_draft(rq.slot, rq.next_tok, rq.cur_pos, max_d, draft_ids, derr);
             // ---- D-cut insertion point (dcut-port-spec.md §3, solo chain only) ----
             // The draft kernel runs a fixed chain regardless (measured draft_ms already sunk),
@@ -2541,7 +2631,8 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                         draft_ok = (i < nd) && (tok == draft_ids[i]);
                     } else {
                         tok = (i < nd)
-                            ? verify_draft_logits(lg, V, rq.s, rq.hist, rq.rng, draft_ids[i], draft_ok, &vsl)
+                            ? verify_draft_logits(lg, V, rq.s, rq.hist, rq.rng, draft_ids[i], draft_ok, &vsl,
+                                                  spec_sampled ? backend.dspark_sampled_row(rq.slot, i) : nullptr)
                             : sample_logits(lg, V, rq.s, rq.hist, rq.rng, nullptr, &vsl);
                     }
                     rq.hist.push_back(tok);
@@ -2707,6 +2798,9 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         int nd_all[64];
         int n_spec = 0;
         int mv_row_count = 0;
+        // INK_SPEC_SAMPLED=1 master switch for the merged-verify path: admits non-greedy
+        // penalty-free slots when the backend is sampled-capable (see compose_verify_rows).
+        static const bool mv_spec_sampled = ink_env_on("INK_SPEC_SAMPLED");
         int fg_probe_base[64];    // batch row index of this slot's first probe row (-1: none)
         int fg_n_probe_rows = 0;  // total probe rows appended at batch tail this pass
         int mv_n_pf = 0;                       // prefilling slots counted at composition time
@@ -2813,7 +2907,17 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                     if (!rq.active) continue;
                     if (rq.prefill_pos < rq.prompt_len) continue;  // still reading its prompt
                     if (rq.cur_pos + 8 >= eff_max_ctx) continue;
-                    if (!rq.s.greedy() || rq.s.penalties()) continue;
+                    // INK_SPEC_SAMPLED=1: non-greedy penalty-free requests join merged verify
+                    // when the backend can produce sampled chains + dense q rows (full
+                    // Leviathan). Penalties stay excluded in every configuration — the
+                    // verify walk is exact for them in principle, but the merged batch
+                    // proves rows jointly and penalties break per-row independence only
+                    // through the sampling side, which IS handled row-serially; the
+                    // exclusion is the conservative production choice (exllamav3 lesson)
+                    // and matches the pre-INK_SPEC_SAMPLED gate bit-for-bit when unset.
+                    const bool chain_ok = rq.s.greedy() ||
+                        (mv_spec_sampled && !rq.s.penalties() && backend.dspark_sampled_capable());
+                    if (!chain_ok || rq.s.penalties()) continue;
                     if (rq.max_new - rq.generated - 1 < 1) continue;
                     spec_slots.push_back(s);
                 }
@@ -2864,6 +2968,8 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                     if (max_d < 1) continue;
                     std::string derr;
                     backend.dspark_note_plen(rq.slot, rq.prompt_len);
+                    if (mv_spec_sampled)
+                        backend.dspark_note_sampling(rq.slot, rq.s.greedy(), rq.s.penalties(), rq.s.temperature);
                     int nd = backend.dspark_draft(rq.slot, rq.next_tok, rq.cur_pos, max_d, draft_ids_all[s], derr);
                     if (nd > 0) { nd_all[s] = nd; ++n_spec; backend.snapshot_slot(rq.slot); }
                 }
@@ -3122,7 +3228,8 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                                 draft_ok = (i < nd) && (tok == draft_ids_all[s][i]);
                             } else {
                                 tok = (i < nd)
-                                    ? verify_draft_logits(lg, V, rq.s, rq.hist, rq.rng, draft_ids_all[s][i], draft_ok, &vsl)
+                                    ? verify_draft_logits(lg, V, rq.s, rq.hist, rq.rng, draft_ids_all[s][i], draft_ok, &vsl,
+                                                          mv_spec_sampled ? backend.dspark_sampled_row(rq.slot, i) : nullptr)
                                     : sample_logits(lg, V, rq.s, rq.hist, rq.rng, nullptr, &vsl);
                             }
                             if (verrow_log) {

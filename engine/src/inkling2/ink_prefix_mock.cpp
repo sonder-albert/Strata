@@ -191,6 +191,39 @@ public:
     bool dspark_enabled() const { return std::getenv("INK_TEST_DSPARK") != nullptr; }
     bool dspark_ready() const override { return dspark_enabled(); }
     ink2::InkBackend::DraftFeedback dcut_fb[2];
+    // ---- INK_TEST_DSPARK_SAMPLED=1: deterministic pseudo-random sampled drafting ----
+    // Mirrors the metal backend's INK_DSPARK_SAMPLED contract so the serve-side full
+    // Leviathan verify (q rows, accept u*q(d)<p(d), residual correction) is exercisable
+    // on CPU. The chain is deterministic given the committed prefix (hash-driven inverse
+    // CDF, no RNG state) so tests stay byte-reproducible per configuration; distribution
+    // correctness of the Leviathan math itself is the Monte Carlo harness's job, this
+    // mock only has to produce a NON-degenerate q (mass split between the hot token and
+    // its neighbours) so real rejections and corrections fire. q rows live in the same
+    // indexing space as the mock's logits rows (crop rows under INK_TEST_VSL).
+    bool note_greedy[2] = {true, true};
+    bool note_pen[2] = {};
+    float note_temp[2] = {};
+    std::vector<float> qrows[2];   // [nd * width] normalized q rows of the last sampled draft
+    int qrows_nd[2] = {};
+    static bool sampled_enabled() { return std::getenv("INK_TEST_DSPARK_SAMPLED") != nullptr; }
+    bool dspark_sampled_capable() const noexcept override { return sampled_enabled(); }
+    void dspark_note_sampling(int slot, bool greedy, bool penalties, float temperature) override {
+        if (slot < 0 || slot >= 2) return;
+        note_greedy[slot] = greedy;
+        note_pen[slot] = penalties;
+        note_temp[slot] = temperature;
+    }
+    const float* dspark_sampled_row(int slot, int i) const noexcept override {
+        if (slot < 0 || slot >= 2 || i < 0 || i >= qrows_nd[slot]) return nullptr;
+        if (qrows[slot].size() < (size_t)(i + 1) * (size_t)width()) return nullptr;
+        return qrows[slot].data() + (size_t)i * (size_t)width();
+    }
+    static uint64_t hash64(uint64_t x) {
+        x += 0x9E3779B97F4A7C15ull;
+        x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+        x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+        return x ^ (x >> 31);
+    }
     int dspark_draft(int slot, int32_t anchor_tok, int anchor_pos, int max_draft,
                      int32_t* out, std::string&) override {
         if (!dspark_enabled()) return 0;
@@ -198,9 +231,38 @@ public:
         if (ink2::tl::on()) ink2::tl::open(tlf, "mock_draft", max_draft, 0);
         ink2::tl::TlGuard tlg(tlf);
         uint64_t r = recurrent[slot];
+        const bool sampled = sampled_enabled() && !note_greedy[slot] && !note_pen[slot];
+        const int W = width();
+        if (sampled) {
+            qrows[slot].assign((size_t)max_draft * (size_t)W, 0.0f);
+            qrows_nd[slot] = max_draft;
+        } else {
+            qrows_nd[slot] = 0;
+        }
         for (int i = 0; i < max_draft; ++i) {
             r = r * 131 + (i == 0 ? anchor_tok : out[i - 1]);
-            out[i] = predict(r);
+            const int32_t hot_orig = predict(r);
+            int32_t pick = hot_orig;
+            if (sampled) {
+                // q: 0.65 on the hot token, 0.25/0.08/0.02 spread over the next three crop
+                // rows (wrapped), normalized exactly. Inverse-CDF with a hash of the chain
+                // state — deterministic per (prefix, step), diverges from the argmax chain
+                // often enough to fire real rejections in the verify walk.
+                const int32_t hot_row = vsl.active ? vsl.unmap(hot_orig) : hot_orig;
+                const int32_t base_row = hot_row < 0 ? 0 : hot_row;
+                float* qr = qrows[slot].data() + (size_t)i * (size_t)W;
+                double mass[4] = {0.65, 0.25, 0.08, 0.02};
+                for (int k = 0; k < 4; ++k) qr[(base_row + k) % W] = (float)mass[k];
+                const double u = (double)(hash64(r ^ ((uint64_t)i << 32)) >> 11) * (1.0 / 9007199254740992.0);
+                double c = 0.0;
+                int pick_row = base_row;
+                for (int v = 0; v < W; ++v) {
+                    c += qr[v];
+                    if (u <= c) { pick_row = v; break; }
+                }
+                pick = vsl.active ? vsl.map(pick_row) : pick_row;
+            }
+            out[i] = pick;
             // Deterministic per-step margins for the D-cut harness: spread around the
             // sigmoid midpoint (mu=13) so chain content moves the chosen depth. Steps
             // hash the running recurrent state; values cover both tails of the fit.

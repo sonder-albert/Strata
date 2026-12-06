@@ -9846,3 +9846,18 @@ stage-2 预设计的完整实现,v6 判决落地当天即可点火。**leader �
 - H5 gsm8k strict **0.94 PASS**(≥0.93);H4 ifeval strict **29.1% FAIL**(门 30%,差 0.9pp,n=529/541 覆盖 98%——缺口 12 行为 timecap 截断);H6 loopstress **1/24(span32x3)FAIL**(run14 是 0/24,轻微回退)。
 - **ifeval cap 事故处置记录**:acceptance dropfile 里 ifeval cap_min=150 是笔误(run14 实需 224min),leader 提前布置 01h 续跑 dropfile(cap 300 + --resume)在原腿超时后自动插队,2.3 分钟完成剩余 12 行——判决链零返工。教训:cap_min 应随实测历史自动校准,手改队列文件对 running orchestrator 内存无效(已固化的运维事实)。
 - math500 腿 02:19 起跑(cap 400min),H1/H2/H2b/H2c/H3 全部取决于它——verdict ETA ~03:45-04:00。watcher/mainstream 链就位。若 H1+H2+H2c 过:mainstream 套件自动入队,H4/H6 两个边际 FAIL 按预注册树语义复核(原树文本是 H1+H2+H2c 决定挑战资格,H4/H5/H6 是"remaining gates before release decision"——若 H4/H6 FAIL,挑战成功但释放被否决,判决语义届时在 verdict 报告中写清楚)。
+
+## 2026-12-07 04:55 — 非贪心投机解码完整 Leviathan 实现落地(Ampere,leader 复核通过)
+
+**实现范围**(默认 OFF;`INK_SPEC_SAMPLED=1` serve 门 + `INK_DSPARK_SAMPLED=1` backend 门同开才激活):
+- serve:`verify_draft_logits` 增加 dense-q 通道——accept `u·q(d)<p(d)`,拒绝后残余 `max(0,p_eff-q)` 采样;`q_row=nullptr` 时保留旧 one-hot 精确特例,greedy/copy-prop 路径逐位不变。merged verify 门控放开到 non-greedy+penalty-free+sampled-capable;penalties 任何配置都继续排除。修复一个独立真实 bug:solo 非贪心 partial-accept repair continuation 原先用 argmax,现改 `sample_logits` 精确采样。
+- Metal:`dspark_meff_gumbelscan_q8` 全词表扫描 + `dspark_qsum_reduce` + `dspark_qnorm_apply` 图内 q 物化;Gumbel-argmax 等价精确 softmax 采样,避免 inverse-CDF cumsum 误差。q 行进 UMA readback,verify 不再重构。旋钮:`INK_DSPARK_DRAFT_TEMP`(默认请求温度)、`INK_DSPARK_DRAFT_BETA`(默认 1.0,CE-rate sharpness power 折叠进 alpha=β/T)、`INK_DSPARK_SAMPLED_SEED`。
+- mock:`INK_TEST_DSPARK_SAMPLED` 确定性 hash 伪随机 drafter,CPU 可演练 q 行、拒绝、rollback、repair。
+
+**验证证据**(leader 独立重跑):Monte Carlo `MONTECARLO PASS`——S1-S6 场景 L1(p) 收敛、theory telescoping ≤1.51e-08、two-position joint PASS;mock 回归 **104/104 PASS**(新增 gate 开/关、penalties 排除、复现性、solo、静态接线);serve `ninja` 编译 PASS;Metal shader 随 build 嵌入编译 PASS;`git diff --check` clean。
+
+**边界与下一步**(生产开启前必须执行):
+1. penalties merged 路径仍排除;copy-prop/fused tree 仍 greedy-only;classic 非 meff drafter 回退 argmax。
+2. `INK_DRAFT_TOP8_DUMP` 与 sampled 同开时跳过 dump(防仪表污染判决)。
+3. **D-cut 交互未解决**:sampled 链不写 margins,全零 margin 会误导 dcut 置信度;生产组合前必须先跑接受率网格+dcut 适配。
+4. GPU 空档且 eval 链空闲后:真机 A/B `T∈{0.6,0.75,0.9} × {sampled,greedy,off}`,指标接受率/tok/s/draft+verify 成本;随后 β sharpness 校准(CE-rate 文献 2612.04869)。不得在 eval 中途替换运行中的 serve。

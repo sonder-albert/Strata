@@ -2706,5 +2706,147 @@ class PrefillKVMode(unittest.TestCase):
         self.assertNotIn("dsp_ctx", emit)
 
 
+
+class SampledSpec(unittest.TestCase):
+    """INK_SPEC_SAMPLED=1 + INK_TEST_DSPARK_SAMPLED=1: non-greedy speculative decoding
+    through the full Leviathan verify (nongreedy-spec-decoding-spec.md).
+
+    The mock's sampled drafter emits a deterministic pseudo-random chain from a spread q
+    (0.65/0.25/0.08/0.02 over four rows) while the mock target's ±10 logits are
+    near-one-hot, so rejections fire constantly and every machinery path — q-row accept
+    test, residual correction, partial-accept rollback, dsp_ctx repair — is exercised on
+    CPU. Streams are reproducible by construction (hash-driven drafter, seeded verify
+    walk) but intentionally NOT compared across spec-on/off configurations: correct
+    non-greedy speculation changes RNG consumption, so distribution equivalence is the
+    Monte Carlo harness's job (test_spec_verify_montecarlo.py). What this suite pins is
+    integration correctness: the gate opens exactly for non-greedy penalty-free slots,
+    the emission protocol stays well-formed, and reruns are byte-identical."""
+
+    SHORT = list(range(30, 50))
+
+    def _drive_merged(self, env_extra, temp="temperature=0.8 seed=1", n=16):
+        """Two decoding slots at temp>0; returns (slot1 tokens, drafts counters or None).
+
+        Write-and-close driving: both BGEN lines go in one write and stdin closes right
+        after (the engine serves in-flight requests to completion on stdin EOF — verified
+        behavior), then stdout is read to EOF. Incremental select+readline driving is NOT
+        used anywhere in this class: Python's buffered stdout object holds drained pipe
+        bytes select() can no longer see, which silently truncates the observed stream and
+        fakes an engine wedge (2026-12-07 flake hunt)."""
+        e = Engine(dspark=True, env_extra=env_extra)
+        try:
+            payload = ("BGEN 0 %d %s " % (n, temp) + ",".join(map(str, self.SHORT)) + "\n"
+                       + "BGEN 1 %d %s " % (n, temp) + ",".join(map(str, self.SHORT)) + "\n")
+            e.p.stdin.write(payload)
+            e.p.stdin.close()
+            out = e.p.stdout.read()
+            e.p.wait(timeout=15)
+            e.p.stdout.close()
+            toks, drafts = [], None
+            admission_done = False
+            for line in out.splitlines():
+                if line.startswith("BT 1 "):
+                    toks.append(int(line.split()[2]))
+                elif line.startswith("T ") and not admission_done:
+                    toks.append(int(line.split()[1]))
+                    admission_done = True
+                elif line.startswith("BDONE 1 "):
+                    m = __import__('re').search(r'drafts=(\d+):(\d+)', line)
+                    if m:
+                        drafts = (int(m.group(1)), int(m.group(2)))
+            return toks, drafts
+        finally:
+            if e.p.poll() is None:
+                e.p.kill()
+                e.p.wait()
+
+    def test_merged_verify_admits_nongreedy_when_sampled(self):
+        """The decisive gate test: INK_SPEC_SAMPLED=1 + a sampled-capable backend must
+        produce real draft acceptances for temp>0 slots in the merged verify — the
+        pre-existing gate excluded them entirely (drafts offered == 0)."""
+        env = dict(INK_SPEC_SAMPLED="1", INK_TEST_DSPARK_SAMPLED="1", INK_TEST_CAND="1")
+        toks, drafts = self._drive_merged(env)
+        self.assertIsNotNone(drafts, "BDONE carried no drafts counter")
+        self.assertGreater(drafts[0], 0, "non-greedy slot was never drafted — merged gate did not open")
+        self.assertGreater(len(toks), 0)
+
+    def test_merged_verify_still_excludes_nongreedy_without_flag(self):
+        """Default OFF contract: without INK_SPEC_SAMPLED the merged gate must keep the
+        legacy exclusion bit-for-bit even when the backend could sample."""
+        env = dict(INK_TEST_DSPARK_SAMPLED="1", INK_TEST_CAND="1")
+        toks, drafts = self._drive_merged(env)
+        self.assertGreater(len(toks), 0)
+        if drafts is not None:
+            self.assertEqual(drafts[0], 0, "non-greedy slot drafted without INK_SPEC_SAMPLED")
+
+    def test_merged_verify_penalties_stay_excluded_with_flag(self):
+        """Penalties requests must never join non-greedy merged speculation (the spec's
+        exllamav3-independence exclusion), even with every sampled flag set."""
+        env = dict(INK_SPEC_SAMPLED="1", INK_TEST_DSPARK_SAMPLED="1", INK_TEST_CAND="1")
+        toks, drafts = self._drive_merged(env, temp="temperature=0.8 seed=1 penalty_repeat=1.1")
+        self.assertGreater(len(toks), 0)
+        if drafts is not None:
+            self.assertEqual(drafts[0], 0, "penalties slot joined merged speculation")
+
+    def test_sampled_merged_run_is_reproducible(self):
+        """Same seed + same configuration -> byte-identical streams across two fresh
+        engines. The verify walk's RNG is the per-request seeded stream; the mock drafter
+        is hash-deterministic, so any divergence is a real nondeterminism bug."""
+        env = dict(INK_SPEC_SAMPLED="1", INK_TEST_DSPARK_SAMPLED="1", INK_TEST_CAND="1")
+        toks1, _ = self._drive_merged(env)
+        toks2, _ = self._drive_merged(env)
+        self.assertGreater(len(toks1), 0)
+        self.assertEqual(toks1, toks2)
+
+    def test_solo_sampled_chain_completes_and_reproduces(self):
+        """Solo (single-slot) non-greedy chain speculation: the request completes through
+        the sampled verify path (draft counters nonzero when drafting ran) and the stream
+        is reproducible. Uses GENERATE+BT so drafts counters are observable."""
+        env = dict(INK_SPEC_SAMPLED="1", INK_TEST_DSPARK_SAMPLED="1")
+        def drive():
+            e = Engine(dspark=True, env_extra=env)
+            try:
+                e.p.stdin.write("GENERATE s1 24 temperature=0.8 seed=3 " + ",".join(map(str, self.SHORT)) + "\n")
+                e.p.stdin.close()   # write-and-close: see _drive_merged's comment
+                out = e.p.stdout.read()
+                e.p.wait(timeout=15)
+                e.p.stdout.close()
+                toks, done = [], None
+                for line in out.splitlines():
+                    if line.startswith("T s1 "):
+                        toks.append(int(line.split()[2]))
+                    elif line.startswith("DONE s1"):
+                        done = line.strip()
+                return toks, done
+            finally:
+                if e.p.poll() is None:
+                    e.p.kill()
+                    e.p.wait()
+        toks1, done1 = drive()
+        toks2, done2 = drive()
+        self.assertIsNotNone(done1, "sampled solo request never finished")
+        self.assertEqual(len(toks1), 24, "solo sampled stream truncated")
+        self.assertEqual(toks1, toks2, "solo sampled stream not reproducible")
+
+    def test_metal_sampled_wiring_static(self):
+        """GPU-free static contract: the sampled chain scan dispatches are wired into the
+        real runner — dense-row Gumbel scan + softmax stats reduce + in-graph q
+        materialize, all inside the chain loop, gated by the env and the note."""
+        root = pathlib.Path(__file__).resolve().parent
+        runner = (root / "metal" / "ink_metal_runner.h").read_text()
+        for token in ("INK_DSPARK_SAMPLED", "INK_DSPARK_DRAFT_TEMP", "INK_DSPARK_DRAFT_BETA",
+                      "INK_DSPARK_SAMPLED_SEED", "dspark_meff_gumbelscan_q8",
+                      "dspark_qsum_reduce", "dspark_qnorm_apply", "bd_qrows",
+                      "draft_note_sample", "sampled_qrows"):
+            self.assertIn(token, runner)
+        msl = (root / "metal" / "ink_metal_dspark.metal").read_text()
+        for token in ("kernel void dspark_meff_gumbelscan_q8", "dsp_splitmix64",
+                      "kernel void dspark_qsum_reduce", "kernel void dspark_qnorm_apply"):
+            self.assertIn(token, msl)
+        backend = (root / "metal" / "ink_metal_backend.mm").read_text()
+        for token in ("dspark_note_sampling", "dspark_sampled_capable", "dspark_sampled_row"):
+            self.assertIn(token, backend)
+
+
 if __name__ == "__main__":
     unittest.main()
