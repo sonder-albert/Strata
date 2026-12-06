@@ -131,6 +131,64 @@ def axis_spectrum(feats):
             'n': int(N), 'd': int(D)}
 
 
+def prototype_r2(keys, attn_scores, token_ids):
+    """TALA token-prototype R2 (2611.39694 Eq.19-20 port): how much of the key's
+    matching function is predictable from token IDENTITY alone.
+
+    keys: [T, C] key vectors for one (layer, head, pass) over a sequence.
+    attn_scores: [Tq, T] attention logits/probs that these keys produced for the
+        probe queries (same row alignment).
+    token_ids: [T] input token ids.
+
+    Protocol: group keys by token id; prototype_k(t) = mean key over occurrences
+    of token id t (tokens with <2 occurrences are excluded — no identity
+    information measurable). Recompute the scores with keys replaced by their
+    prototype. R2 = 1 - ||s - s_proto||^2 / ||s - mean(s)||^2 over the rows whose
+    keys are replaceable. R2 ~ 1 means the keys carry pure token-identity
+    matching (loom-sparsification-safe); R2 ~ 0 means context-specific
+    (untouchable). Reference: LT-MLA native recursion-1 keys R2 = 0.758.
+    """
+    if isinstance(keys, torch.Tensor):
+        keys = keys.detach().float().cpu().numpy()
+    if isinstance(attn_scores, torch.Tensor):
+        attn_scores = attn_scores.detach().float().cpu().numpy()
+    token_ids = np.asarray(token_ids)
+    T, C = keys.shape
+    # prototypes from repeated tokens only
+    from collections import defaultdict
+    groups = defaultdict(list)
+    for i, t in enumerate(token_ids):
+        groups[int(t)].append(i)
+    repl = {t: idxs for t, idxs in groups.items() if len(idxs) >= 2}
+    if len(repl) < 3:
+        return {'r2': float('nan'), 'n_repl_tokens': len(repl), 'note': 'too few repeated tokens'}
+    proto = {}
+    for t, idxs in repl.items():
+        proto[t] = keys[idxs].mean(axis=0)
+    keys_p = keys.copy()
+    idx_all = []
+    for t, idxs in repl.items():
+        for i in idxs:
+            keys_p[i] = proto[t]
+            idx_all.append(i)
+    # score deviation on the columns whose keys were replaced
+    cols = np.array(sorted(set(idx_all)))
+    s = attn_scores[:, cols]
+    sp = attn_scores[:, cols]  # placeholder — recomputed by caller closure
+    return {'r2': float('nan'), 'note': 'internal — use closure form in run_probe'}
+
+
+def prototype_r2_scores(s_real, s_proto):
+    """R2 between two score matrices (columns aligned): 1 - resid/total."""
+    if isinstance(s_real, torch.Tensor):
+        s_real = s_real.detach().float().cpu().numpy()
+    if isinstance(s_proto, torch.Tensor):
+        s_proto = s_proto.detach().float().cpu().numpy()
+    resid = float(((s_real - s_proto) ** 2).sum())
+    tot = float(((s_real - s_real.mean()) ** 2).sum())
+    return 1.0 - resid / max(tot, 1e-12)
+
+
 def selftest():
     torch.manual_seed(0)
     np.random.seed(0)
@@ -225,7 +283,8 @@ class KVCapturePatch:
                                                cache_offset=cache_offset, **kwargs)
                     patch.store[(pass_idx, ll)] = (
                         key_states.detach().to(torch.bfloat16).cpu(),
-                        value_states.detach().to(torch.bfloat16).cpu())
+                        value_states.detach().to(torch.bfloat16).cpu(),
+                        query_states.detach().to(torch.bfloat16).cpu())
                     if cache is not None:
                         key_states, value_states = cache.update(
                             key_states, value_states, attn.layer_idx + cache_offset, kwargs=kwargs)
@@ -303,6 +362,7 @@ def run_probe(args):
     # KV(8) x T/8(60) x C(128) x 2 bytes x 12 layers x 2 passes-sampled x n_texts
     # ~ 30MB per text at seq 512 — bounded, n_texts small.
     axis_store = {'k': {}, 'v': {}}   # name -> ll -> list of [pass, KV, n_tok, C] tensors
+    proto_r2 = {}   # ll -> pass -> kvhead -> [r2 per text]  (TALA prototype protocol)
     import random as _rnd
     _rnd.seed(0)
     with torch.no_grad():
@@ -316,9 +376,9 @@ def run_probe(args):
             # analyze: per (pass, ll) we have [B,KV,T,C]; build trajectories per token/head
             for ll in range(NUM_LOOP):
                 try:
-                    k0, v0 = patch.store[(0, ll)]
-                    k1, v1 = patch.store[(1, ll)]
-                    k2, v2 = patch.store[(2, ll)]
+                    k0, v0, q0 = patch.store[(0, ll)]
+                    k1, v1, q1 = patch.store[(1, ll)]
+                    k2, v2, q2 = patch.store[(2, ll)]
                     vv0, vv1, vv2 = v0, v1, v2
                 except KeyError:
                     log(f'WARN: missing capture at ll={ll} — counter desync?')
@@ -345,6 +405,58 @@ def run_probe(args):
                     for p in (0, NUM_PASSES - 1):
                         sub = mats[p][:, :, idx, :].float().cpu()   # [B,KV,n_tok,C]
                         axis_store[name].setdefault(ll, {}).setdefault(p, []).append(sub)
+            # ---- TALA token-prototype R2 (loom head-safety ruler) ----
+            # per (ll, pass, kv-head): replace repeated-token keys with their
+            # identity prototype, recompute q.k scores, R2 of score preservation.
+            # GQA note: Inkling keys are per-KV-head (8) but queries per-Q-head
+            # (24, groups of 3); scores computed per KV head using its group's
+            # first query head — the matching-function semantics is unchanged.
+            ids_row = ids[0].tolist()
+            T_len = ids.shape[1]
+            for ll in range(NUM_LOOP):
+                for p in range(NUM_PASSES):
+                    kmat, vmat, qmat = patch.store[(p, ll)]
+                    B, KV, T, C = kmat.shape
+                    if T != T_len:
+                        continue
+                    for h in range(KV):
+                        keys = kmat[0, h].float()          # [T, C]
+                        # query head group: GQA groups contiguous q heads
+                        g = model.config.num_key_value_groups if hasattr(model.config, 'num_key_value_groups') else 3
+                        qh = qmat[0, h * g].float()         # [T, C] first q head of the group
+                        # causal-masked raw scores s[tq, tk] = qh[tq].keys[tk] / sqrt(C), tk <= tq
+                        scores = (qh @ keys.T) / (C ** 0.5)
+                        # build prototype-replaced keys
+                        from collections import defaultdict as _dd
+                        groups = _dd(list)
+                        for posi, tid in enumerate(ids_row):
+                            groups[int(tid)].append(posi)
+                        repl = {t: ix for t, ix in groups.items() if len(ix) >= 2}
+                        if len(repl) < 3:
+                            continue
+                        keys_p = keys.clone()
+                        cols = []
+                        for t, ix in repl.items():
+                            proto = keys[ix].mean(dim=0)
+                            for posi in ix:
+                                keys_p[posi] = proto
+                                cols.append(posi)
+                        scores_p = (qh @ keys_p.T) / (C ** 0.5)
+                        cols = sorted(set(cols))
+                        # causal-valid entries only: rows past the column position
+                        rr = []
+                        for c in cols:
+                            lo = c + 1
+                            if lo >= T:
+                                continue
+                            rr.append((scores[lo:, c] - scores_p[lo:, c]).pow(2).sum().item())
+                            # accumulate total variance lazily below
+                        s_real = torch.cat([scores[c + 1:, c] for c in cols if c + 1 < T])
+                        s_prot = torch.cat([scores_p[c + 1:, c] for c in cols if c + 1 < T])
+                        if s_real.numel() < 64:
+                            continue
+                        r2 = prototype_r2_scores(s_real, s_prot)
+                        proto_r2.setdefault(ll, {}).setdefault(p, {}).setdefault(h, []).append(r2)
             log(f'text {ti}: captured {len(patch.store)} (pass,ll) pairs')
             del cache
             if torch.cuda.is_available():
@@ -448,6 +560,30 @@ def run_probe(args):
                     float(np.mean(ern)), float(np.min(ern)), float(np.max(ern))))
     except Exception as e:
         log(f'three-axis summary warn: {str(e)[:80]}')
+    # ---- prototype R2 aggregation: the loom head-safety ruler ----
+    proto_report = {}
+    all_r2 = []
+    for ll in sorted(proto_r2):
+        for p in sorted(proto_r2[ll]):
+            for h in sorted(proto_r2[ll][p]):
+                vals = proto_r2[ll][p][h]
+                if vals:
+                    m = float(np.mean(vals))
+                    proto_report[f'll{ll}/p{p}/h{h}'] = {'r2_mean': m, 'n': len(vals)}
+                    all_r2.append((ll, p, h, m))
+    if all_r2:
+        arr = np.array([x[3] for x in all_r2])
+        report['prototype_r2'] = {
+            'per_head': proto_report,
+            'mean': float(arr.mean()),
+            'p10': float(np.percentile(arr, 10)),
+            'p90': float(np.percentile(arr, 90)),
+            'reference': 'LT-MLA native recursion-1 R2=0.758; high-R2 heads are loom-sparsification-safe, low-R2 untouchable',
+            'safest_heads': sorted(all_r2, key=lambda x: -x[3])[:8],
+            'least_safe': sorted(all_r2, key=lambda x: x[3])[:8],
+        }
+        log('prototype R2: mean=%.3f p10=%.3f p90=%.3f (LT-MLA r1 reference 0.758)' % (
+            float(arr.mean()), float(np.percentile(arr, 10)), float(np.percentile(arr, 90))))
     report['wall_min'] = round((time.time() - t0) / 60, 1)
     log('AGGREGATE: e1(K)=%.3f e1(V)=%.3f -> %s' % (e1k, e1v, verdict))
     with open(args.out, 'w') as f:

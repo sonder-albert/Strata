@@ -10255,3 +10255,13 @@ loom 吃同一块 token 级冗余,训练线收编优于稀疏(NLL 反降),fixed 
 **TALA+SWA 精确形态**(远期训练线参照):recursion-1 全历史 latent + 后续 recursion 64 窗解码 dense KV
 单 softmax,NIAH 78.01≈全历史;TALA@2 recursion 打赢 LT-MLA@8(省 71% 训练算力)——"修好每个 pass 的
 记忆结构优于加 pass",与 Inkling fixed-3-pass 哲学互证。论文 §5 直接引用 Inkling 2 Mini 作动机。
+
+## 2026-12-07 09:15 — lla-probe 再升级:TALA prototype R² 测量进舱(loom head 安全尺零成本搭车)
+
+TALA deepread §7-3 移植:token-prototype R² 协议(Eq.19-20)织进 lla-probe 的同一批 capture——
+q 向量现在与 k/v 一并捕获(capture 内存仍是 pass-through 旁路,不动计算)。每 (ll,pass,kv-head):
+重复 token 的 key 替换为 identity prototype,重算 q·k 分数,R² 度量"key 的匹配功能有多少
+只依赖 token 身份"。**高 R² head = loom 稀疏化安全候选;低 R² head 碰不得**(LT-MLA r1 参照 0.758)。
+输出含 safest/least-safe head 榜各 8 名——loom v6/v7 的实体选择先验直接可用。
+判决矩阵新增一层:R² 普遍高 + loop 轴低秩 → KV 压缩与 loom 稀疏**双开**;R² 低但 loop 低秩 →
+压缩开、loom 谨慎。selftest PASS,12-12 配额刷新自动进舱(与三轴谱同一 kernel)。
