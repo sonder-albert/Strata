@@ -9870,3 +9870,9 @@ stage-2 预设计的完整实现,v6 判决落地当天即可点火。**leader �
 1. **headaxis 定位收紧**:head 间交互不新;Loom 已写 naive exact vertical attention 但未训 exact 对照、无 top-N/hard selection。dense/free headattn 只是必要对照与机制下界;**主新颖点必须是 top-N exact-entity depth/head routing + looped-pass registry + post-hoc zero-gated adapter**。预注册新增§十,禁止把 STE/Gumbel 写成架构创新。
 2. **推理系统 12 月增量**:无论文推翻当前路线。新增 ADAPT:TVP(2611.00588,未来 draft 训练目标)、TableTune(2610.38968,实测 batch×depth cost table 再在线校正);MONITOR:Pando、ForeSpark、ServeCast/SpecSearch。引用勘误:2610.06833 不是 KV-sharing 直接证据,BeNice 才是。
 3. **上游路径**:`.github/CONTRIBUTING.md` 核验——重大功能先 issue 拿 scope;标题必须 `[Engine]/[Benchmark]/...` 前缀;validation 分 Passed/Failed/Not run;新功能 opt-in;性能同机 baseline。推荐顺序:M1 Max `[Benchmark]` 报告 → nvfp4 Metal PR → 非贪心 spec issue→PR → loom/headattn 先 HF+技术报告。bench 增补 RULER/LiveCodeBench/GPQA/BFCL/MT-Bench,长上下文补 needle+decode-at-depth+32K KL invariant。
+
+## 2026-12-07 05:30 — 上游 benchmark 报告骨架 + sampled-spec 真机 A/B harness 落地(GPU 空档后即可跑)
+
+- 新增 `docs/inkling-optimization/community/m1max-inkling-benchmark-report/README.md`:按 `.github/CONTRIBUTING.md`/`COMMUNITY_BENCHMARKS.md` 对齐的社区报告骨架。明确不是 draft standard protocol;所有 PENDING 必须由真机测量填充或移入 Limits。当前阻塞:run15 math500、sampled-spec 未真机 A/B、D-cut 交互未解。
+- 新增 `tools/sampled_spec_ab.py`:真机 `T × {off,greedy,sampled} × beta` 网格 harness,输出 tok/s、draft accepted/offered、accept_rate、DONE 原文与 repeat 内 token 复现性。默认清空 D-cut/top8 环境,防止把未解决交互混进测量。**纪律:eval_orchestrator/serve_pool 占 GPU 时不得运行。**
+- PR failed 邮件事实核查推进:`sonder-albert/Strata` 最新两次 push(`b1f2a86e5`,`1c00187d4`)当前 `check-runs total_count=0`,尚无新 CI;历史邮件对应旧 run 的 Checks 多为 concurrency supersession 的 cancelled,而 Docs/Title/Metal/Backend 当时 success。不能把旧失败简单归因为标题或代码。

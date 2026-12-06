@@ -1,0 +1,115 @@
+# [Draft] Strata + Inkling-2-Mini on Apple M1 Max 32GB — community benchmark report skeleton
+
+Status: **draft / not yet a submission**. This file is the evidence plan and fill-in template for an upstream `[Benchmark]` report. Do not submit to `Niko1221/Strata` until every `PENDING` measurement below is either filled from real runs or explicitly moved to `Limits / not run`.
+
+Target upstream style: `.github/CONTRIBUTING.md` + `docs/COMMUNITY_BENCHMARKS.md`. This is **not** the draft standard protocol (`strata-qwen38-thinking-v1-draft.1`); Inkling-2-Mini is a different model/profile, so the report must use community-report semantics and avoid claiming protocol conformance.
+
+## 1. Claim and audience
+
+Measure how the Inkling-2-Mini `.strata` native build behaves on an Apple M1 Max 32GB unified-memory machine, including:
+
+- resident-model decode and prompt throughput;
+- batch/parallel serving behavior;
+- draft/spec decode modes;
+- long-context degradation and needle recall;
+- quality canaries relevant to sampling and tool/JSON use.
+
+The report is useful because upstream `docs/TEST_REQUESTS.md` actively lacks rare hardware/model measurements; M1 Max 32GB streaming behavior is not represented in existing community reports.
+
+## 2. Environment to record
+
+| Field | Value |
+|---|---|
+| Hardware | Apple M1 Max, 32GB unified memory |
+| OS | `PENDING: sw_vers` |
+| Xcode / Metal toolchain | `PENDING: xcodebuild -version; xcrun metal -version` |
+| Strata fork commit | `PENDING: exact pushed commit used for measurement` |
+| Engine binary | `engine/build/inkling-mac/src/inkling2/strata-inkling` |
+| Build command | `ninja -C engine/build/inkling-mac src/inkling2/strata-inkling` |
+| Model | `PENDING: exact .strata path + size + sha256` |
+| Quant/pack provenance | `PENDING: SQ-10 / SQ-10 repack / SF4 trunk / native nvfp4 depending on run` |
+| Context | canonical eval currently uses `--parallel 4 --max-context 2048`; long-context runs must state their own values |
+| Background load | `PENDING` |
+
+## 3. Required evidence table
+
+| Area | Measurement | Status |
+|---|---|---|
+| Correctness | greedy byte-identical no-spec vs tree/spec/copy modes | `PENDING` |
+| Decode speed | tok/s no-spec, dspark, sampled-spec once enabled | `PENDING` |
+| Acceptance | per-depth acceptance + accepted tokens/cycle | `PENDING` |
+| Serving | parallel 1/2/4 throughput and TTFT | `PENDING` |
+| Prompt | 4K/16K/32K prompt tok/s where memory permits | `PENDING` |
+| Long context | needle R1-R4 style checks at 4K/32K/128K if feasible | `PENDING` |
+| Sampling quality | MT-Bench/Arena-hard subset or equivalent | `PENDING` |
+| Quality canary | GSM8K/MATH-500 subset top-1 consistency for changed inference paths | `PENDING` |
+| Failure evidence | failed/cancelled requests, memory pressure, swap, throttling | `PENDING` |
+
+## 4. Planned run matrix
+
+### 4.1 Baseline serving matrix
+
+| Leg | Prompt mode | Decode mode | Temp | Parallel | Repeats |
+|---|---|---|---|---:|---:|
+| short-chat | short | no-spec | greedy | 1 | 3 |
+| short-chat | short | dspark greedy | greedy | 1 | 3 |
+| short-chat | short | dspark sampled | 0.6/0.75/0.9 | 1 | 3 each |
+| serve-batch | short/mixed | no-spec | greedy | 1/2/4 | 3 |
+| serve-batch | short/mixed | dspark | greedy | 1/2/4 | 3 |
+
+### 4.2 Long-context matrix
+
+| Leg | Prompt length | Needle depths | Output cap | Repeats |
+|---|---:|---|---:|---:|
+| needle-4k | ~4K | 10/50/90% | 64 | 3 |
+| needle-32k | ~32K | 10/50/90% | 64 | 3 |
+| needle-128k | ~128K | 10/50/90% | 64 | optional / only if memory permits |
+
+### 4.3 Sampled-spec acceptance grid
+
+| Temperature | Draft mode | Sharpness beta | Required outputs |
+|---:|---|---:|---|
+| 0.60 | off | n/a | tok/s, latency |
+| 0.60 | greedy draft | 1.0 | acceptance/depth, tok/s, verify cost |
+| 0.60 | sampled draft | 1.0, then calibrated beta | acceptance/depth, tok/s, verify cost |
+| 0.75 | same 3 arms | same | same |
+| 0.90 | same 3 arms | same | same |
+
+## 5. Artifact contract
+
+Every measured run must preserve:
+
+- exact command line;
+- engine stderr startup lines;
+- commit SHA and binary path;
+- model file size + SHA-256;
+- raw JSONL/log output;
+- pass/fail/not-run status;
+- machine state notes (swap, memory pressure, thermal throttling, other GPU jobs).
+
+## 6. PR body outline for upstream
+
+```text
+[Benchmark] Inkling-2-Mini on Apple M1 Max 32GB
+
+Problem and result:
+<what users can expect on this machine; what workloads are viable or not>
+
+Environment:
+<OS, chip, RAM, commit, binary, model pack, quantization, context>
+
+Validation:
+  Passed: <commands and measured results>
+  Failed: <failed runs or sanity checks, if any>
+  Not run: <explicit missing checks>
+
+Limits:
+<not a standard-protocol run; model differs from qwen profile; sampling quality coverage; long-context limits>
+```
+
+## 7. Current known blockers before submission
+
+1. `run15 math500` eval is occupying the GPU/service chain; do not interfere with it.
+2. Sampled-spec Metal implementation is compile/mock/Monte-Carlo validated but not real-device A/B measured yet.
+3. D-cut interaction with sampled chains is unresolved; do not present combined results as production-ready.
+4. Exact CI notification cause is only partly resolved: historical `cancelled` checks appear to be concurrency supersession, while the newest pushes currently have zero check-runs recorded; this must be stated accurately rather than blamed on title prefix.
