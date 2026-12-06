@@ -1,7 +1,11 @@
 # NVFP4 native Metal support - PR plan for upstream Strata
 
-Status: BLOCKED on megakernel v2 validation (user gate: "把 megakernel 做完之后开一个 PR").
-GPU wedged 2026-11-29 ~01:30 local (v1 dn-spin deadlocked AGX); awaiting reboot.
+Status: megakernel v2 validation CLOSED 2026-11-29 as a verified dead end
+(non-deterministic race + diverges at prefill + 50% slower — see SKILL.md
+"MoE megakernel v2 VERDICT"). The user gate "把 megakernel 做完之后开 PR" is
+therefore satisfied by closure, not by shipping fusion; remaining blockers are
+only the real-device A/B rows below (GPU time is queued behind run15 evals and
+the post-eval spec chain).
 
 ## Post-reboot recovery checklist (pre-staged, nothing else needed)
 
@@ -78,8 +82,10 @@ megakernel (`INK_MOE_FUSE`) is a separate follow-up PR.
 - [x] `repack_gguf_nvfp4_row_to_sf4` host parity vs `dequant_nvfp4()` +
       `dot_sf4_f32_row` semantics: bit-exact on 200 random rows x
       {64,128,1152,2304,4608} cols (2026-11-29, /tmp/repack_parity)
-- [ ] `INK_MOE_FUSE=1` A/B: bit-exact vs separate gu/dn on small prompts, then
-      tok/s at M>=2 (blocked: GPU wedged, awaiting reboot; watcher /tmp/gpu_watch.sh)
+- [x] `INK_MOE_FUSE=1` A/B: CLOSED — dead end, do not ship fusion in this PR.
+      2026-11-29 clean-GPU A/B: non-deterministic (race), diverges from prefill,
+      fused 11.88s vs unfused 7.92s for 64 tokens (-50%). Fusion stays env-gated
+      reference code, off by default.
 - [ ] `#879` regression: fused topk finite flags (fix 6bfbd499a) included.
 - [ ] Smoke: sq10.strata + sq10-nvfp4.strata launch, P3 spot check.
 
