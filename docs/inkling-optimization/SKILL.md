@@ -8835,3 +8835,21 @@ loomsidecar kernel 排队期间的静态分析。stage-1 只看 loss 曲线排�
 ### 既有事实呼应
 
 Inkling 的 block_states 已经是向量级深度记忆(12-05 18:50 核查)——sidecar 若赢,证据强度天然存疑("第二条向量记忆的平凡解释");**headattn 系的实体级跨 head 路由才是 block_states 没有的自由度**——这是用户 12-06 两次 steer(head 级重布线/自由 attention+topn)在机制上的精确命中,arm 设计没有偏题。
+
+### run13 收割链修复与 hf-noloop-v2 重建(07:40-08:30)
+
+**事故**:12-05/06 磁盘清理同时删掉了 hf-noloop-v2(19.5GB,merge 基座)——收割链
+step16 merge 首次失败(hf-noloop-v2/model.safetensors.index.json missing)。
+**恢复**:从 raspy135/Inkling-2-Mini-Unbound-noloop 的 **v1 commit f493b635ec32**
+(main 已是 v2exact ba67af6b57,不可用)重新下载,intake 纪律执行:mtp sha256
+7c3b6513... 与 stock 一致无需替换、1244 tensor 全零扫描 0 异常、大小签名
+19526019168 精确匹配。磁盘虚惊:df / 的 15Gi 是 APFS 卷组读数误导,数据卷实际 228Gi。
+noloopv2exact-sq10repack.strata(9.9GB)已删除——05:50 判决死档(全面倒退、不 rebase),
+可从 HF v2exact 重建,删除已记录。
+
+**训练最终状态(boot3,唯一有效 run)**:16/16 步完成,hidden-gate **4/4 全过**
+(step4 strict 58/csat 0.9694,step8 61/0.9833,step12 58/0.9639,step16 60/0.9806;
+base 58/0.9333)——release candidate = step16。stall 项全程零触发(16×256 条 rollout
+零非零 stall ratio):训练内思考随步进增长(60→435 mean)但未出现 8-gram×3 或
+200 词无信号窗口——模型在训练分布上不学空转。这是如实记录,不解释为变量无效;
+H1 判决在 math500 难度分布上,不在训练池。
