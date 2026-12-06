@@ -87,3 +87,50 @@ cookie 控制面（`~/dageno-modelbench/aistudio/asclient.py`）仍可用：`use
 ## 7. 备选（不在本 lane 内，仅供上层决策）
 
 12-03 报告已列：ModelScope 实例 / Colab / Tinker 三条 torch 兼容路线已通或有方案。Kaggle lane 12-12 解禁。
+
+---
+
+## ModelScope lane feasibility (2026-12-07)
+
+**Verdict: CAN-HOST，但 NEEDS-USER-ACTION——一次网页端手动启动（滑块验证）。** 之后链路全自动，且这套自动化不是设想：ctrlgate/engram 两代训练已经在该实例上真实产出过权重。
+
+### 实测事实（2026-12-07 只读 API 复核，未启动任何实例）
+
+| 项 | 事实 | 来源 |
+|---|---|---|
+| 实例 | `dsw-hqr153qa28muwrr447`，**Stopped**（12-02 23:50 后再未 boot 成功过） | `/api/v1/notebooks/all` |
+| GPU | NVIDIA-V100-16G ×1，**GpuMemory=24G**（API 字段直给；与用户 "24GB GPU" 一致，与免费档 24GB 切片口径一致），8 vCPU / 32GB RAM | 同上 |
+| 镜像 | `ubuntu22.04-cuda13.0.3-py312-torch2.13.0`——**torch 预装且不禁用**，py3.12 | 同上 |
+| 配额 | `RemainingQuota=70900`，单位无文档：按 ms 解读 = **71 秒（死路）**；按秒解读 = **19.7h**（12-04 审计口径，与累计用量不自洽）。**单位 UNVERIFIED，第一次 boot 跑 1 分钟复查减量即可判定** | 同上 |
+| 权重镜像 | `modelscope.cn/models/thinkingmachines/Inkling-2-Mini` 存在且公开可拉（config.json 200 OK）——实例在同区 Aliyun，历史实测 ~10-68MB/s | 今日 curl 复核 |
+| 持久盘 | `/mnt/workspace`（NAS）跨 boot 持久；engram ckpt 已在 NAS——ctrlgate/engram 流水线依赖它，loom 移植必须照此办理（/tmp 会随实例回收清空，19.5GB 重下每次 ~30min+） | 既有流水线设计 |
+
+### 自动化能力边界（全部有运行代码支撑，非推测）
+
+**不能自动的只有一个动作：启动。** 网页启动走带 captcha 的非公开通道；12-04 已实测 7 个候选启动 API 全部 404，CLI/SDK 均不覆盖 notebook 生命周期（`modelscope` CLI 只有 login/download/upload/deploy 等 hub 命令，今日复核）。用户历史上"点了启动没反应"的真相是滑块验证未真正过完——GmtModifiedTime 冻结证明点击从未转化为 boot。
+
+**启动后全自动链路（已在 `screen ms-vigil4` 值守中，今日确认存活）：**
+1. vigil 每 ~45s 轮询发现 Running → 自动解密 Chrome cookie store 刷新凭证
+2. 经 dsw-gateway terminal websocket 粘贴 bootstrap（纯 shell exec 通道，完整可用：上传/下载/后台进程/日志）
+3. 实例内起 `gpu_keepalive.py`（防闲置回收）+ relay agent（git-repo 命令中继，无需入站连接）+ 训练 runner
+4. 产物经 relay repo + NAS 双通道拉回 Mac
+
+**保活**：两层机制已就绪——实例内 gpu_keepalive 防闲置回收；训练期间 GPU 忙天然不算闲置。真正的硬约束不是闲置回收而是**单次运行时长上限（社区口径 ~10h/次）**：loom v6 单轮（6 arm × 250 步，T4 估 ~5h+，V100 fp16 tensor core 更快）理论可塞进一个 session，但 ckpt 下载+加载税每代必付。engram 流水线的 resume 范式（每 20 步 checkpoint 同步 NAS，4-6.5h 硬杀最多丢 2 分钟）在 loom 迁移时必须照抄——`run_loom_singleproc.py` 目前无断点续训，这是移植的必修项。
+
+### loom v6 适配评估
+
+- **VRAM**：Kaggle T4-16G 已实测装下（nvfp4 triton JIT dequant + expandable_segments + 微批），V100 24GB 更宽松；triton 支持 sm70 无问题
+- **torch/triton**：torch 2.13 预装，CUDA 13.0——不像百度 lane 有政策拦截；triton 随 torch 或 pip 装均可
+- **transformers>=5.25.0**（inkling2_loop 首见版本）需 pip 升级，engram 流水线已趟过这个坑（镜像自带 4.x 会静默满足 >=4.x 约束，必须 force upgrade）
+- **产物路径硬编码 `/kaggle/working/loom_{arm}.pt`** 和**无 resume** 是两个已知的代码级移植修改点（与百度节 §5 记录为同一项）
+
+### 用户需要做的（精确动作）
+
+1. 打开 https://www.modelscope.cn/my/mynotebook
+2. 点 GPU 实例的"启动"，**如果弹滑块验证必须先过完验证再确认页面进入"启动中"状态**——这是 12-02 以来所有失败点击的根因
+3. 启动成功后不需要任何其他操作；ms-vigil4 会自动接管。loom payload 的移植（resume + NAS checkpoint + 产物路径）是后续 coding 任务，不在本次 probe 范围
+
+### Twinkle TaaS / ms-swift 排除
+
+- Twinkle（`https://www.modelscope.cn/twinkle`，tinker-API 兼容的免费托管训练）：**serverless 端点同一时段只托管一个 base model（Qwen3 27B 系轮换）**，不能跑自定义权重/自定义脚本——与 loom payload 根本性不匹配，排除
+- ms-swift：self-managed 训练框架，本身不提供算力；在免费实例里跑 swift 等价于"实例内 shell"，已被 exec 通道覆盖，不构成额外能力
