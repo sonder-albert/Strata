@@ -9797,3 +9797,7 @@ McClintock 实测复核:**(1) CLI 产线 coupon 是账户级死路**——产线
 1. "以后都用 unbound" 原始动机(快+不降智)在标准 bench 两条都不成立——wave 终审(8405 行)已判:unbound-v3 math500 acc 88.2%/ntok 中位 395,token 成本是 run10-step16(217)的 1.8 倍,正确率低 5-6pp。unbound 的正确定位=**后训练起点/基座**(7989 行),不是终点也不是生产模型——run 系谱训练正是这么做的,基座线**不存在未决问题**。
 2. 由此 hybrid(x-base-trunk-unbound-exp)重建优先级重估:hybrid 的 90.7% gsm8k 是"未训练 bisect"数字,已被 run 系(94.7%+)全面超越;其发布价值只剩"专家移植方法论"的社区贡献。**sq10repack 重建(~10GB+数小时 CPU)暂缓**——若 run15 verdict 不利且发布计划重回 hybrid 再启动;MODELCARD-DRAFT 的 pending 状态如实反映了这一点,不是疏漏。
 3. q10 量化版本:unbound-v3-sq10-sq10repack.strata(9.97GB)**已在本地且验收过**——用户问"如果他们没发布 unbound q10 量化那我们就自己做一个类似的东西",答案:已经做出来了(release-unbound-q10/README.md),无需重复建设。
+
+## 2026-12-07 02:10 — ctrlgate-v1 HF 发布包终审打磨(只欠 hf auth login)
+
+修正三处过期/缺失:(1) **v2 "in training" 段是过期信息**——该 run 已死于 fineweb 下载(fineweb pipeline 故障),且按 triton 前向事故终审,其训练数字不可复现——README 改为诚实状态说明:v1 仍发布因 validation 是 engine 侧 canonical A/B 实测,训练配方数字标注为 indicative;(2) **scope note 补入**:base-sq10 分布专用,run 系谱系不组合(double-counting 同一杠杆);(3) **mmlu canonical 落地:base 57.6% → ctrlgate 55.8%(−1.8pp)负面证据**——gsm8k 严格收益不泛化到知识回忆格式,README 如实披露,provenance.json 已更新。发布包七件齐全,publish.sh 一键可发,唯一前置:用户 `hf auth login`。
