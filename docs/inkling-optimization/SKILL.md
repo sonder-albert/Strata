@@ -9172,3 +9172,15 @@ QUEUED 中)。
 **教训固化**:GPU 上的 admission gate 禁止 `diff == 0.0` 精确判等——必须先测
 噪声地板。这是 A/B 必须能失败原则的镜像:**健康检查也必须能误杀,设计时要给
 误杀留预算**。
+
+## 2026-12-06 16:20 — 编排器 jsonl coverage 无限重试循环事故 + 队列手术
+
+**事故**:stall-anatomy 两条 collect 腿产出完好(71+71 行全量),但 out 是 .jsonl——
+`coverage_of` 只会 json.load,解析异常返回 0.0,`retry_scale` 机制把它当低覆盖
+无限重跑,每条腿烧 15min GPU,run14 验收四门被堵在后面。**教训:重试机制的
+"能失败"原则同样适用于 coverage 计算——cov 0.0 的腿重试前必须问"格式认不认"**。
+
+**处置**:pkill 编排器 → 队列快照手术(两条 anatomy 腿移除,数据已齐) →
+coverage_of 加 .jsonl 行数统计分支 → evalorch9 重启,run14-gsm8k 腿立即开跑。
+注意 anatomy 重采腿覆盖过原始文件的事实在 12:50 条目已标注,现数据为第三次采样
+(同 protocol,失败模式稳定性已在两次采样间交叉验证:4gram 信号一致)。

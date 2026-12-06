@@ -106,6 +106,15 @@ def load_queue():
 def coverage_of(path, planned_n):
     if not path or not os.path.exists(path) or os.path.getsize(path) == 0:
         return 0.0
+    # 2026-12-06 jsonl fix: collect legs write JSONL (one json object per line),
+    # json.load throws, coverage returned 0.0 forever, and retry_scale looped the
+    # leg indefinitely (stall-anatomy burned 4 x 15min GPU before manual surgery).
+    if path.endswith('.jsonl'):
+        try:
+            n = sum(1 for line in open(path) if line.strip())
+            return min(1.0, n / max(planned_n, 1))
+        except Exception:
+            return 0.0
     try:
         d = json.load(open(path))
         if isinstance(d, dict) and 'coverage' in d:
