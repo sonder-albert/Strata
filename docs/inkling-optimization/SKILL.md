@@ -9597,3 +9597,25 @@ sidecar 4.45M / headattn 3.24M / lora 4.31M / headcar 待实测(日志会打 par
 **v5 对照基准确认**:v5 流式日志 base 臂 step0 loss 2.6089 是六臂共享的 loss anchor,
 v6 同池同种子可复现——跨版本比较时 v5 截尾臂只能臂内读,不能跨版本比绝对值
 (v5 是纯 AdamW,v6 是 SparrowND,优化器变量已在预注册中声明)。
+
+---
+
+## 2026-12-06 (晚) cut3 verify-merge 吞吐 A/B — 收益 modest,默认化维持但证据强度下调
+
+**测量**(tools/cb_verifymerge_throughput.py,6 槽混合长短 prompt,staggered admission,
+gen128,2 迭代中位):makespan off 19.5s vs on 18.2s,**speedup 仅 1.073x**,且迭代间
+不稳定(iter0 on 快 3.4s,iter1 on 慢 0.6s)——噪声主导。
+
+**解读修正**:字节探针里 slot0 的 ~2x 步时改善是 prefill 携带槽的局部现象;在
+混合流量下长 prefill 的 tail latency 才是 makespan 主导项,vmerge 合并只省掉了
+prefill 行独立 forward 的权重流,对总 makespan 贡献被 decode 尾部长度稀释。
+**默认化决定维持**(byte-exact 已证,on 无显著劣化,合并是能力而非负担),
+但上游 PR 的宣称必须是"prefill-heavy 流量下局部最高 2x、混合流量 modest"——
+不能写 2x 总体吞吐。诚实条款:iter 数只有 2,统计功效弱;若未来真实 CB 流量
+profile 偏向大量并发 prefill(冷启动突发),重测价值上升。
+
+**附带发现**(引擎行为,非 vmerge 缺陷):6 槽全 128-token 流量下 r0 以 nonfinite
+退出生成(stop after 1 token)、r5 同样 3 token 截断——degenerate repetition
+(nonfinite guard)在 speculative decode + 重复 prompt 下触发。不影响判决
+(两臂同行为),但提示 nonfinite guard 的触发条件值得单独审计(队列追加,
+优先级低:synthetic 重复 prompt 本就诱导退化)。
