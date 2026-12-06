@@ -152,3 +152,15 @@ arXiv 一手核验(headaxis-wave70-scan.md):**LoFormer(2605.21646)/CARE(2605.202
 6. **FFN 实体扩展解锁**:delta-AttnRes 全文证明 MLP 与 attention 输出子空间互补、可作独立路由源——v7 可选 arm headattn-ffn 文献托底成立;触发条件:仅当 v6 diversity 探针显示 attention-only 实体多样性不足(effective < Michel/Voita 冗余先验数十量级)时启用,不默认扩展(省推理税)。
 7. diversity 探针增补(stage-2 生效,不改 v6):跨 pass 同位实体对 mean cosine——looped 注册表特有的键对比度稀释风险(delta-AttnRes §4.1 因果链转译)。
 8. **写作纪律**:v6/v7 报告禁止引用 LoFormer/CARE;关键引文必须 arXiv 摘要页 ID-标题一手核验(本轮 Loom/mHC/MHAR/delta-AttnRes 四篇已核验为真)。
+
+---
+
+## 十、wave72 文献复核补编(2026-12-07,数据落地前;不改判决数学,收紧写作定位)
+
+来源:`research/wave72-headaxis-inference-upstream-scan.md` 轨道 A。与§六/§九一致,进一步收紧:
+
+1. **dense/free headattn 不主打首创**:层内 cross-head mixing(Talking-Heads/KHA/IHA/MEA/DAMCHA)与跨层 dense routing(MUDD/DCA/AttnRes/MHAR)都已拥挤;Loom 还明确写出 naive exact vertical attention。我们正确定位只是:**post-hoc zero-gated adapter 设置下的 exact-entity vertical attention for looped transformers**。
+2. **top-N 是主新颖点**:`headattn-topn` 必须把“DSA 式 top-k 从 token 轴转置到 depth/head-entity 轴”写成核心命题;与 MoA/MoH/SwitchHead 的划界固定为:它们选 activation/compute,我们选已完成 memory/communication entities。
+3. **Loom 表述纪律**:不得写“Loom 完全没有 vertical exact attention 概念”;正确说法是“Loom 提出 naive exact 形式但判断 expensive,转向 compressed matrix memory,未训练 exact-entity dense 对照,也无 top-N/hard selection/STE”。
+4. **STE/Gumbel 不是创新点**:只作为训练配方/ablation;报告与 PR 中不得把 straight-through 本身写成贡献。
+5. **规则 B 判读补充**:若 topn parity 或胜出,写作上这是“depth/head entity 轴稀疏化可行”的新证据;若 dense 赢,不得直接解读为“top-k 思想失败”,必须区分 STE 欠训、实体冗余、长尾真信息三种归因(沿用§七 diversity 纪律)。

@@ -9861,3 +9861,12 @@ stage-2 预设计的完整实现,v6 判决落地当天即可点火。**leader �
 2. `INK_DRAFT_TOP8_DUMP` 与 sampled 同开时跳过 dump(防仪表污染判决)。
 3. **D-cut 交互未解决**:sampled 链不写 margins,全零 margin 会误导 dcut 置信度;生产组合前必须先跑接受率网格+dcut 适配。
 4. GPU 空档且 eval 链空闲后:真机 A/B `T∈{0.6,0.75,0.9} × {sampled,greedy,off}`,指标接受率/tok/s/draft+verify 成本;随后 β sharpness 校准(CE-rate 文献 2612.04869)。不得在 eval 中途替换运行中的 serve。
+
+## 2026-12-07 05:15 — wave72 三路 deep-research 入库(headaxis/推理系统/上游贡献)
+
+**实现侧先收口**:非贪心 sampled-spec 完整 Leviathan 已提交推送 `b1f2a86e5`(Monte Carlo PASS + mock 104/104 + serve/shader 编译 PASS,默认 OFF 逐位兼容)。run15 math500 仍在跑,未碰运行中 serve。
+
+**wave72 文献/上游结论**(research/wave72-headaxis-inference-upstream-scan.md,三条 subagent 轨道,leader 复核):
+1. **headaxis 定位收紧**:head 间交互不新;Loom 已写 naive exact vertical attention 但未训 exact 对照、无 top-N/hard selection。dense/free headattn 只是必要对照与机制下界;**主新颖点必须是 top-N exact-entity depth/head routing + looped-pass registry + post-hoc zero-gated adapter**。预注册新增§十,禁止把 STE/Gumbel 写成架构创新。
+2. **推理系统 12 月增量**:无论文推翻当前路线。新增 ADAPT:TVP(2611.00588,未来 draft 训练目标)、TableTune(2610.38968,实测 batch×depth cost table 再在线校正);MONITOR:Pando、ForeSpark、ServeCast/SpecSearch。引用勘误:2610.06833 不是 KV-sharing 直接证据,BeNice 才是。
+3. **上游路径**:`.github/CONTRIBUTING.md` 核验——重大功能先 issue 拿 scope;标题必须 `[Engine]/[Benchmark]/...` 前缀;validation 分 Passed/Failed/Not run;新功能 opt-in;性能同机 baseline。推荐顺序:M1 Max `[Benchmark]` 报告 → nvfp4 Metal PR → 非贪心 spec issue→PR → loom/headattn 先 HF+技术报告。bench 增补 RULER/LiveCodeBench/GPQA/BFCL/MT-Bench,长上下文补 needle+decode-at-depth+32K KL invariant。
