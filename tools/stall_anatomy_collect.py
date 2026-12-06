@@ -28,13 +28,21 @@ def main():
     ap.add_argument('--seed', type=int, default=42)
     ap.add_argument('--chat', type=float, default=0.9)
     ap.add_argument('--timecap', type=int, default=7200)
+    ap.add_argument('--invert', action='store_true', help='re-run the CORRECT rows (control arm)')
     args = ap.parse_args()
 
     from transformers import AutoTokenizer
     tok = AutoTokenizer.from_pretrained(TOKD)
 
     src = json.load(open(args.src))
-    fail_rids = {r['rid'] for r in src['detail'] if not r['ok'] and r['status'] == 'finished'}
+    if args.invert:
+        # control arm: match the failed-row count with the first correct rows
+        # (same-cost symmetric comparison, not a 429-row full re-run)
+        n_fail = sum(1 for r in src['detail'] if not r['ok'] and r['status'] == 'finished')
+        corr = [r['rid'] for r in src['detail'] if r['ok'] and r['status'] == 'finished']
+        fail_rids = set(corr[:n_fail])
+    else:
+        fail_rids = {r['rid'] for r in src['detail'] if not r['ok'] and r['status'] == 'finished'}
     rows = []
     with open(DATA) as f:
         for line in f:
