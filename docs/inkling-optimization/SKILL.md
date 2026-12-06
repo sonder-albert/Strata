@@ -9571,3 +9571,29 @@ waitUntilCompleted 路径(队列项 2 的移植评估对象)。注:本测量是 
 (serve 进程 stderr 每次覆盖写 /tmp/inkengine_last.stderr,跑完即清),并非真空腿——
 机制本身有效,本次手动驱动即拿到数据。A/B 铁律的教训:探针类腿的 witness 必须落进
 结果 JSON 本体,不能只依赖 stderr 转储。
+
+---
+
+## 2026-12-06 (晚) loom v6 发射前审计第二轮 — 臂间切换干净性 + 判决协议参数会计
+
+**审计范围**:run_loom_singleproc.py 单进程臂间切换(patch 拆装/优化器/数据流)+
+判决协议的参数量对照。结论:**核心机制干净,一项会计注记入库**。
+
+干净的(逐项核实):
+- patch.close() 逐层恢复原 forward + lora_restore 恢复线性层——臂间无 patch 泄漏
+- 每臂 `torch.manual_seed(0)` 重播种——复现 v5 子进程的同初始化纪律,执行顺序不污染对照
+- 每步 `patch.reset()` 清注册表——实体不跨步泄漏(跨 pass 累积是设计,跨步不是)
+- DynamicCache 每 micro-batch 新建——无跨步 KV 污染
+- SparrowND 的 Newton-Schulz 在 dim=(-2,-1) 批处理,3D/4D 银行参数逐 slice 正交化——
+  muon 系合规;gate 系按名字路由 AdamW lr×0.1,零初始化增益不变性保住
+
+**会计注记(判决解读用,不是缺陷)**:lora 控制臂参数匹配对的是 sidecar(4.31M,rank26),
+而 headattn 银行只有 3.24M——**lora 比 headattn 多 33% 参数**。对判决协议是保守方向:
+若 headattn 在参数劣势下仍显著赢 lora(>0.05 nats),机制结论更强;反过来打平时,
+"参数量解释"要按 1.33x 修正而不是 1.0x——判读时 headattn 需要赢过 lora 的显著性门槛
+实际上更高,预注册的 0.05 nats 门槛不变但解读要带上这个不对称。
+sidecar 4.45M / headattn 3.24M / lora 4.31M / headcar 待实测(日志会打 params 行)。
+
+**v5 对照基准确认**:v5 流式日志 base 臂 step0 loss 2.6089 是六臂共享的 loss anchor,
+v6 同池同种子可复现——跨版本比较时 v5 截尾臂只能臂内读,不能跨版本比绝对值
+(v5 是纯 AdamW,v6 是 SparrowND,优化器变量已在预注册中声明)。
