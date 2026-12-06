@@ -57,7 +57,7 @@ LoRA 折叠后推理零成本;headattn-topn 有非零但很小的成本(16 实�
 
 ## 三、失败模式清单(判读时对照,防止把缺陷当结论)
 
-1. **零初始化逃逸失败**:gate_inject 梯度在 step-0 已验证 > 0(smoke max ~150–210),但若 250 步后 gates 仍 ≈ 0(需 log gate norm——v6 payload 已含 [mem]/loss,不含 gate norm;**若判决依赖此项,解析前先从 kernel 输出核对,缺失则在确认轮补 log,不事后改本轮判决**),则"parity"应解读为"adapter 未激活"而非机制无效。
+1. **零初始化逃逸失败**:gate_inject 梯度在 step-0 已验证 > 0(smoke max ~150–210),但若 250 步后 gates 仍 ≈ 0(gate norm 已由 v6 loss 行的 `|g|max` 字段覆盖,解析器直接从日志读取),则"parity"应解读为"adapter 未激活"而非机制无效。
 2. **随机写端坍缩混淆**:write_k 不受训,实体键的分布质量依赖随机投影质量;negative 结果不排除"可训练写端救活"——已在 stage-2 立项条件中编码。
 3. **top-N 梯度偏差**:straight-through 的 dense-softmax 梯度与硬稀疏前向不匹配,top-N 臂欠训是已知噪声源;若 topn ≪ dense,先检查是否梯度失配(熵坍缩),再下"长尾有信息"结论。
 4. **跨 pass 实体污染**:注册表跨 loop pass 共享是设计意图(pass-3 读 pass-1/2),但也意味着 pass 间分布漂移会进 logits;若所有臂(含 lora)在后 1/3 步数发散,先怀疑 shared-registry 稳定性而非机制。
@@ -104,3 +104,23 @@ LoRA 折叠后推理零成本;headattn-topn 有非零但很小的成本(16 实�
 **红旗备案**:
 - head 冗余文献(Michel 2019/Voita 2019):大量 head 可剪——注册表有效多样性可能远小于 864;判决时若机制阴性,先测实体多样性再归因(已并入规则三-2 的混淆清单语义)。反向解读:Voita 显示少数专门 head 承担重活且最后被剪——恰是 top-N 选择要利用的结构。
 - Loom 的存在对新颖性是威胁、对方向 validity 是最强正面证据(3× 算力等效 + 深层 head 保活 3×)——写作时必须 explicitly position against Loom。
+
+---
+
+## 七、发射前仪表增补(2026-12-06 23:05,数据落地前;不改判决数学)
+
+为让规则三-2 的"实体多样性"归因在**第一轮**就有证据(而不是等确认轮),v6 payload 点火前增补:
+
+1. **post-training diversity probe**(run_loom_singleproc.py):每臂训练结束后、teardown 前,
+   用固定 probe batch(确定性,前 3 个样本,torch.no_grad)测**训练后 router** 的实体使用分布,
+   输出 `[diversity]` 行:entities_touched / effective(香农熵指数) / top1_share / top5_share /
+   mean_router_entropy。探针计数在读块 checkpoint 之外激活、仅 no_grad 下开启,
+   训练数学零接触(smoke 全量复跑 PASS 验证不变性)。topn 臂计硬选择频次,dense 臂计质量加权频次。
+2. 判读规则(本节是预注册一部分):**negative/parity 判决必须附 diversity 行解读**——
+   effective < ~4 且 top1_share > 0.3 视为坍缩/冗余证据(归因降级为"路由未激活/实体冗余",
+   按规则三-2 处理,stage-2 加防坍缩配方重试一次再判死);effective 大且分布均匀下的
+   negative 才是干净的机制负面。dense 臂若熵饱和(全实体均匀)则"稠密路由无选择性"
+   本身构成 topn 优先的证据。
+3. 成本:每 headattn 臂 +3 次 forward(~1-2 min T4),v6 预算内。
+
+kernel.py 已从 payload 重建(62KB);watchdog 点火时还会再重建一次(快照漂移纪律双保险)。
