@@ -9645,3 +9645,27 @@ trajectory dump 逐行解剖(kept 组,step0/7/15):
 distribution-free 外推行为,池内 ntok 是训练分布内量。**H2c 判决只看 math500
 correct-ntok ≥200,池内解剖仅供参考**——这正是预注册要求验收腿的原因。
 wrong ntok 池内上升(866→1252)若延续到验收腿即 H2 失败信号,但同混淆适用。
+
+---
+
+## 2026-12-06 (深夜) — 用户 head 级 steer 落地核查:headattn 两臂已全覆盖,判决树预注册完成
+
+**用户 steer(原文)**:"attention 有 token、有 ffn,head 之间为什么不能做 attention 或类似操作;loom attention 现在还没有 topn 的概念,可以试一试完全自由的 loom attention 和类似 deepseek sparse attention 那样取 topn 个 head"。
+
+**核查结论:arm 体系无需修改——该 steer 已被 12-06 下午的 arm 设计精确覆盖**:
+- "完全自由的 loom attention" = `headattn` 臂(稠密 softmax over 全部上游 (layer,pass,head) 实体,E≤864,注册表 O(深度) 非 O(T));
+- "DSA 式 topn" = `headattn-topn` 臂(per-(token,query-head) 硬 top-16 + straight-through softmax 梯度)。
+- 六臂 CPU smoke 今晚全量复跑 PASS(零初始化不变性 maxdiff==0.0 精确、扰动灵敏、gate 梯度 >0):headattn/headattn-topn 三检全过。v6 kernel(linux 单进程六臂,SparrowND+AdamW)已武装在 `loomv6push` watchdog,12-12 配额刷新自动重建+push。
+
+**新增产物**:`docs/inkling-optimization/research/loom-headattn-preregistration.md` ——
+判决树预注册(WIN 阈值 0.05 nats):规则 A 机制转移(headattn 系 vs lora)、
+规则 B 稀疏是否免费(topn vs dense,parity → 部署锁定 top-N,推理 scan O(864)→O(16))、
+规则 C 截尾/sanity、规则 D 部署税修正(LoRA 折叠零成本,"赢"必须赢到值得付税;
+sidecar/headcar 即使训练赢也要先扣 M∝T 长上下文字节税)。
+**关键不对称性写入预注册**:stage-1 写端是随机投影+detach,正面=机制下界证据,
+负面≠机制死刑(仅降优先级);若 topn 显著赢 dense 则是可发表级独立发现(DSA 在深度轴有效),
+优先写社区 PR。解析器 tools/parse_loom_verdict.py 已含全部规则,判决时禁止事后改阈值。
+
+**loom v5 在途状态**:T4 上 base 臂 step0 loss 2.6089 anchor 已捕获,曲线碎片化
+(stream 重连丢段);v5 无 checkpoint 修复,headattn 臂必 OOM——v5 数据一律只作参考,
+判决等 v6 确认轮(预注册规则 C 已编码)。
