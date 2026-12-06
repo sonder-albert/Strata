@@ -9882,3 +9882,10 @@ stage-2 预设计的完整实现,v6 判决落地当天即可点火。**leader �
 - 事实链:`gh workflow run check.yml --ref inkling-metal-opt` 返回 GitHub API **HTTP 422: Actions has been disabled for this repository**;`b1f2a86e5/1c00187d4/097aad259` 对应 `check-runs total_count=0`。因此最近 push 没有 CI 可失败。
 - 历史邮件语义:11-29/11-30 的 run 中 Docs/Title area/Metal build/Backend compile checks 均 success;名为 `Checks` 或少量 backend run 的 `cancelled` 是 workflows 的 `concurrency: cancel-in-progress` 在连续 push 下主动取消旧 run,并不等同测试失败。邮件客户端把 cancelled 汇总成 failed,造成噪音。
 - 行动:需要用户在 GitHub 网页检查 `sonder-albert/Strata` 的 Settings → Actions 是否被禁用/受限(或账号级 Actions 策略);恢复后新 push 才会产生真实检查。标题前缀规则真实存在,但 PR2 标题已合规,不能解释当前零 check-run。
+
+## 2026-12-07 05:55 — TableTune 式 spec cost-table harness 落地(mock 验证 PASS)
+
+- 新增 `tools/spec_cost_table.py`:扫描 `parallel × INK_SPEC_ND` 网格,贪婪 block 链 + ngram 关闭以保证深度可控,采集 `INK_VERROW_DUMP` 的 vf witness,输出每 cell 的 rows/nspec/pf 分布、ms 分位数和全局最小二乘拟合 `ms = a + b*rows + c*nspec + d*pf`。这是 wave72 TableTune 方法论的本机硬件先验,供后续 CurveK/D-cut/CB 调度使用。
+- **mock 端到端验证 PASS**:`parallel=2 depth=2` cell 产出 23 条 vf、rows 分布 [2,3,4,6]、拟合 R² 正常——证明 GENERATE 多槽协议、witness 采集、拟合器链路真实可达;真机数值要等 GPU 空档。
+- 修真实 bug:`spec_cost_table.py` 与 `sampled_spec_ab.py` 继承旧脚本的 `/opt/anaconda3/envs/pytorch_venv/lib/python3.11/site-packages` 路径在本机不存在(实际 python3.13),不修则真机起跑即 ModuleNotFoundError。
+- 关键实现细节:parallel cell 必须用 `GENERATE <req_id>` 多槽协议;plain `GEN` 是 solo slot-0 路径,会让 parallel 测量退化成串行 vacuous leg(与 copy-prop vacuous-leg 同类陷阱)。

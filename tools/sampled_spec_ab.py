@@ -159,7 +159,7 @@ def main():
     ap.add_argument('--draft', default='on', choices=['auto', 'on'])
     args = ap.parse_args()
 
-    sys.path.insert(0, '/opt/anaconda3/envs/pytorch_venv/lib/python3.11/site-packages')
+    sys.path.insert(0, '/opt/anaconda3/envs/pytorch_venv/lib/python3.13/site-packages')
     from transformers import AutoTokenizer
     tok = AutoTokenizer.from_pretrained(args.tokenizer)
     ids_list = []
