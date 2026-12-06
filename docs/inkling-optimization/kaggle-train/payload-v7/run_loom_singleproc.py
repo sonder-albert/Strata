@@ -240,8 +240,19 @@ def train_arm(model, text_model, lm_head_w, samples, inkt, args, arm,
         log(f'{arm} params: {bank.num_params()/1e6:.2f}M')
     elif arm == 'lora':
         n_sc = T.SidecarBank(d_k=args.d_k, wrank=args.wrank).num_params()
-        rank = max(4, int(n_sc / (T.NUM_LOOP * 3 * 2 * T.D_HID)))
-        log(f'lora control rank={rank} (param-matched to sidecar)')
+        # 2026-12-07 fix: rank solved from DISCOVERED dims — Inkling q is
+        # 2304x3072, k/v are 2304x1024; the din==dout formula under-sized
+        # the param-matched control by ~13%.
+        dim_sum = 0
+        n_projs = 0
+        for ll in range(T.NUM_LOOP):
+            layer = layers[T.LOOP_START + ll]
+            for kind, lin in T._find_attn_projections(layer):
+                dim_sum += lin.in_features + lin.out_features
+                n_projs += 1
+        assert n_projs == T.NUM_LOOP * 3, f'lora discovery incomplete: {n_projs}'
+        rank = max(4, int(n_sc / dim_sum))
+        log(f'lora control rank={rank} (param-matched to sidecar, dim_sum={dim_sum})')
         loras = []
         for ll in range(T.NUM_LOOP):
             layer = layers[T.LOOP_START + ll]

@@ -10130,3 +10130,28 @@ subagent 报告 research/wave76-expert-traffic-scan.md(修正后范围;幻觉防
 **唯一存活杠杆(低优先级登记)**:Q4 sub-4bit 认知资产——LoopQuant(2610.16368,首个 looped 专用 PTQ,确认早期 loop 误差递归传播机理)+ RTAQ(2611.37751,2bit MoE,关键在 ~2% 终止 expert 非均匀 bit 分配)。Inkling 已是原生 NVFP4,二次 PTQ 零先例;可移植的是**评估纪律**(per-pass 分层测量)与非均匀分配思想。立项前置依赖激活统计设施,不排期。
 
 **expert 流量方向总账**:字节削减只剩 NVFP4 原生 checkpoint(训练侧/社区侧,PR #7458 管道已备)与 ELR 式首 loop 复用(11.7%,训练期正则依赖,需训练预算)。引擎侧 expert 流量优化**全部封案,禁止重扫**。推理速度主攻面收敛为:CB serving 摊薄(在测)、draft 对齐(训练,排队最后)、架构魔改(loom/engram,算力阻塞)。
+
+## 2026-12-07 07:00 — loom v6 lora 对照臂修复:q/k/v 是复合模块,discovery 全数落空(v5 arm=lora rc=2 根因)
+
+**根因**:transformers 的 Inkling2 实现里 q/k/v 投影是**复合模块**——
+`Inkling2LoopQueryProjection`(内含 `linear`+log-scaled L2 clip norm)、
+`Inkling2LoopKeyValueProjection`(内含 `linear`+shortconv+norm),权重 checkpoint 名
+`attn.wq_du/wk_dv/wv_dv` 经 depthkv_common 映射到 `q_proj.linear/k_proj.linear/v_proj.linear`。
+原 `_find_attn_projections` 只检查 `isinstance(nn.Linear)`,而 `q_proj` 本身是自定义 Module,
+**三个投影一个都匹配不到**——lora 臂走五步 loss 2.38 健康地训完 base 臂后,rc=2 直接死亡,
+"no attention q/k/v projections discovered"。**同 bug 若在 v6 确认轮重犯,全部判决数学作废**
+(lora 是参数匹配对照臂,没有它 headattn 胜出无法归因 routing-vs-capacity)。
+
+**修复**(payload v6+v7 四处同步):
+1. `_find_attn_projections` 先查 `q_proj/k_proj/v_proj`,非 Linear 则下钻 `.linear` 属性——
+   对 Inkling 复合结构命中 24/24 层全部三投影(实测 meta-model 验证);
+   保留 `query/key/value` 兜底名向后兼容。
+2. **lora rank 公式修正**:原 `n_sc / (NUM_LOOP*3*2*D_HID)` 假设 din==dout==2304,
+   但实测 q: 2304→3072(nh24×hd128),k/v: 2304→1024(nkv8×hd128)——旧公式把对照臂
+   **欠配 ~13%**,而参数匹配是这个臂存在的全部意义。改为从实际发现的 (din+dout)
+   求和解 rank,并加 `n_projs == NUM_LOOP*3` 断言(发现不完整立即死,不再静默欠配)。
+
+**验证**:meta-model 发现测试 24/24 层命中(q in=2304 out=3072 / kv in=2304 out=1024);
+smoke 全套 PASS(sidecar+headcar+headattn+headattn-topn 不变式、SparrowND 拆分、
+patch wrap/restore)。v6 watchdog(12-12 配额刷新自动点火)每次 push 前强制 rebuild
+kernel.py,修复必然进舱,无需人工干预。

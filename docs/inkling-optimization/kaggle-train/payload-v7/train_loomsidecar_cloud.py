@@ -865,6 +865,14 @@ def _find_attn_projections(layer):
     for cont in containers:
         for kind in ('q_proj', 'k_proj', 'v_proj', 'query', 'key', 'value'):
             lin = getattr(cont, kind, None)
+            # 2026-12-07 fix: Inkling2 q/k/v are COMPOSITE modules
+            # (Inkling2LoopQueryProjection / Inkling2LoopKeyValueProjection)
+            # whose actual weight lives on `.linear` — isinstance(nn.Linear)
+            # never matched, so the lora control arm died with
+            # 'no attention q/k/v projections discovered' (loomsidecar v5
+            # arm=lora rc=2 after burning the full base arm).
+            if lin is not None and not isinstance(lin, nn.Linear):
+                lin = getattr(lin, 'linear', None)
             if isinstance(lin, nn.Linear):
                 short = 'q' if kind.startswith('q') else ('k' if kind.startswith('k') else 'v')
                 found.setdefault(short, lin)
@@ -1030,8 +1038,20 @@ def main():
         log(f'{args.arm} params: {bank.num_params()/1e6:.2f}M (kind={kind})')
     elif args.arm == 'lora':
         n_sc = SidecarBank(d_k=args.d_k, wrank=args.wrank).num_params()
-        rank = max(4, int(n_sc / (NUM_LOOP * 3 * 2 * D_HID)))
-        log(f'lora control rank={rank} (param-matched to sidecar)')
+        # 2026-12-07 fix: rank must be solved from the DISCOVERED dims, not
+        # din==dout==D_HID — Inkling q is 2304x3072, k/v are 2304x1024, so the
+        # old formula under-sized the control by ~13% (param-matching is the
+        # entire point of the arm).
+        dim_sum = 0
+        n_projs = 0
+        for ll in range(NUM_LOOP):
+            layer = layers[LOOP_START + ll]
+            for kind, lin in _find_attn_projections(layer):
+                dim_sum += lin.in_features + lin.out_features
+                n_projs += 1
+        assert n_projs == NUM_LOOP * 3, f'lora discovery incomplete: {n_projs} != {NUM_LOOP * 3}'
+        rank = max(4, int(n_sc / dim_sum))
+        log(f'lora control rank={rank} (param-matched to sidecar, dim_sum={dim_sum})')
         loras = []
         for ll in range(NUM_LOOP):
             layer = layers[LOOP_START + ll]
