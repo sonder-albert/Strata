@@ -9790,3 +9790,10 @@ McClintock 实测复核:**(1) CLI 产线 coupon 是账户级死路**——产线
 **relay repo 已推**(ms-relay master c90f013):ms_loom_run.sh + run_loom_singleproc.py(crash-resume 版)+ train_loomsidecar_cloud.py + depthkv_common.py + sparrow_ndim.py。**事故记录:首次推送时 loom commit 误删 engram/ctrlgate payload 文件(.git/config 缺失导致 git 状态误读),已立即恢复并单独提交——教训:relay repo 操作前先验证 `git remote -v` 与 `git status` 一致性,`.git/config` 缺失(/tmp 老化)是静默腐败的早期信号。**
 **runner 设计**(ms_loom_run.sh):NAS 持久化 loom journal+ckpt(/mnt/workspace/loom-v6/out),native nvfp4 checkpoint NAS 一次性下载(modelscope.cn 同区内网),torch 链 dequant(_HAS_TRITON=False 已固化),LOOM_OUTDIR 环境变量,8h total-hours 预算,done-gate 幂等(六臂全完成自动空转)。**vigil BOOT_CMD 已更新**:ctrlgate → engram → **loom** 链式 wake loop;Mac 侧 harvest 清单加六条 loomjournal。第一次 boot 需复查 quota 单位(quota-probe.done 已埋点)。
 **纪律核查**:transformers>=5.25.0(inkling2_loop)强制升级+硬验证,与 engram runner 同一门禁;liger 未用(loom 的 CE 走 chunked_softcap_ce)。
+
+## 2026-12-07 01:50 — 基座线审计收口:unbound 判决已终审,hybrid 重建必要性重估
+
+**审计结论(无需新实验,纯证据整合)**:
+1. "以后都用 unbound" 原始动机(快+不降智)在标准 bench 两条都不成立——wave 终审(8405 行)已判:unbound-v3 math500 acc 88.2%/ntok 中位 395,token 成本是 run10-step16(217)的 1.8 倍,正确率低 5-6pp。unbound 的正确定位=**后训练起点/基座**(7989 行),不是终点也不是生产模型——run 系谱训练正是这么做的,基座线**不存在未决问题**。
+2. 由此 hybrid(x-base-trunk-unbound-exp)重建优先级重估:hybrid 的 90.7% gsm8k 是"未训练 bisect"数字,已被 run 系(94.7%+)全面超越;其发布价值只剩"专家移植方法论"的社区贡献。**sq10repack 重建(~10GB+数小时 CPU)暂缓**——若 run15 verdict 不利且发布计划重回 hybrid 再启动;MODELCARD-DRAFT 的 pending 状态如实反映了这一点,不是疏漏。
+3. q10 量化版本:unbound-v3-sq10-sq10repack.strata(9.97GB)**已在本地且验收过**——用户问"如果他们没发布 unbound q10 量化那我们就自己做一个类似的东西",答案:已经做出来了(release-unbound-q10/README.md),无需重复建设。
