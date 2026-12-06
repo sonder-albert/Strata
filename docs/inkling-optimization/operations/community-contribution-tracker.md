@@ -36,3 +36,15 @@
 ## 更新纪律
 
 每次 verdict 落地时同步本表;发布前必须在主流 bench 上验证(standing order);hf 发布的模型卡必须含 scope/limitation 披露(ctrlgate-v1 模板)。
+
+## 2026-12-07 新增候选
+
+| # | 交付物 | 依赖 | 备注 |
+|---|---|---|---|
+| 11 | tarat122 selfspec-p1 第三方 draft 的 Metal 移植评估 | draft 对齐阶段开工(优先级末位) + GPU 空档 | 配方公开(r64/α128/120 attn 模块/89.3% teacher-forced一致率),H200 eager 1.93×。本机适配悬而未决:M1 Max 权重流主导,draft 每 token 一次全模型 1-pass forward(~1/3 权重流) vs dspark tap 近零成本——tarat122 用质量(89.3% vs 我们 i=1 0.105)换成本,经济交叉点必须在 merged-verify parallel 口径实测,禁止从 H200 eager 数字外推。引擎先决条件:pass_override/reduced-passes 已存在(runner.h:315/516),缺的是 foreign-LoRA merge → strata draft ckpt 管线 + verify 侧 trunk 不带 adapter 的隔离确认 |
+| 12 | engram int8 tables(15.9GB)Kaggle dataset | engram-int8-convert CPU kernel 完成(运行中,零配额) | int8/row 量化实测 0.6% 误差,单 dataset 放得下;dataset 建成后 engram-graft kernel 解冻(12-05 死因根除) |
+
+## 判决更新
+
+- packed-repair(#负面归档)补充:LOON amendment  item 1 已被本次测量结案,cb-v2 设计文档已同步状态。
+- tile-quantization audit 落地:rows=8 甜区(-12.7ms 残差,n=113)入 CB v2 设计;rows=16 超线性(+31ms,单 cell 来源)标记需控变量复测——**该复测可作为 GPU 空档搭车腿,不单独占腿**。
