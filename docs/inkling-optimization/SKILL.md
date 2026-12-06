@@ -9304,3 +9304,22 @@ metadata 确认)、loom v6 落地后按 parse_loom_verdict 判决;若 headattn �
 stage-2 = 写路径梯度恢复(截断式:keys 训练,vals detach,跨层截断深度 ~4-6 pass-layer)
 + Metal 侧推理布局设计(O(depth) 实体注册表是唯一推理友好变体,M∝T 的 sidecar/headcar
 即使赢也要另想部署形态)。
+
+## 2026-12-06 21:05 — loom v6 优化器合规化 + 单进程 runner 验证
+
+**优化器修正**(standing order "统一 muon 系" 对齐):v5 payload 是纯 AdamW,不合规。
+v6 落地 `sparrow_ndim.py`:Sparrow Newton-Schulz 本就 batched(dim=(-2,-1) 范数 + @ 收缩),
+对 3D/4D bank 参数逐 slice 正交化即可,无需 reshape。路由规则(engram payload 先例 +
+gain 排除):矩阵参数(≥2D 且名字不含 'gate')→ SparrowND;1D 向量 + 意外 2D 的 per-head
+gain(gate_inject[layer,head] 等)→ AdamW(lr×0.1)。lora 臂同样走 SparrowND——这是各臂
+统一的优化器面,臂间可比性保持;**v5 截尾曲线与 v6 不可直接比较**(优化器面不同),
+v6 是自足确认轮。CPU 功能测试 PASS:4D 矩阵正交化后更新生效、gate 正确排除在 spectral 外。
+
+**run_loom_singleproc.py 验证**:ast 定义顺序扫描干净(depthkv lm_head 教训的固化检查),
+模块级 import smoke OK(torch/depthkv_common/train_loomsidecar_cloud 全链导入无副作用),
+train_arm 内 opts 构建在训练循环之前。kernel push 前 build_loom_kernel.py 强制重建的纪律
+已由 push_watchdog_v6.sh 内嵌(每次 attempt 前重建)。
+
+**遗留已知缺口**(诚实条款):T4 上 headattn 臂的反向内存未实测——fp32 einsum 链在
+36 个 pass-layer × E~800 实体下可能超 14.56GB。v6 的 [mem] 前 3 步自证日志是第一道闸;
+若 headattn 系 OOM,处置是梯度截断(registry 深度窗口化)而非减配。
