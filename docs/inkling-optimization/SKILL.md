@@ -9763,3 +9763,10 @@ loom-headattn-preregistration.md 第六节,仅判决触发后启用。
 **LoFormer-D 警示**:token-dependent keys 使垂直 routing 失败——打击对象是 stage-2 可训练写端(第二个独立死因假说),stage-1 冻结随机键反而接近赢家形态。stage-2 配方加"键更新频率/EMA 系数扫描"子实验。
 
 **规则 B 新增约束**(数据落地前):(i) sparse-free 出口先验上修——CARE 报告 dense 跨层 attention 权重坍缩到 1-2 层,与 mHC ~2 有效流互证;若 dense≫topn 需双重归因,先查 dense 臂 diversity 探针 top5_share(dense 本身高度集中而 topn 仍输 → 梯度失配而非长尾信息);(ii) 组合置信度 85-90%→~90%,残存风险=全文不可达(arXiv 镜像对 2605.x ID 张冠李戴,写作阶段需在可通机器补真全文)+非英文文献未覆盖。
+
+## 2026-12-07 00:30 — wave69 入库(research/wave69-fresh-scan-2026-12-06.md,12 月新文献)
+
+**ADOPT-testable 两件,测试顺序按零训练优先**:
+1. **ReFit(2612.00644)——draft 路由层**:0.58M 参数 predictor 读 target hidden state,per-prefix 在候选 drafter 间路由,硬件校准 cost model 定价,目标是 cost-per-committed-token 而非接受率。**这是我们 LoopCD/DFlash2/draft-reserve 之上的缺失层**。零训练第一步:在现有 bench harness 上测 per-drafter 成本分布——若 workload 内没有路由方差(一个 drafter 恒赢),0.58M head 不值得训,路线直接关闭;有方差才进训练。greedy verify 的输出不变性意味着训练数据可离线并行精确采集,无探索成本。注意 batch-1 现实先验:2604.11883 独立证据 spec decode batch-1 仅 ~1.09×,收益在 batch 8-32——drafter 成本比接受长度更重要,与 ReFit 的指标选择同向。
+2. **MiniMesh(2612.04031)——prefill prefetch 死刑候选**:prefill Top-16 experts 只覆盖 decode dispatches 的 28.6%——若在我们的 128-expert looped MoE 上复现,prefill-informed expert prefetch/pinning 前提死亡。测量需要 expert-routing 轨迹,当前 INK_TRAJ_LOG 是否含 expert id 待核——若不含,这本身是 engine 仪表工作,排进 CB server 队列尾部。
+**TRACK**:SealKV(2612.02990,byte-saving 但 CUDA-only,只在压缩率打过我们 int4 KV 时才 port);mradermacher GGUF KLD ladder(~2.2bpw 质量悬崖,外部校准点);gmlx(GGUF-native Metal runtime,竞品情报)。**空车道(诚实记录)**:looped 架构无新件;Muon 12 月无新进展;Inkling 生态无新 post-train。
