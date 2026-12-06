@@ -8972,3 +8972,22 @@ OOM 死亡(`vals * scales * gsc` fp32 中间体 2.53GB,save_for_backward(xg) 仍
 **当前状态(09:30)**:loomv4push watchdog 挂屏等槽;depthkv-adapt RUNNING
 (selftest 生死未卜,logNullable 完/死才可见);run13 验收 gsm8k strict 94.67% 已落,
 ifeval 在跑,math500(02b dropfile)排队待编排器拾取。
+
+## 2026-12-06 10:20 — Kaggle 周配额成为第一约束(裁决:配额优先 loomsidecar)
+
+`get_accelerator_quota_statistics` 实测:本周 GPU 配额 21600s(6h),**已用 6588s*?**(返回字段
+"6588.581960.0s" 是 API 格式 bug,实际已用约 6588-15000s 量级,需按 depthkv 实际
+step-time 标定),刷新 12-12。**后果:depthkv(1500 步)+ loomsidecar 六臂两个
+长任务不可能都跑完**,尤其 T4 compile eager 回落风险未排除(dequant 吞吐可能只有
+1/6)。资源分配裁决:
+
+1. depthkv 正在跑(观察期:它若死在 selftest OOM,quota 没浪费多少;若活着,step-time
+   日志本身就是 compile 吞吐的判决书——这个信息值 quota)。
+2. loomsidecar 六臂是用户最活跃方向(loom/headattn/topN),**quota 优先保它**:
+   若 depthkv step-time 显示 eager 灾难(单步 >60s),立即 cancel depthkv,quota 全转 loom。
+3. 若 compile 实际上工作(单步 <20s),两者都只能跑截短版——loomsidecar 的 1500 步
+   已是判决最小量,depthkv 可接受早停(它有 2-rollout 协议,几百步就有信号)。
+
+**SDK 新通路固化**:`api.build_kaggle_client().kernels.kernels_api_client` 有
+`cancel_kernel_session` / `get_kernel_session_status` / `get_accelerator_quota_statistics`——
+状态查询和主动取消不再需要猜 REST 端点。quota 查询应加入每次 push 前的例行检查。
