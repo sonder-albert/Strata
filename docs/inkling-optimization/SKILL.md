@@ -9779,3 +9779,8 @@ McClintock 实测复核:**(1) CLI 产线 coupon 是账户级死路**——产线
 ## 2026-12-07 00:50 — loom payload 云迁移准备:输出路径参数化(LOOM_OUTDIR/LOOM_OUT 环境变量)
 
 `run_loom_singleproc.py` / `train_loomsidecar_cloud.py` 的 `/kaggle/working` 硬编码已参数化(Kaggle 行为默认不变),payload 冒烟 9/9 PASS(含 headattn/topn 变体),kernel.py 已重建。任何云迁移(ModelScope/Colab/其他)不再需要改 payload 本体。repo 镜像已同步(kaggle-train/payload/)。
+
+## 2026-12-07 01:10 — loom v6 crash-resume 落地(ModelScope 硬杀生存性) + ModelScope lane CAN-HOST
+
+**crash-resume**(payload 已改,kernel.py 已重建,单元检查 PASS):per-arm journal 文件镜像 stdout 训练行 + 每 eval-every 边界存全量 checkpoint(bank/lora+optimizer+numpy RNG 位置,权重仅几 MB)。重启语义:已完成 arm 重放 journal 后跳过(parser 重建完整曲线);进行中 arm 重放前缀+从 checkpointed step 精确恢复——同样本流、同优化器状态。新增 `--total-hours` 全局预算旗(剩余 <20% 跳余臂,截断声明)。**截断纪律重申:跨重启 arm 的曲线按预注册"截断 arm 可判负"规则处理,resume 只是把截断概率降到最低,不改变判决口径。**
+**ModelScope lane 可行性终审(CAN-HOST,NEEDS-USER-ACTION)**:V100 24GB/8核32GB/torch2.13+CUDA13 预装(无百度 torch 禁令),GPU 配额剩 70900 单位(单位未明,首次 boot 跑 1 分钟复查判定);唯一不能自动化的是启动(滑块验证——用户历史"点了仍下线"的真相是**滑块从未真正过完**,GmtModifiedTime 冻结 12-02 为证)。`screen ms-vigil4` 值守链已就绪:启动后自动建 terminal exec 通道+keepalive+runner+NAS 回拉。**单用户动作:modelscope.cn/my/mynotebook 点 GPU 启动,弹滑块先过完验证再确认。** loom v6 迁移前提(crash-resume+路径参数化)已全部落地。

@@ -49,11 +49,42 @@ def log(*a):
     print(*a, flush=True)
 
 
+# ---- crash-resume journaling (2026-12-07, ModelScope hard-kill survival) ----
+# Cloud instances (ModelScope free tier esp.) hard-kill at wallclock limits.
+# The verdict parser consumes stdout 'step N: loss' lines delimited by
+# '== phase 1: training arm=' markers, so we mirror every training-relevant
+# line into per-arm journal files and checkpoint full train state (bank +
+# optimizer + numpy RNG position) at every eval-every boundary. On restart:
+# completed arms are skipped, journaled lines are RE-EMITTED to stdout (the
+# parser reconstructs full loss curves), and the in-progress arm resumes
+# exactly at the checkpointed step — same sample stream, same optimizer state.
+def journal_dir(args):
+    return os.path.join(os.environ.get('LOOM_OUTDIR', '/kaggle/working'), 'loom_journal')
+
+def journal_path(args, arm):
+    return os.path.join(journal_dir(args), f'{arm}.log')
+
+def ckpt_path(args, arm):
+    return os.path.join(journal_dir(args), f'{arm}.ckpt.pt')
+
+def jwrite(args, arm, line):
+    os.makedirs(journal_dir(args), exist_ok=True)
+    with open(journal_path(args, arm), 'a') as f:
+        f.write(line + '\n')
+
+def journal_read(path):
+    try:
+        return [l.strip() for l in open(path) if l.strip()]
+    except Exception:
+        return []
+
+
 def train_arm(model, text_model, lm_head_w, samples, inkt, args, arm,
               first_dev, device):
     """Train one arm. Mutates the model with the arm's patch/LoRA and
     restores it afterwards. Returns nothing; loss lines go to stdout."""
     log(f'== phase 1: training arm={arm} policy=shared steps={args.steps} ==')
+    jwrite(args, arm, f'== phase 1: training arm={arm} policy=shared steps={args.steps} ==')
     # per-arm torch reseed: reproduces v5's per-subprocess identical-init
     # discipline (each v5 arm was a fresh process with default torch RNG).
     # without this, single-process lora A / bank inits diverge across arms
@@ -124,13 +155,46 @@ def train_arm(model, text_model, lm_head_w, samples, inkt, args, arm,
         opts = split_optimizers([(f'lora{i}', p) for i, p in enumerate(trainable)], args.lr)
     else:
         opts = []
+    # crash-resume: if a checkpoint exists for this arm, restore train state
+    # and fast-forward the numpy sample rng to the checkpointed position.
+    # The re-emission of journaled loss lines happens in main() BEFORE this
+    # call, so stdout already carries the prefix; here we only continue it.
+    resume_step = 0
+    ckpt_file = ckpt_path(args, arm)
+    if os.path.exists(ckpt_file):
+        try:
+            ck = torch.load(ckpt_file, map_location=first_dev, weights_only=False)
+            if bank is not None and 'bank' in ck:
+                bank.load_state_dict(ck['bank'])
+            elif trainable and 'lora_flat' in ck:
+                flat = torch.cat([p.detach().reshape(-1) for p in trainable])
+                saved = ck['lora_flat'].to(flat.device)
+                assert saved.numel() == flat.numel(), 'lora flat size mismatch'
+                off = 0
+                for p in trainable:
+                    n = p.numel()
+                    p.data.copy_(saved[off:off+n].reshape(p.shape).to(p.dtype))
+                    off += n
+            if opts and 'opt_states' in ck:
+                for o, st in zip(opts, ck['opt_states']):
+                    try:
+                        o.load_state_dict(st)
+                    except Exception as e:
+                        log(f'[resume] optimizer state restore partial: {str(e)[:60]}')
+            if 'rng_state' in ck:
+                rng.bit_generator.state = ck['rng_state']
+            resume_step = int(ck.get('step', 0))
+            log(f'[resume] arm={arm} restored at step {resume_step} (bank+opt+rng)')
+        except Exception as e:
+            log(f'[resume] checkpoint load failed ({str(e)[:80]}) — arm restarts from scratch')
+            resume_step = 0
     eos = int(inkt.eos_token_id or 0)
     micro_bs = max(1, int(os.environ.get('LOOM_MICRO_BATCH', '1')))
 
     from transformers import DynamicCache
     tlosses = []
     t0 = time.time()
-    for step in range(args.steps):
+    for step in range(resume_step, args.steps):
         bi = rng.integers(0, len(samples), args.batchsize)
         loss_sum = 0.0
         n_micro = 0
@@ -173,7 +237,24 @@ def train_arm(model, text_model, lm_head_w, samples, inkt, args, arm,
                     gg = getattr(bank, 'gate_inject', None)
                 if gg is not None:
                     extra = f' |g|max {gg.abs().max().item():.4f}'
-            log(f'step {step}: loss {np.mean(recent):.4f}{extra}')
+            line = f'step {step}: loss {np.mean(recent):.4f}{extra}'
+            log(line)
+            jwrite(args, arm, line)
+            # checkpoint full train state at every journal boundary — cost is a
+            # few MB write per eval-every steps, buys exact resume after hard-kill
+            if opts:
+                try:
+                    ck = {'step': step + 1, 'rng_state': rng.bit_generator.state,
+                          'opt_states': [o.state_dict() for o in opts]}
+                    if bank is not None:
+                        ck['bank'] = {k: v.cpu() for k, v in bank.state_dict().items()}
+                    elif trainable:
+                        ck['lora_flat'] = torch.cat([p.detach().reshape(-1).cpu() for p in trainable])
+                    os.makedirs(journal_dir(args), exist_ok=True)
+                    torch.save(ck, ckpt_path(args, arm) + '.tmp')
+                    os.replace(ckpt_path(args, arm) + '.tmp', ckpt_path(args, arm))
+                except Exception as e:
+                    log(f'[journal] checkpoint write failed (non-fatal): {str(e)[:60]}')
         # quota guard: honor a wallclock cap so a truncated run still ends
         # after emitting its final loss lines rather than mid-arm silence
         if args.max_arm_minutes > 0 and (time.time() - t0) / 60 > args.max_arm_minutes:
@@ -220,10 +301,12 @@ def train_arm(model, text_model, lm_head_w, samples, inkt, args, arm,
             top5 = sum(probs[:5])
             # dead-entity fraction is relative to entities WRITTEN during probe
             # (not the theoretical 864): entities never selected but present.
-            log(f'[diversity] arm={arm}: entities_touched={n_entities} '
-                f'effective={eff:.1f} top1_share={top1:.3f} top5_share={top5:.3f} '
-                f'mean_router_entropy={(ent_all/max(ent_n,1)):.3f} '
-                f'probe_batches={args.probe_batches}')
+            dline = (f'[diversity] arm={arm}: entities_touched={n_entities} '
+                     f'effective={eff:.1f} top1_share={top1:.3f} top5_share={top5:.3f} '
+                     f'mean_router_entropy={(ent_all/max(ent_n,1)):.3f} '
+                     f'probe_batches={args.probe_batches}')
+            log(dline)
+            jwrite(args, arm, dline)
         else:
             log(f'[diversity] arm={arm}: no selections recorded (gate never opened?)')
 
@@ -241,7 +324,16 @@ def train_arm(model, text_model, lm_head_w, samples, inkt, args, arm,
     gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
-    log(f'arm={arm} done; wall {(time.time()-t0)/60:.0f} min, steps={len(tlosses)}')
+    doneline = f'arm={arm} done; wall {(time.time()-t0)/60:.0f} min, steps={len(tlosses)}'
+    log(doneline)
+    jwrite(args, arm, doneline)
+    # terminal marker: arm complete — remove the resume checkpoint so a restart
+    # does not redo a finished arm, and leave the journal as the durable record
+    try:
+        if os.path.exists(ckpt_path(args, arm)):
+            os.remove(ckpt_path(args, arm))
+    except Exception:
+        pass
 
 
 def main():
@@ -261,6 +353,9 @@ def main():
                     help='wallclock cap per arm (0=off); truncated arms emit final lines')
     ap.add_argument('--probe-batches', type=int, default=3,
                     help='post-training diversity probe batches per headattn arm (0=off)')
+    ap.add_argument('--total-hours', type=float, default=0.0,
+                    help='overall wallclock budget across all arms (0=off); arms starting with '
+                         'less than 20%% of budget left are skipped (truncation declared)')
     args = ap.parse_args()
 
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
@@ -336,7 +431,27 @@ def main():
             break
     log(f'{len(samples)} samples')
 
+    main_t0 = time.time()
     for arm in [a.strip() for a in args.arms.split(',')]:
+        if args.total_hours > 0:
+            spent_h = (time.time() - main_t0) / 3600.0
+            remain = args.total_hours - spent_h
+            if remain < args.total_hours * 0.2:
+                log(f'[budget] only {remain:.1f}h of {args.total_hours}h left — skipping remaining arms starting at {arm} (truncation declared)')
+                break
+        jlines = journal_read(journal_path(args, arm))
+        if any(l.startswith(f'arm={arm} done') for l in jlines):
+            # completed in a previous life: re-emit the full journal so stdout
+            # carries the complete curve for the parser, then skip training
+            log(f'[resume] arm={arm} already complete — re-emitting journal, skipping')
+            for l in jlines:
+                log(l)
+            continue
+        # in-progress arm: re-emit journaled prefix so stdout reconstruction
+        # is lossless, then train_arm picks up at the checkpointed step
+        for l in jlines:
+            if l.startswith('step ') or l.startswith('== phase 1') or l.startswith('[diversity]'):
+                log(l)
         train_arm(model, text_model, lm_head_w, samples, inkt, args, arm, first_dev, device)
     log('ALL ARMS DONE')
 
