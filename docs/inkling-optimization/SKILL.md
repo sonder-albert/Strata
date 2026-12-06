@@ -9450,3 +9450,18 @@ run14 的教训(快照漂移)在管道层的应用。
 **发射链状态**:v6 watchdog(screen `loomv6push`)已确认"push 前强制重建 kernel.py"(build_loom_kernel.py 嵌入 payload 快照),本次修复会随 12-12 配额刷新自动进入 v6 发射。v5 截尾跑仍在 RUNNING(本周配额已透支 109311s/108000s),截尾数据按预注册只作参考。
 
 **用户方向确认备忘**:用户的"head 之间为什么不能做 attention + 完全自由 loom + DSA 式 top-N"= headattn(自由)+ headattn-topn(top-N=16)两臂,全部预注册在案。loom 判决协议不变:同参数同步数 head 变体显著赢 lora(>0.05 nats last-10 mean)→ 机制成立进 stage-2(写路径梯度恢复截断式 + Metal 适配设计);打平 → DROP 转 MoTA/ctrlgate 家族。
+
+---
+
+## 2026-12-06 (晚) wave60 文献扫描 — 12-04..12-06 新到论文
+
+扫描方法:arXiv listing `looped transformer`/`recurrent depth`/`cross-head attention` 按提交日期,一手摘要落盘 `research/wave60-sources/`,完整判决在 `research/wave60-survey.md`。
+
+**判决汇总**(扫描前先对照已 settle 清单过滤):
+- **2611.40948 "What Survives a Loop?"** — 深度历史读取 vs 加法残差,4-pass 训练同规模对比:encoder +10.23pp / decoder +0.96pp。收敛证据:loom headattn 臂正是该机制族的 head 级泛化;decoder 增益小符合"跨 pass 读比 pass 内读更重要"的因果 decode 约束。登记为 loom 判决报告的独立旁证,**不改计划**
+- **2611.38680 cross-head cyclic rings** — QK 参数减半的跨 head 环形共享,scratch-only 无法 retrofit 固定 checkpoint,归档"从头训练架构候选",无行动
+- **2610.35544 StateLoop** — 跨迭代持久门控状态,机制与 Inkling 已有 LoopMessageGate 族(ctrlgate 正在适配的对象)同构——scratch 训练侧的收敛验证,ctrlgate v2 不变
+- **2612.03418 LoopD** — 12-04 已集成的重复条目,确认无新内容;**2612.00989 Speculative Loop** 的实证(depth-8 上训练版 EAGLE-1 快于 native drafting)反向锁定 settled 判决:training-free 浅层草稿劣于训练版 drafter,DFlash/DSpark 训练路线维持为 draft 阶段计划
+- LoopDrive/BiLoopFormer/MoLo/IGGLoop — vision/driving/multimodal 出界
+
+**净变化**:零重规划。loom headattn 仍是跨 head 实体路由的唯一开放前沿(除 Loom 原文外无任何继承者)。
