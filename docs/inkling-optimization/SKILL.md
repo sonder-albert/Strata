@@ -9770,3 +9770,8 @@ loom-headattn-preregistration.md 第六节,仅判决触发后启用。
 1. **ReFit(2612.00644)——draft 路由层**:0.58M 参数 predictor 读 target hidden state,per-prefix 在候选 drafter 间路由,硬件校准 cost model 定价,目标是 cost-per-committed-token 而非接受率。**这是我们 LoopCD/DFlash2/draft-reserve 之上的缺失层**。零训练第一步:在现有 bench harness 上测 per-drafter 成本分布——若 workload 内没有路由方差(一个 drafter 恒赢),0.58M head 不值得训,路线直接关闭;有方差才进训练。greedy verify 的输出不变性意味着训练数据可离线并行精确采集,无探索成本。注意 batch-1 现实先验:2604.11883 独立证据 spec decode batch-1 仅 ~1.09×,收益在 batch 8-32——drafter 成本比接受长度更重要,与 ReFit 的指标选择同向。
 2. **MiniMesh(2612.04031)——prefill prefetch 死刑候选**:prefill Top-16 experts 只覆盖 decode dispatches 的 28.6%——若在我们的 128-expert looped MoE 上复现,prefill-informed expert prefetch/pinning 前提死亡。测量需要 expert-routing 轨迹,当前 INK_TRAJ_LOG 是否含 expert id 待核——若不含,这本身是 engine 仪表工作,排进 CB server 队列尾部。
 **TRACK**:SealKV(2612.02990,byte-saving 但 CUDA-only,只在压缩率打过我们 int4 KV 时才 port);mradermacher GGUF KLD ladder(~2.2bpw 质量悬崖,外部校准点);gmlx(GGUF-native Metal runtime,竞品情报)。**空车道(诚实记录)**:looped 架构无新件;Muon 12 月无新进展;Inkling 生态无新 post-train。
+
+## 2026-12-07 00:40 — Baidu AI Studio lane 终审:loom v6 不可承载(三重封锁,research/baidu-aistudio-pipeline-notes.md)
+
+McClintock 实测复核:**(1) CLI 产线 coupon 是账户级死路**——产线计费域余额为零("余额不足,请充值"已是参数校验的真实拒绝,非 12-03 的服务端 500 故障),产线计费与 notebook 免费额度是两个不互通账户,acoin 付费不碰;**(2) notebook lane 风控墙 8407** 需用户网页手动过滑块;**(3) GPU 配额 resourceWeekQuotaMap 全零**(V100/A100 剩余 0,重置周期未明);**(4) 政策天花板**:就算全解除,notebook CUDA 实例 `import torch` 被平台输出层拦截(12-03 定论),免费 bi-v150S 是无 CUDA 天数智芯卡——torch+triton 负载在百度无任何落地组合。**此 lane 关闭,复活条件全部 user-gated 且就算复活价值存疑,不再主动探测。**
+顺手确认的可用资产:cookie 控制面存活;产线探针零消费可用于未来余额探测;modelscope 权重下载通道 10MB/s 实测。**移植注意点入库:`run_loom_singleproc.py` 产物路径硬编码 `/kaggle/working/loom_{arm}.pt`,任何云迁移必须先参数化**(已按规则未动 kaggle payload)。
