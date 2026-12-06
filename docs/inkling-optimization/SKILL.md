@@ -9897,3 +9897,40 @@ nongreedy-spec-decoding-spec.md 追加§八:(1) 当前 sampled 链不写 margins
 ## 2026-12-07 06:10 — D-cut sampled-chain guard 实装(mock 105/105 PASS)
 
 §八文档语义落地为真 guard 而非措辞:solo 链若实为 sampled(`backend.dspark_sampled_row(slot,0) != nullptr`),D-cut 深度选择整块跳过并发一次性 stderr witness;greedy/copy 链 margins 为真,不受影响。新增 mock 测试(非贪心链 witness  firing + 同配置 greedy 链不 firing)。mock 回归 **105/105 PASS**,serve 编译 PASS。此前实现的"memset 零 margins"从此不再可能被误读为低置信压深度——组合语义从静默降级变为显式互斥。
+
+## 2026-12-07 04:15 — run15-wronglong-step16 终审:H2 FAIL,训练侧 termination 方向关闭
+
+math500 决胜腿 04:07 落地(coverage 1.000),按预注册判读树终审
+(docs/inkling-optimization/research/run15-verdict.md 已推送):
+
+| 门 | 实测 | 判定 |
+|---|---|---|
+| H1 acc | 0.936(≥0.92) | PASS |
+| H2 ntok 中位 | **333**(≤200) | **FAIL** |
+| H2b wrong-ntok 中位 | 1598(≤600,run14 是 1152) | FAIL 且反向移动 |
+| H2c correct-ntok 中位 | 313(≥200 反向保护) | PASS——泄漏假说被排除 |
+| H3 L5 | 0.851(≥0.78) | PASS |
+| H4 ifeval strict | 0.291(≥0.30) | FAIL |
+| H5 gsm8k strict | 0.94(≥0.93) | PASS |
+| H6 loopstress | 1/24(0/24) | FAIL |
+
+**最干净的失败形态**:整形面没有泄漏(H2c PASS,correct 侧长度 252→313 未压缩)、
+能力没有代价(H1/H3 噪声带内),但研磨本身反向移动(1152→1598)。机制解读:
+wrong-long 研磨是**错误轨迹内部的采样吸引子**不是长度偏好——组内 advantage 标量
+信号改变不了逐 token 采样路径。训练侧 termination 方向整体关闭(不留尾巴);
+termination 问题移交推理期工程(cap/early-exit/draft 策略,cb-server v2 merged
+verify 与 d-cut 链均属此类)。**run10-step16 继续占据发布位**(run15 ntok 中位
+333 vs 217,acc 持平,无挑战资格);run14 存档为 termination 训练线终点。
+算力通道(Kaggle/魔搭/百度/Tinker)全部向 loom v6/v7 与 engram 主线倾斜,
+termination 训练不再排队占卡。run15mainstream 腿按预注册不触发。
+
+**方法论沉淀**:H2c 反向保护线设计有效——它让 H2 FAIL 的判读无歧义(排除了
+"整形泄漏到 correct 侧"这个最强的混淆假说)。后续任何行为整形实验必须自带
+反向保护门。
+
+## 2026-12-07 04:15 — gaprof-d2premise GO:decode 间隙 3.3% 证明 d2_gate 值得移植评估
+
+eval 队列最后一腿落地:M=1 no-spec 下 inter-step GPU idle 占比 **3.3%**
+(idle_gap 0.582ms / gpu 16.942ms,final_n=320)。verdict=GO:idle 比例虽小但非零,
+d2_gate(调度层微批填隙)移植评估立项合法。注意 3.3% 的上限决定了 d2_gate 的
+理论收益天花板——这是必要性证据不是充分性证据,优先级低于 loom/engram 主线。
