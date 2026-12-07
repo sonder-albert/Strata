@@ -752,3 +752,28 @@ No allocator rebuild/recompute project. Remaining candidates ranked: pending_que
 front-erase O(n) (trivial fix, low priority), ngram ctx rebuild O(L)/token (~0.1%,
 skip), logits resize amortized-zero (non-issue). The real CB lever is KV/weight
 capacity reduction (TALA/CED/nvfp4), confirming the compression-first main line.
+
+## Amendment 2026-12-07 (wave90): v2 payoff re-ordering — expert amortization is NOT the prize
+
+MoE-CAP (arXiv 2505.14431) cross-checked against Inkling arithmetic: batch-4 decode
+offers top-8×4 = 32 expert-slots per layer per pass onto a 128-expert pool; even
+uniform-random routing unions to ~28 distinct — the reuse factor is ~1.14, nothing
+like the 4× a dense model gets. Expert-pool saturation arrives almost immediately
+as batch grows; "amortize expert weight reads across the batch" is a weak-to-dead
+income stream for MoE at small-to-moderate batch.
+
+Design-target reordering for v2, in payoff order:
+1. **Dense/attention weight amortization** (~29% of non-expert bytes: trunk attention,
+   shared experts, unembed) — scales with batch properly, this is the real byte prize.
+2. **Kernel launch/dispatch overhead amortization** (~600 dispatches/step at batch-1;
+   merge across rows/slots — the megakernel-zoo direction, orthogonal to batching).
+3. **Pipeline overlap of verify windows** (prefill of slot B during decode verify of
+   slot A — the batchprefill premise; currently RED on byte-identity, see 86a diag).
+4. ~~Expert weight amortization~~ — present but small; do not cite it as a v2 selling
+   point, do not size any kernel around it.
+
+Consequence for pending work: the 86a-bpdiag verdict decides whether payoff stream #3
+survives; EcoSpec (design/ecospec-port-design.md) attacks the same bytes from the
+draft-selection side regardless of batching; nvfp4/TALA/CED compression multiplies
+all of the above. None of the reordering changes the pass-composition architecture —
+it changes what we claim and what we measure when validating it.
