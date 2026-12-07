@@ -10866,3 +10866,16 @@ https://github.com/Niko1221/Strata/pull/8640 — head=sonder-albert:nvfp4-pr-reb
 (upstream/main@209be8e61 + b4cadb30b cherry-pick)。正文含全部实测:
 kernel 5/5 bit-exact、tok/s -1% trunk-only 噪声内、requant 质量 caveat 如实声明
 (strict 0.67 只作 kernel 证据不作质量声明)。上游社区贡献首单落地(用户要求)。
+
+
+## 2026-12-08 verify/decode 成本归因三连探针(verify-kernel-utilization-probe.md)
+
+- 边际 verify 行成本 14.04ms/row(timeline n≥76 拟合)为真,但 expert 字节只解释 5-8%;
+  分解后确认大头是**每 token ~2077MB 的结构性字节流**(loop trunk 1365MB=66%)。
+- kernel 带宽实测:Q8 mv1 在 production 形状 157-310GB/s(52-103% roofline)——
+  **kernel 重写上限 ~1.2-1.4×,不是风暴中心**;mpp matmul2d SF4 85GB/s 但仅 M≥16 路径。
+- leg 96:mpp 小窗迁移 REJECT(36.7 vs 42.4 tok/s)。
+- 路线杠杆:trunk 再量化(nvfp4/int4)减半 loop trunk 字节流,且 232MB/pass 进入
+  SLC 射程可能触发跨 pass 缓存正反馈;passcache 标定探针形态已证无效勿重复。
+- 微基准工具入库:ink_verify_kernel_bench/ink_sk23_gemv_bench/ink_q8gemv_bench/
+  ink_roofline+segprof_probe.py。
