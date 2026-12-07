@@ -75,3 +75,25 @@ NeMo 解决的是分布式工程(FSDP2+EP8),RLAT 解决的是 loop 深度的信�
 2. depthkv v7 verdict 解读时对照 CED 的 cold-pass 削减数据(同族不同机制);
 3. RLAT 入训练远期台账(NeMo RL 行旁);
 4. CED 的 SVD 联合吸收做法写入 depthkv/MLA 适配的工程纪律(loop-pass 共享层必须联合 SVD)。
+
+
+## 四、CED-LoRA 全文挖矿补充(2026-12-07 下午,hf-mirror 全文核对)
+
+超出早晨 TL;DR 的关键数字:
+
+- **压缩悬崖定位精确**:`4×1024` 是甜点(1M KV 2.25GiB);`4×768` 过崖(Strat-126 LB2 54.76%→42.86%)。
+  这给出 TALA/depthkv 适配的秩搜索先验:不要低于 ~1024。
+- **2-bit QAT 冷 KV 试过且判负**:RULER 能保 100% 但 LB2-CoT 掉到 52-53%——NVFP4 下不再继续量化。
+- **24v 冷 prefill 变体存在**:pass-1-only(2.13-2.40× prefill)比 36v(1.36-1.52×)更激进,
+  作为可选档——这是 pass-reduction 在 prefill 侧的完整光谱(48v/36v/24v),正是我们 depthkv 的
+  姐妹机制已验证版。
+- **长 decode 的 KV 压缩收益非线性**:B=1 decode+DFlash2 在 8-32K 长上下文 204→539 tok/s(2.64×),
+  而短上下文 code 基本持平(433→422)——收益全部来自带宽释放,印证"容量/流量优化是主线"。
+- **训练配方细节**:Phase A 23M tokens 磨 hot MLA+pass/MoE LoRA;Phase B 22M tokens **100% 冻结 Phase A**
+  只训冷前缀适配器;数据为 10-124K on-policy CoT(many-shot ICL/书籍/多文档 QA)+ 64K repo/多跳任务;
+  ce_weight=0 纯 KL。**Visits 0..4 bit-exact 冻结**保持 DFlash2 兼容的做法确认了 draft-锚定纪律。
+- **评测口径警示**:CED 对照的 official base 数字(math500 85%、LCB-v6 65%、AIME24 80%)与我们内部
+  canonical 口径(math500 94.4%、lcb 24%)不可比——prompt 模板/effort/预算不同。
+  跨项目对比只能用 delta,不能用绝对值。
+- 训练-free 推荐搭配:长上下文服务时配 NoPE Quest + c_mean 稀疏 decode(token 轴稀疏)——
+  与 DSA 同族,是我们 SWA→DSA(已死:转换方向)之外的"服务侧 token 稀疏"活路证据。
