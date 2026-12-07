@@ -462,6 +462,18 @@ def main():
             log(f'{name}: model still missing after {leg["_defer_count"]} defers — running anyway (will fail fast)')
         save_queue(queue)
         verdict = run_leg(leg, st)
+        # 2026-12-08 zombie-loop fix: save_queue filters by verdict, but the leg
+        # is still IN the in-memory queue list here, so the snapshot rewritten
+        # pre-run (line above) kept it and post-run nothing rewrote the snapshot
+        # at all — a respawned orchestrator restored the terminal leg forever
+        # ('skip X: already ok' once per minute). Drop finished legs from the
+        # live list and rewrite the snapshot now that the verdict exists.
+        if verdict in ('ok', 'failed') or (verdict == 'low-coverage' and not leg.get('retry_scale')):
+            try:
+                queue.remove(leg)
+            except ValueError:
+                pass
+        save_queue(queue)
         if verdict == 'low-coverage' and leg.get('retry_scale'):
             log(f'{name}: retrying with timecap x{leg["retry_scale"]}')
             leg2 = dict(leg)
