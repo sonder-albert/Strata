@@ -10832,3 +10832,12 @@ think_tok +74% 漂移警示 v6 验收必须带 ntok 门。**92-sf4check 同腿�
 双侧 0% CPU 死锁(lldb 取证:engine 主线程 cvwait+读线程阻塞 stdin,driver 阻塞 read)。
 修复:GENERATE+唯一 rid(与 dspark_speedab 同协议),ndN 文件清理 bug 同修。
 **协议纪律:serve --parallel>1 的所有 driver 必须用 GENERATE <rid>,裸 GEN 仅用于 parallel=1。**
+
+## 2026-12-07 23:10 三判决(research/copyprop-batchinvar-ubar-verdicts.md)
+
+1. **batch-invariance 不可达实锤**:draft-off 对照 1/4 发散——跨调度逐位一致是数值噪音起源,
+   验收口径正式切换 per-request 对串行基线;vmerge RED 需按新口径复核。
+2. **copy-prop REJECT default-on**:单槽实测激活(copy_paths=88)但慢 18%,copy 挤占 ngram 窗口
+   净损失为正——保留 env 门作 workload-specific 开关。
+3. **ubar fork**:vf 行边际成本 12.8ms/行(R²=0.89);ū(n) 0.94→0.57——n≤3 dedup 必亏,
+   verify kernel 投资转向 re-read 调优;EcoSpec 收益上限反向放大。
