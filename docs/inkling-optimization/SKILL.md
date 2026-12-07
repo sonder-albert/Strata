@@ -10545,3 +10545,16 @@ draft 对齐训练输入就绪。**kaggle 输出下载不续传**:`.kaggle-parti
 
 **engram int8 转换 kernel RUNNING**(CPU 零配额):16 tables → int8/row(0.6% 误差实测),
 产出 15.9GB 进单 dataset 解冻 graft 车道。watcher `engramconv` 监控中。
+
+## 2026-12-07 10:40 — lla-probe 发射前审计完成(第三个发射前拦截)+ engram int8 dataset 上线 + repush 链恢复
+
+**lla-probe 发射前审计**(research/lla-probe-prelaunch-audit.md):**GO**。
+- 致死拦截:`LOOP_END` 未导入 → PassMarginHook 初始化即 NameError,探针零产出(与 dspark-v2 export 同型事故)。py_compile 不可见,AST+pyflakes 证实修复后无其他未定义名。
+- selftest 全 PASS(iid e1=0.393 机会带标定、低秩/正交/消消乐构造全部判别正确、ContrastGram/pass_margin_nll 判别正确);kernel.py 重建 blob 逐字节一致;捕获协议(DepthKVPatch 式全量重实现、conv 单遍、pre-cache 截获)审计正确;配额预算 ~30-40min(6h 周配额 ~10%,全队列性价比最高)。
+- 编队决策:watchdog 顺序不改(loom v6 → depthkv v7 → lla-probe),quota-reject push 本身零成本排队;若配额日出现第二槽空位 lla-probe 可并行——已登记但不改自动化。
+
+**engram int8 dataset 上线**:canhun2026/engram-hy4-int8 已在线上可列(49 文件 15.37GiB,i8 净 14.75GiB)。verify PASS(16 tables max|q| 零 shortfall)。kernel 端 int8 挂载优先逻辑已在 pushdir kernel.py 内(strata-fork b78f10b78)。
+- 事故链实录:09:04 verify+upload rc=1 触发 armed.fail;09:06 手动 upload 成功但 repush watcher 已退出——**链式 watcher 的失败传播是单次性的,手动恢复后必须手动重启下游**。
+- 修复:engramrepush screen 已重启(pid 51842),12-12 撞线重推;pushdir kernel.py/metadata 与 kaggle-engram-graft 逐字节一致(已验证)。
+
+**watchdog 健康核查**:loomv6/depthkv-v7 watchdog 均为 quota-refresh 触发 + push 前重建 kernel.py(snapshot-drift 纪律在内);v2fixseq 第三顺位 slot-filler 存活;tpu-lane-probe v1 complete、v2 推送被 TPU 单会话上限挡住(tpuchain2 重试中);ruler4k 仍在跑(eval pid 98410,cbchain/zsloomchain 自动接力链完整,89/90/91 已在 dropdir 就位)。
