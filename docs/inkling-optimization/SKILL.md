@@ -10758,3 +10758,11 @@ arXiv 一手核验 ID 全真。用户最新 head-loom topn 想法与 loom v6 hea
   成本形式化可迁移。
 - **Recurloop(2612.03907)MONITOR**:水平跨 token loop 改变语义不适用;但"token 身份 vs 携带历史
   表征冲突"机理进 loom 设计约束——注入跨深度信息必须保留未扰动 token 通路(zero-init gate 直觉互证)。
+
+
+## 2026-12-07 20:45 wave92/93 勘误生效(research/wave92-93-correction.md)
+
+wave15d 的 all-depth-supervision 门(Inkling 浅层读出终局一致率 2.13% 实测)重裁:
+**LoopAhead-40037/CopyLoop-shallow-screening/DAS/FlyingStart 零训练迁移全部判死**;
+SpecLoop/LoopD/DWC/Recurloop/CED-Loop 维持;RIVET/CopyLoop 拆分为机制碎片有效。
+元教训落为扫描纪律:判决表首列必须过既有门清单(全深度监督/收敛判据/offload/量化路径)。
