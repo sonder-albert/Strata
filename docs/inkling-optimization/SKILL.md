@@ -10824,3 +10824,11 @@ scalar α0.1/0.4 loopstress 0/24 无回归 + gsm8k 90-91%(噪声内 parity)—�
 loom v6 win 全额归路由。机理:伤害是幅度主导(scalar 阻尼救活,rmsnorm 方向保持反而全灭),
 think_tok +74% 漂移警示 v6 验收必须带 ntok 门。**92-sf4check 同腿落地:SF4 kernel 5/5 bit-exact PASS
 (rebased upstream build),nvfp4 PR 最后一道验收门清——剩双 pack smoke + tok/s A/B 实测待 GPU 空档。**
+
+## 2026-12-07 22:40 ubar-capture 死锁根因修复+重投(95 腿)
+
+53min 挂死根因:driver 用裸 GEN(legacy slot-0 单车道协议)喂 --parallel 4 serve——
+并发协议下 DONE 行形态不匹配,engine 完成首轮后 idle 于 stdin,driver 永久阻塞 readline,
+双侧 0% CPU 死锁(lldb 取证:engine 主线程 cvwait+读线程阻塞 stdin,driver 阻塞 read)。
+修复:GENERATE+唯一 rid(与 dspark_speedab 同协议),ndN 文件清理 bug 同修。
+**协议纪律:serve --parallel>1 的所有 driver 必须用 GENERATE <rid>,裸 GEN 仅用于 parallel=1。**

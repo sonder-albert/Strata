@@ -22,7 +22,7 @@ NAT5 = "Translate the following paragraph into French, then explain the three ha
 NAT6 = "Output a JSON object describing a recipe for chocolate chip cookies, with nested objects for ingredients (name, amount, unit) and numbered steps."
 
 def run_round(nd, tok):
-    for f in (VERROW, TOPK, TOPK + '.meta'):
+    for f in (VERROW + f'.nd{nd}', TOPK + f'.nd{nd}', TOPK + f'.nd{nd}.meta'):
         try: os.remove(f)
         except FileNotFoundError: pass
     env = dict(os.environ)
@@ -49,26 +49,28 @@ def run_round(nd, tok):
     # represent production-ish distributions.
     prompts = [NAT, NAT3, NAT2, NAT4, NAT5, NAT6, REP, NAT]
     MAXGEN = 200
-    inflight = {}
+    # 2026-12-07 deadlock fix: bare GEN is the legacy slot-0 single-lane protocol;
+    # feeding it to a --parallel 4 server starves/serializes and DONE lines never
+    # arrive as expected — driver hung 53min in readline with engine idle on stdin.
+    # GENERATE with unique rids is the concurrent-protocol form every other driver uses.
     pending = list(range(len(prompts)))
-    for k in range(4):
-        kk = pending.pop(0)
-        ids = tok.encode(prompts[kk])
-        p.stdin.write('GEN %d %s\n' % (MAXGEN, ','.join(map(str, ids))))
-        p.stdin.flush()
-        inflight[kk] = True
     n_done = 0
+    def submit(kk):
+        ids = tok.encode(prompts[kk])
+        p.stdin.write('GENERATE r%d %d temperature=0 seed=99 %s\n' % (kk, MAXGEN, ','.join(map(str, ids))))
+        p.stdin.flush()
+    inflight = 0
+    while pending and inflight < 4:
+        kk = pending.pop(0); submit(kk); inflight += 1
     tstart = time.time()
     while n_done < len(prompts) and time.time() - tstart < 1500:
         line = p.stdout.readline()
         if not line: break
         if line.startswith('DONE '):
             n_done += 1
-            if pending:
-                kk = pending.pop(0)
-                ids = tok.encode(prompts[kk])
-                p.stdin.write('GEN %d %s\n' % (MAXGEN, ','.join(map(str, ids))))
-                p.stdin.flush()
+            inflight -= 1
+            while pending and inflight < 4:
+                kk = pending.pop(0); submit(kk); inflight += 1
     try:
         p.stdin.write('QUIT\n'); p.stdin.flush(); p.wait(timeout=30)
     except Exception:
