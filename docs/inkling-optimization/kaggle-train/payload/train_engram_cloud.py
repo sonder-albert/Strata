@@ -160,6 +160,67 @@ class Sparrow(torch.optim.Optimizer):
                 p.add_(upd, alpha=-group['lr'])
 
 
+class AIMuon(Sparrow):
+    """AIMuon (arXiv 2611.27077): Muon momentum recursion untouched; the parameter
+    step is corrected by the gradient-momentum residual's own matrix-sign direction,
+    weighted by spectral-nuclear duality, rescaled to match Muon's update magnitude.
+
+    Algorithm 1 of the paper (verified 2026-12-07 against arxiv.org/html/2611.27077):
+        E = G - M                      (gradient-momentum residual)
+        DM = NS5(M), DE = NS5(E)       (independent spectral directions)
+        nu_M = |<M, DM>|, nu_E = |<E, DE>|
+        lam = c * nu_E / (nu_M + eps)
+        O~ = nu_M * (DM + lam * DE)
+        O  = 0.2 * sqrt(max(m,n)) * (||DM||_F / (||O~||_F + eps)) * O~
+        theta -= lr * O   (plus decoupled weight decay)
+    Reference: c = 0.045, beta = 0.9, eps = 1e-8. GPT-2-small/medium/Qwen3-0.6B reach
+    Muon's final validation loss with 8.98/10.05/6.49% fewer steps. Local control arm
+    required before adopting into any 45M-token surgery recipe (LoRA subspace may shrink
+    the gain — wave87 registration).
+    """
+
+    def __init__(self, params, lr=0.02, momentum=0.9, nesterov=False, ns_steps=5,
+                 weight_decay=0.0, s='muon', correction=0.045, eps=1e-8):
+        super().__init__(params, lr=lr, momentum=momentum, nesterov=nesterov,
+                         ns_steps=ns_steps, weight_decay=weight_decay, s=s)
+        for group in self.param_groups:
+            group['correction'] = correction
+            group['eps'] = eps
+
+    @torch.no_grad()
+    def step(self, closure=None):
+        for group in self.param_groups:
+            for p in group['params']:
+                if p.grad is None:
+                    continue
+                if p.ndim != 2:
+                    raise ValueError('AIMuon is for 2-D matrix params only; use AdamW for the rest')
+                g = p.grad
+                state = self.state[p]
+                if 'momentum_buffer' not in state:
+                    state['momentum_buffer'] = torch.zeros_like(g)
+                buf = state['momentum_buffer']
+                buf.mul_(group['momentum']).add_(g, alpha=1 - group['momentum'])
+                M = g.add(buf, alpha=group['momentum']) if group['nesterov'] else buf
+                # gradient-momentum residual uses the SAME M that feeds the momentum
+                # matrix-sign — the paper's E_k = G_k - M_k with M_k the recursion output.
+                E = g - M
+                ns = group['ns_steps']
+                DM = _zeropower_ns(M, ns)
+                DE = _zeropower_ns(E, ns)
+                nu_M = (M * DM).sum().abs()
+                nu_E = (E * DE).sum().abs()
+                eps = group['eps']
+                lam = group['correction'] * nu_E / (nu_M + eps)
+                Otilde = nu_M * (DM + lam * DE)
+                m, d = p.size(-2), p.size(-1)
+                scale = 0.2 * (max(m, d) ** 0.5) * DM.norm() / (Otilde.norm() + eps)
+                upd = Otilde * scale
+                if group['weight_decay']:
+                    p.mul_(1 - group['lr'] * group['weight_decay'])
+                p.add_(upd.to(p.dtype), alpha=-group['lr'])
+
+
 # ================= native-quant JIT experts =================
 
 E2M1 = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0]
