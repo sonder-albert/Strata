@@ -10655,3 +10655,16 @@ PR body v2(patches/nvfp4-metal-pr-body-v2.md)已含质量证据要求——合�
 draft-alignment-plan(QAT 印证、长窗口严格占优、calibration loss 项);
 llama.cpp Metal NVFP4 down-proj 支持(b12672+,Me-Daniel GGUF 7.4k 下载)意味着
 **llama.cpp 社区已证明 NVFP4 原生 Metal 路径的用户需求**——上游 PR 的动机段可以直接引用。
+
+## 2026-12-07 12:45 — nvfp4 PR rebase 验证完成(upstream 大幅移动后仍然干净)+ GPU 验证排队
+
+- **cherry-pick 零冲突**:upstream/main 从 c23477403 移到 209be8e61(M5 Max 车道 + fp8-KV +
+  SWA ring 修复落地,runner.h +1004 行变更)后,PR 单 commit 全部干净应用。
+- **cmake 全量构建 PASS**(70/70):sf4 pipeline 注册对移动后的 runner 编译通过;
+  ink_linear_sf4_mv1 在 embedded shader header 与最终二进制 strings 中确认存在。
+- **结构性漂移发现**:upstream 的 strata-inkling(ink_main.cpp CLI)不再编译 ink_metal_main.cpp;
+  metal CLI 由 build_mac.sh 独立构建——PR 的 --lin-sf4-check harness 只经 build_mac.sh 编译
+  (/tmp/nvfp4-pr-build2/ 已建好)。**提交 PR 时应在 body 注明验证二进制是 metal CLI 而非 serve binary**。
+- **剩余唯一阻塞**:`--lin-sf4-check` 需要 runner.init 加载完整模型(与"单权重进程"铁律冲突)→
+  GPU 队列(ruler4k 链)落地后跑 `/tmp/nvfp4-pr-build2/strata-inkling-metal --native sq10.strata --lin-sf4-check`。
+  已加入 post-chain runbook 语义:与 88-megakernel A/B 同批执行。
