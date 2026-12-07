@@ -1,0 +1,65 @@
+# verify kernel 带宽利用率探针:边际行成本是真带宽瓶颈,达成率仅 ~25% DRAM 峰值
+
+> 日期:2026-12-08 01:45-02:00 台北。触发:wave91 ubar 判决"verify kernel 投资转向 per-slot
+> re-read 调优"后的第一步测量。工具:/tmp/vkbench/ink_verify_kernel_bench.cpp(生产
+> ink_mpp_moe_gu/dn_dir SF4 kernel,合成 expert 字节,纯计时无数值验证)+ ink_roofline
+> 纯流读对照。GPU 空闲期测量,无权重进程并存。**工具待入库 strata-fork/tools/**。
+
+## 1. 判决三数
+
+| 量 | 值 | 出处 |
+|---|---|---|
+| M1 Max 纯流读 roofline | **287-339 GB/s**(64MB-1GB 扫描) | ink_roofline.metal |
+| 生产 SF4 moe_gu/dn_dir 达成带宽 | **74-85 GB/s**(TM16 生产形状,E=32 冷数据) | ink_verify_kernel_bench |
+| 利用率 | **~25%** roofline;**理论余量 3.5-4×** | 比值 |
+
+结论:**verify/decode 的 MoE 权重流是真 DRAM 瓶颈,但 kernel 只吃到了约四分之一的
+可用带宽。per-row re-read 调优空间巨大且不需要改架构——tile 组织/流水化/占用率是出手点。**
+
+## 2. 对 wave91 ubar 判决的修正(数据稀疏性勘误)
+
+93-ubar-capture 的 vf 成本拟合 **ms = 31.9 + 12.84·rows 不可信**:
+行分布严重偏斜(rows=8 占 246/263,rows=16 仅 4 个高杠杆点),R²=0.89 是杠杆伪影。
+更诚实的对照:rows=8 中位 133.8ms vs rows=16 中位 255.7ms ⇒ 隐含边际 **~15ms/row**
+(区间 10-15ms/row,与拟合同量级但置信度低)。**uba  ū(n) 测量本身不受此影响**,
+REREAD-TUNE/CONDITIONAL 分桶判决维持,但"12.84ms/row"这个数字不应再引用,
+应以"~10-15ms/row,M∈[4,16] 区"表述,并注明需要宽行距扫描腿补数据。
+
+## 3. 机理链(闭环)
+
+1. verify 行窗口 M 典型值 4-9(nd 扫描上限),M1 Max=Apple7 ⇒ `mpp_moe_min_m=16`,
+   **典型 verify 窗口永远走不进 mpp moe_dir 分组 GEMM 路径**,
+   落在 sk23 GEMV 平面(ink_moe_gu_sk23,n≥2 时 threadgroup 内 4-row 复用 tile)。
+2.  ū(n) 低(n=2 仅 0.94,n=9 降至 0.57)⇒ 每行大部分专家 distinct,
+   **每行 ~48MB 权重流量结构性不可去重**——dedup 架构冻结判决维持正确。
+3. 但 48MB @ 340GB/s 应只要 ~0.14ms/row/层-pass 全摊后约 ~5ms/rows=8 窗口;
+   实测 rows=8 窗口 133.8ms。差距来自:kernel 达成仅 ~85GB/s(4× 损失)
+   × 36 层-pass 串行 × attention/trunk 串行依赖。
+4. kernel 内损耗的可能来源(未逐项分离,列为调优假设):
+   SF4 逐权重 LUT 解码的指令开销、K-loop 双 barrier 无流水(权重解码与 MMA 串行交替)、
+   threadgroup 数少时占用率不足(E×36 tile 在窗口小、层内并行度受 tile 计数限制)。
+
+## 4. 出手点排序(按期望收益/成本)
+
+1. **GEMV 平面带宽利用率调优**(sk23/sf4 GEMV 内核: wider lanes per row、
+   K 拆分多 threadgroup、减少 barrier 串行)——目标 85→250+ GB/s,
+   预期 verify 窗口成本降 2-3×,纯 kernel 工作不动架构,逐位性按 plane 纪律单独验收。
+2. **INK_MPP_MOE_MIN_M=2 实验**(env 已存在):让 M∈[2,15] 窗口也走 mpp dir 路径。
+   注意:matmul2d 数值平面 ≠ GEMV bits,属"自洽实验平面",速度 A/B 可作,
+   正确性门按 serving-exactness per-request 口径单独验收;若带宽或占用率更优,
+   值得一次 A/B。**已入队 leg 96**(下方)。
+3. dedup 架构:维持冻结。除非 kernel 调到 roofline 后重测 r(n) 翻转。
+
+## 5. 已入队验证腿(96-mpp-minm2-speedab)
+
+单槽速度 A/B:A=默认(min_m=16,sk23 GEMV),B=INK_MPP_MOE_MIN_M=2(mpp dir)。
+实验平面纪律:B 臂数值平面自洽即可,不与 A 比逐位;tok/s 与接受率为指标。
+GPU 空闲期自动执行。
+
+## 6. 局限
+
+- 微基准用随机字节合成 expert,SF4 LUT/scale 数值分布真实但无非均匀性;
+  计时语义不受数值影响(无数据相关分支),成立。
+- 未分离 gu vs dn 的流水线重叠贡献;未测 INK_MOE_FUSE 路径。
+- roofline 是顺序读;expert 体重定向下的行内 stride 模式可能略低,但 25% 差距
+  远超 stride 惩罚量级。
