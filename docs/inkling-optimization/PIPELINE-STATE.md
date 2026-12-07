@@ -1607,3 +1607,16 @@ canonical math500(n500 cov1.0,chat effort 0.9 gen4096,串行 GPU 队列):
 - **判决:STAY-RUN10**。stock/unbound 对比需求关闭,基座问题不再占用队列。
 - 注:stock 腿 177min vs run10 72min 的 wall 差异含系统 swap 压力污染
   (stock 腿全程在 swap 9.6-10.3GB 下运行),tok/s 口径不受影响;acc 是主判决量。
+
+## 2026-12-07 18:50 passskip Kaggle 包封装完成(条件 watchdog 已 armed)
+
+- `kaggle-passskip/` 全套就位:kernel-metadata(canhun2026/inkling-passskip-adapt,
+  同三 dataset 挂载)、run.py(dataset-first checkpoint symlink,无转换税)、
+  payload(native_inkling_loader 移植版 train_passskip_cloud.py + build_train_data)、
+  kernel.py 29KB 已构建。
+- **push_watchdog 三重门(全部满足才点火)**:① 94 预筛 verdict EASY/MODERATE
+  (HARD/INCONCLUSIVE/FAILED → 自动退出不投资,符合 design doc 的 re-scope 纪律);
+  ② 配额窗口(12-12 后);③ 同 slot 无 peer kernel 在跑(passskip 排队第三位,
+  不与 loom v6/depthkv/engram 争 session)。watchdog 在 screen `passskippush` 存活。
+- 判决链完全自动化:94 腿落地 → watchdog 读到 verdict → 配额+slot 满足 →
+  自动 rebuild+push → 探针结果回传。**全程无人工节点。**
