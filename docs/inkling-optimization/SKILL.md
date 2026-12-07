@@ -10705,3 +10705,22 @@ n=96000/visit):off-diag 保留方差 k128 均值 0.307(共享基门 0.90),v5↔v
 越深 pass 方差越分散(k90: visit5=393 → visit48=941)。**SpecZip 单基压缩对 looped hidden 不成立,
 per-visit 基均匀 k≈940 也只省 59% 体积——draft 阶段的 hidden-cache 策略:Draft-OPD 在线重采集优先,
 per-visit PCA 备选,第一层投影消去技巧保留(与压缩方案正交)。**
+
+## 2026-12-07 19:40 — batchinvar 探针 + copy-prop 单槽速度腿立项入队(93/94)
+
+**背景闭环**:bpdiag-v2 实锤 vmerge catastrophic(2454 prefill rows 混入 verify,r0_essay 第6token发散),
+但 sbp-only(C臂)也 3/7 温和发散。copyprop probe(86d)显示 copy 接受率 78/78=100% 但 parallel-4 饱和下
+copy_paths=0——与 merged-verify 结构性互斥,收益域=低并发/单请求。
+
+**新腿(已入队 dropdir,预注册判决规则写在 leg note):**
+- 93-copyprop-solo-speedab:`--parallel 1` 单槽速度 A/B,测 copy-prop 真实收益域(batch-1 主形态)。
+  工程修复后 STATS 捕获 copy_paths/copy_accepted 反空转门:若 B 腿 copy_accepted=0 则腿无效需复查。
+- 94-batchinvar-probe:`tools/batchinvar_probe.py` 新建。4 prompts x 2 形态(solo 逐串 vs parallel-4 同批),
+  draft on/off 两臂,逐 token id 对比。判决规则(冻结):4/4 逐位一致=>跨调度不变性可达,vmerge 回归按 bug 修;
+  draftoff 对照也发散=>纯调度/数值起源,验收口径正式改为 per-request 对串行基线逐位,
+  跨调度 batch-invariance 在本引擎声明不可达(行组成随调度变、MoE kernel 派发随 M 变)。
+
+**文献侧复核(社媒条目二次裁决,无新行动):**
+MoLT(2611.34923)/TALA(2611.39694)/Floodgates(2611.33896)/LoomKV(2611.32954)/Loom(2611.30634)均已在库并有判决,
+arXiv 一手核验 ID 全真。用户最新 head-loom topn 想法与 loom v6 headattn-topn 臂一致(已在 Kaggle 排队,12-12 配额刷新后点火);
+"完全自由 loom"=loom v6 headattn 全连接臂。TALA 维持 pretraining-only(对已训练 ckpt 零可移植)。
