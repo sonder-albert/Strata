@@ -89,8 +89,11 @@ numbers ship in this PR's validation table before merge — no extrapolation.
 
 - [x] repack host parity (200 rows x 5 widths, bit-exact)
 - [x] SF4-CHECK kernel contract (synthetic, mv1 + mv)
+- [x] SF4-CHECK kernel contract on REBASED upstream build — 5/5 shapes bit-exact
+      vs host dequant reference (M=1..12, max_rel <= 2.7e-4; leg lin-sf4-check-upstream-rebase,
+      2026-12-07 21:44, /tmp/sf4check_result.log)
 - [ ] sq10.strata + sq10-nvfp4.strata dual launch smoke + P3 spot check
-      (leg 92-sf4check, in eval queue)
+      (pending GPU idle slot after ubar-capture chain)
 - [ ] decode tok/s A/B table (same harness as all published numbers on the
       fork: greedy byte-identity required as precondition)
 
