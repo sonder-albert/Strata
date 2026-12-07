@@ -1680,3 +1680,12 @@ canonical math500(n500 cov1.0,chat effort 0.9 gen4096,串行 GPU 队列):
 - 推论:预算侧无解;病根是 RL 后行为塑形缺陷(与 math500 研磨同源不同形);
   Tinker 余额第一个合格用途候选浮现=tool-call 格式 SFT/RLVR(纯 LoRA 标准 API,不违架构纪律)。
   详档 research/bfcl-gencap-verdict.md。
+
+## 2026-12-07 21:20 86-copyprop 腿空转审计:vacuous-by-construction,已修 harness 并重投
+
+- 原版腿(18:59 落地 3min cov0.0)表面 byte-identical+speedup 1.0004,但 **driver 从不查询 STATS**——
+  copy_paths/copy_offered/copy_accepted 完全不可观测,等于两臂都没证明 fire 过,
+  "相同"和"没开"不可区分(经典 q47 教训的变体)。state 已标记 vacuous-invalid。
+- 修复:dspark_speedab.py 在 QUIT 前发 STATS 并把 copy/ng 计数器并入 engine_stats;
+  重投 86b-copyprop-fixed(反空转门:B 臂 copy_paths>0 才算有信号,repeat 行的周期 gen_ids
+  本来就应触发 matcher;为 0 则判 BROKEN 而非 parity)。进队等 bpdiag 后执行。
