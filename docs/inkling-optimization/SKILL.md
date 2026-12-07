@@ -10773,3 +10773,10 @@ SpecLoop/LoopD/DWC/Recurloop/CED-Loop 维持;RIVET/CopyLoop 拆分为机制碎�
   进 repack 工具质量升级候选(纯 CPU PTQ);门禁 repack 前后 parity 不回退。
 - **ZenMargin(2611.39144)ADAPT-远期**:two-limb NVFP4 KV + margin gate,与 LoomKV 无损路线互补;
   立项触发=nvfp4 权重路径落地且长上下文瓶颈实测成立。
+
+## 2026-12-07 21:15 CHALICE-lite 实锤关闭(research/chalice-lite-verdict.md)
+
+wave95 的 CHALICE-ADOPT 判决当日翻转:6 张量实测 weight-MSE sweep 增益仅 1.001x,
+E2M1 网格主导误差,scale 精细化 NOT-WORTH-IMPLEMENTING。repack 维持 naive amax。
+质量余量排序:native QAD > GPTQ 式 output-aware > scale sweep(关闭)。教训兑现了
+"最便宜的决定性探针优先"——8 分钟 CPU 实验省掉一整天错误方向的实现。

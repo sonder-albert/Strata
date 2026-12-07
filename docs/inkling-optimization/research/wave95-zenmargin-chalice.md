@@ -2,7 +2,7 @@
 
 过门检查:均为量化方法论/数值方法,不依赖 all-depth supervision/收敛判据/offload 前提——门全过。
 
-## 1. CHALICE(2612.04850)— ADOPT 为 nvfp4 repack 质量升级路径(训练-free,PTQ)
+## 1. CHALICE(2612.04850)— ~~ADOPT~~ **当日实锤关闭**(见 chalice-lite-verdict.md)
 
 **论文声明**:NVFP4/MXFP4 的 scale(E4M3+FP32 multiplier)不能先连续优化再舍入——
 scale 改变 code 边界、code 又改变最优 scale,耦合。CHALICE 在冻结二次目标(层输出)下
@@ -11,8 +11,9 @@ scale 改变 code 边界、code 又改变最优 scale,耦合。CHALICE 在冻结
 **映射**:strata nvfp4 路径(currently GGUF block_nvfp4 repack + per-16 E4M3 scale + amax/denom)
 的 scale 选取若目前是简单 amax 裁剪,CHALICE 提供质量无损口径下的更优 scale/code 联合选择——
 **直接受益面:骨干 trunk SF4 GEMV 的 P3 spot 质量余量 + nvfp4 PR 的量化保真叙述**。
-行动:dense SF4 PR 落地后评估 repack 工具是否引入 CHALICE 式 scale 优化(纯 CPU PTQ,无 GPU 依赖,
-infra lane 可随时做)。门禁:repack 前后 PPL/parity spot 不得回退。
+行动:~~dense SF4 PR 落地后评估~~ **2026-12-07 21:15 已实锤关闭**(chalice-lite-verdict.md):
+weight-MSE sweep 增益 1.001x,误差被 E2M1 网格主导;scale 精细化不值得实现。
+质量余量在 native QAD/GPTQ 式 output-aware,repack 维持 naive amax 不变。
 
 ## 2. ZenMargin(2611.39144)— ADAPT 为长上下文 KV FP4 化设计参考(远期)
 
