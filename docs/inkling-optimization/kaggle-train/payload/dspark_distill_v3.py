@@ -415,6 +415,64 @@ def gather_batch(idx, taps, toks, abspos, BATCH, C_cap=None):
     return dict(t4=t4, pos_ctx=pos_ctx, clens=clens, at=at, gp=gp, gl=gl, apos=apos)
 
 
+def resolve_npz(WORK, DATA):
+    """Resolve distill_windows.npz, concatenating .partNN shards when the dataset
+    stores them split (inkling-sq10-distill-taps is 4x1.98GB parts, not a single
+    file). Concat target is WORK (kaggle working is 20GB; npz is 7.9GB and /tmp
+    is not guaranteed writable-then-readable across kaggle phases the same way).
+    Falls back to a plain single file in DATA."""
+    import glob, shutil
+    single = os.path.join(DATA, 'distill_windows.npz')
+    if os.path.exists(single):
+        return single
+    parts = sorted(glob.glob(os.path.join(DATA, 'distill_windows.npz.part*')))
+    if not parts:
+        raise FileNotFoundError(f'no distill_windows.npz or .partNN under {DATA}')
+    dst = os.path.join(WORK, 'distill_windows.npz')
+    total = sum(os.path.getsize(p) for p in parts)
+    if os.path.exists(dst) and os.path.getsize(dst) == total:
+        print(f'[data] npz already concatenated ({total/1e9:.2f}GB)', flush=True)
+        return dst
+    t0 = time.time()
+    tmp = dst + '.tmp'
+    with open(tmp, 'wb') as out:
+        for p in parts:
+            with open(p, 'rb') as fh:
+                shutil.copyfileobj(fh, out, 8 * 1024 * 1024)
+    os.replace(tmp, dst)
+    print(f'[data] concatenated {len(parts)} npz parts -> {dst} '
+          f'({total/1e9:.2f}GB in {time.time()-t0:.0f}s)', flush=True)
+    return dst
+
+
+def resolve_weight_files(WORK):
+    """Resolve (mtp.safetensors, core-or-full checkpoint, is_core).
+    Priority: /kaggle/input/inkling-dspark-core mount > WORK copies > HF download."""
+    import shutil
+    CORE = '/kaggle/input/inkling-dspark-core'
+    core_st = os.path.join(CORE, 'dspark_core.safetensors')
+    core_mtp = os.path.join(CORE, 'mtp.safetensors')
+
+    mtp = os.path.join(WORK, 'mtp.safetensors')
+    if os.path.exists(core_mtp):
+        mtp = core_mtp
+    elif not os.path.exists(mtp):
+        from huggingface_hub import hf_hub_download
+        mtp = hf_hub_download('thinkingmachines/Inkling-2-Mini', 'mtp.safetensors')
+
+    if os.path.exists(core_st):
+        print('[weights] using inkling-dspark-core mount (1.85GB) — full 19.5GB ckpt download skipped', flush=True)
+        return mtp, core_st, True
+    st = os.path.join(WORK, 'model-00001-of-00001.safetensors')
+    if not os.path.exists(st):
+        print('[weights] WARN: inkling-dspark-core not mounted — falling back to full ckpt HF download (~19min tax)', flush=True)
+        from huggingface_hub import hf_hub_download
+        st = hf_hub_download('thinkingmachines/Inkling-2-Mini',
+                             'model-00001-of-00001.safetensors')
+    return mtp, st, False
+
+
+
 def main():
     WORK = os.environ.get('DSPARK_WORK', '/kaggle/working')
     DATA = os.environ.get('DSPARK_DATA', '/kaggle/input/inkling-sq10-distill-taps')
@@ -422,7 +480,8 @@ def main():
     dev = 'cuda' if torch.cuda.is_available() else 'cpu'
 
     # --- data ---
-    npz = np.load(os.path.join(DATA, 'distill_windows.npz'))
+    npz_path = resolve_npz(WORK, DATA)
+    npz = np.load(npz_path)
     taps = npz['taps']            # [N,77,4,2304] fp32
     toks = npz['tokens']          # [N,77]
     N, W = taps.shape[0], taps.shape[1]
@@ -433,17 +492,11 @@ def main():
           flush=True)
 
     # --- weights ---
-    mtp = os.path.join(WORK, 'mtp.safetensors')
-    if not os.path.exists(mtp):
-        from huggingface_hub import hf_hub_download
-        mtp = hf_hub_download('thinkingmachines/Inkling-2-Mini', 'mtp.safetensors')
+    # dataset-first resolution (v2fixed): inkling-dspark-core carries exactly the
+    # tensors this trainer reads — HF full-checkpoint download is the 19min fallback only.
+    mtp, st, st_is_core = resolve_weight_files(WORK)
     model = load_mtp(mtp).to(dev)
 
-    st = os.path.join(WORK, 'model-00001-of-00001.safetensors')
-    if not os.path.exists(st):
-        from huggingface_hub import hf_hub_download
-        st = hf_hub_download('thinkingmachines/Inkling-2-Mini',
-                             'model-00001-of-00001.safetensors')
     from safetensors import safe_open
     with safe_open(st, framework='pt') as f:
         embed = f.get_tensor('model.llm.embed.weight').float().to(dev)
