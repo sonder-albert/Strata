@@ -34,6 +34,12 @@ range 是 xet 大文件唯一可靠通道,hub streaming/aria2 均死)。
 - 社科条目二次裁决:MoLT/TALA/Floodgates/LoomKV/Loom 均在库有判决,无新行动;
   用户 head-loom-topn 想法 = loom v6 headattn-topn 臂(Kaggle 排队中),完全自由 loom = headattn 全连接臂。
 
+## 2026-12-07 19:55 run16 bfcl-toolcall-SFT 预注册成稿(待用户点头预算)
+
+research/bfcl-toolcall-sft-preregistration.md:数据 xlam-60k(CC-BY-4.0)+ToolACE(Apache-2.0)已核验,
+污染控制/验收门/归因截断规则全部冻结;路线=LoRA SFT 主、RLVR 备;硬门=math500/gsm8k/loopstress/ifeval。
+GPU 零占用(Tinker 云端),仅验收腿走本地队列。**启动条件:用户确认 Tinker 预算用途。**
+
 ## 2026-12-07 13:45 wave84 + headattn Metal 部署设计 + CB 分配审计
 
 - **wave84-scan.md**:CED-LoRA(ISEEKYAN,HF 12-07)是 KV 压缩架构手术的社区完整落地——
