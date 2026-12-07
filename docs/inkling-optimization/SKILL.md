@@ -10802,3 +10802,18 @@ identity,1.0 接近无阻尼形态;scalar 臂才是真正的阻尼路径内测�
 distill_windows 7.91GB(40.8min)+ gsm8k_tagged 9.62GB(48.2min)+ math500_tagged 11.84GB(21.3min)
 = 29.4GB 全部落地 Kaggle dataset upload_state。中途 SSL 中断一次,resumable 协议 + distillguard
 自动恢复,无数据损失。**本地 distill-windows-out 27GB 删除待用户确认**(draft 阶段训练的云端数据源已就位)。
+
+## 2026-12-07 21:10 zsloom gsm8k 四变体全落地:阻尼是生死变量,zero-shot 增益未现
+
+| 变体 | strict | 对照 | 解读 |
+|---|---|---|---|
+| identity α1.0 | 2.0% | base 93.3% | 裸注入灾难(文献复现确认) |
+| rmsnorm α0.2 | **0.0%** | — | 方向归一化反而最差——方向保留+幅度归一的假设证伪 |
+| scalar α0.1 | 90% | ±2pp 噪声带宽 | 阻尼路径内模型存活,parity |
+| scalar α0.4 | 91% | ±2pp 噪声带宽 | 同上,parity |
+
+**预注册判决(gsm8k 侧)**:无任何变体 ≥ base+2pp——zero-shot 垂直信息流增益**未检测到**。
+但机理信息非零:scalar 阻尼把崩溃从 2% 救到 90-91%,证明注入破坏是幅度问题而非
+"垂直信息流本身有毒";rmsnorm 的 0% 说明方向保持不是正确校准轴。
+剩余判决等 loopstress 四腿(回归门:scalar 臂若 loopstress 0/24 则 zero-shot 判 parity-harmless,
+v6 trained-router 的 win(若出现)全额归路由——这正是 zsloom 要测的归因基线)。
