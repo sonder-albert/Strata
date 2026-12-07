@@ -10851,3 +10851,11 @@ cos p90 0.73 稍好但 rl2 p90 1.17 幅度失真严重。**浅层 pass 退出表
 pass-skipping 训练在没有重设计前不投资**(watchdog 已按设计自动退出,不点火 Kaggle)。
 与既有判决互证:pass 削减 TERMINAL-DEATH(推理侧)+ all-depth-supervision 门(wave15d)
 + zsloom zero-shot parity——同一堵墙的第三个独立测量角度。
+
+## 2026-12-08 00:10 nvfp4 验证判决:kernel 路径成立,requant 质量不可接受(research/nvfp4-validation-verdict.md)
+
+dualsmoke PASS(双 pack 启动正常,tok/s -1% 噪声内,trunk-only 口径);
+P3 spot gsm8k strict 0.67 vs 0.933(-26pp,格式破坏型)——**Q8_ROW→SF4 离线重量化
+在 attention trunk 不是质量无害的**,CHALICE 判决互补确认。PR 照发但定位收紧为
+"native NVFP4 就绪路径",requant 数字只作 kernel 效率证明不作质量声明。
+draft 阶段警示:tap 采集与部署必须同 pack 形态。
