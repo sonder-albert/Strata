@@ -1,5 +1,16 @@
 # 跨 head 垂直 attention 新颖性 / 最近邻文献扫描(2026-12-06)
 
+> **勘误(2026-12-07,优先于下文一切 DenseFormer 相关表述)**:经 `headattn-topn-recipe-review.md`
+> 对 DenseFormer(2402.02622)全文核查,本文 §5/证据表/注 3 中"CLA++/DenseFormer+ 稀疏变体
+> **训练不稳**、早期大面积饱和失效、须拉长 warmup"的说法**在原文中不存在**,按 LoFormer/CARE
+> 同级幻觉处理,立即作废。DenseFormer 实际证据只有两条:① Dilated DWA(隔 k=2/4 层稀疏抽样)
+> **近无损甚至持平 dense**——这反而是"深度轴稀疏化可以无损"的**正面**证据;② "Last K /
+> Connect-to-Last"类只看少数层的变体达不到 dense 增益——即长尾层携带真信息,但该对比是
+> 静态层粒度,不判决 per-token 内容检索。由此:本文"先验下修"结论**撤销**,headattn-topn 的
+> 稀疏先验回到中性偏正;规则 B 解读中"须先排除 DenseFormer+ 同款训练不稳"一条失效,欠训归因
+> 仍按预注册规则三-3(熵坍缩/梯度失配)独立进行。其余新颖性结论(novel-as-combined、Loom
+> 绕开精确实体、topn 零命中)不受此勘误影响。
+
 > 任务:loom v6 六臂实验(headattn / headattn-topn)发射前的 novelty + closest-prior-art 聚焦扫描。
 > 方法:web/arXiv 检索 + Loom 论文(2611.30634)**全文精读**(PDF 23 页,含伪代码与附录),
 > 其余论文以官方摘要为准(个别仅部分核实,均已标注)。扫描日期 2026-12-06,检索词覆盖
