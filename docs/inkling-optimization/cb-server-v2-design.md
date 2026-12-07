@@ -682,3 +682,37 @@ controlled replication before entering the design). Consequences:
 - Whatever rides the slack must not be intermediate-pass readout (fg-probe CLOSED).
 - rows=16 superlinearity, if replicated, caps merged-verify chain-depth allocation
   at 8 rows/slot-pair even when the cap would allow more — measure before trusting.
+
+
+## 2026-12-07 wave83 amendment: LOON mechanisms mapped onto PassComposer rows
+
+LOON (arXiv 2612.05572, training-free mobile-NPU looped self-spec system,
+1.31-3.94x across 27 configs) — its four mechanisms restated in our vocabulary:
+
+- **StepPack** = "rows ready in the same step share the weight streaming even
+  when they belong to different loop rounds." This is exactly the PassComposer
+  invariant (one weight streaming carries rows from many sequences AND many
+  rounds); LOON validates it on a second hardware family with a harder
+  weight-transfer bound than ours. Reinforces that the composer must batch by
+  readiness, not by round.
+- **RoundKV** = write KV in the attention kernel's native layout, grouped by
+  round, so later queries in the same round share a loaded history tile
+  without repacking. For us: the loop-pass KV layout in paged KV should be
+  organized so that verify rows (which read overlapping prefixes across
+  rounds) hit contiguous tiles — a layout task, not a compute task.
+- **TileCheck** = use spare rows in the vocab projection's last tile to
+  check intermediate drafts early and kill wrong continuations before they
+  consume further rounds. Our translation: **the verify verdict for chain
+  position i must be computable inside the same forward that produces the
+  logits, and a first-reject must truncate the remaining rows of that chain
+  before they are emitted as work** — host-side D-cut already does this for
+  scheduling; LOON shows the endpoint of pushing the check into the unembed
+  itself. Near-term adoption target is NOT the in-GEMM trick (our unembed
+  tiling differs) but the ordering invariant: score-then-truncate inside one
+  pass, never a second pass to discover a reject.
+- **Pipelined weight streaming**: irrelevant on unified memory (no transfer),
+  but the moral equivalent is dispatch/compute overlap — the single
+  host-side wait per forward (run_graph) is our version of the stall they
+  pipeline away. Supports the早 flush queue item.
+
+No new experiments; cross-reference for the PassComposer implementation.
