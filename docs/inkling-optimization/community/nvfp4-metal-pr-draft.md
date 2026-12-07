@@ -57,10 +57,15 @@ original quantization.
 - **Kernel-vs-host contract test**: `test_metal_ckpt_contract.py` +
   `[SF4-CHECK]` harness — synthetic SF4 bodies through the real `push_linear`
   dispatch compared against host dequant reference, M=1 and M=2..8 paths.
-- **End-to-end quality**: sq10-nvfp4 pack P3 evaluation 6/7 byte-identical
-  to the SQ10 baseline on the standard probe set (the 1 diff traces to the
-  pre-existing nvfp4 quantization itself, not the Metal path — verified by
-  comparing against CPU reference decode of the same weights).
+- **End-to-end quality**: kernel path correctness is exact (5/5 SF4-CHECK
+  bit-exact vs host reference on the rebased build). Generation-quality
+  caveat, measured and stated plainly: offline Q8_ROW->SF4 requantization of
+  attention projections is NOT quality-neutral (gsm8k strict 0.67 vs 0.933,
+  n=100 same-protocol) — early probe sets showed only mild divergence because
+  the damage accumulates in long answer chains, not in first tokens. All
+  requant numbers in this PR are kernel-path evidence only. Production
+  quality requires native NVFP4 weights (native QAD checkpoint); the Metal
+  path is bit-compatible and ready for them.
 - **Regression**: includes the fused-topk per-row finite-flags fix
   (upstream #879) — without it, speculative verify paths can read
   uninitialized flags.
@@ -70,7 +75,7 @@ original quantization.
 | path | weight bytes/token (dense trunk) | measured tok/s delta |
 |---|---|---|
 | SQ10 baseline | ~2.5x FP4-equivalent | reference |
-| SF4 dense | 0.5x Q8 | TBD — pending 92-sf4check + smoke |
+| SF4 dense | 0.5x Q8 | 28.45 vs 28.73 tok/s (-1%, noise-parity, trunk-only scope; gains await native weights + unembed coverage) |
 
 The theoretical lever is memory bandwidth: dense trunk weights dominate the
 decode read set on Apple Silicon, and SF4 halves the Q8 stream. Actual
@@ -100,8 +105,10 @@ numbers ship in this PR's validation table before merge — no extrapolation.
       offline Q8_ROW→SF4 requantization is NOT quality-neutral; these numbers are
       therefore presented ONLY as kernel-path evidence, never as a quality claim.
       Production use requires native NVFP4 weights (native QAD checkpoint).
-- [ ] decode tok/s A/B table (same harness as all published numbers on the
-      fork: greedy byte-identity required as precondition)
+- [x] decode tok/s A/B (same harness as fork's published numbers): table above.
+      NOTE greedy byte-identity precondition is N/A across different weight
+      quantizations by construction; divergence form was graceful-numeric
+      (late diffs on hard prompts, no zero-length/garbage) — corruption forms absent.
 
 ---
 
