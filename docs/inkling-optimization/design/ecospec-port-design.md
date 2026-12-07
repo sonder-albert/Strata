@@ -41,6 +41,10 @@ draft-tree/chain 的选择不再只看接受概率,而是 **score = 接受概率
 ### Phase 1:predictor 训练管线(offline,无引擎改动)
 
 - 数据:INK_TOPK_DUMP 在主流 bench 代表性 prompts(math500/bfcl/lcb 各 20 条,cov 已在 eval-results 里)上跑 capture,输出 (token_id, hidden 廉价特征, per-visit top-8) 三元组流。
+- **特征-标签对齐规格(2026-12-07 补,设计阶段发现的结构性问题)**:predictor 在决策时刻只能看到 **drafter 侧信息**,而标签(per-visit routing)产生于 target verify 前向。训练数据因此必须是两条流的 join:
+  - 特征流(新采集,Phase-0 判决后才动工):`INK_DRAFT_TOP8_DUMP` 的 feature 变体——chain 每步增写 drafter M_eff rank-256 投影(256 floats/行,join key 复用现有 slot/pos/i/plen)。这是引擎改动(~50 行,top8scan 已有 side-write 先例,逐位不影响:纯 sidecar),**Phase 0 FULL-SPEED/MODERATE 判决后再写**。
+  - 标签流(已存在):INK_TOPK_DUMP TKD1,按 (slot, pos) join 到 verify 步。注意 chain step i 的特征对应 anchor_pos+i 位置的 verify 行——与 D-cut 的 margin→row 映射同一套键。
+  - 分布偏移警示:draft-time 特征 ≠ verify-time hidden(后者能看到未来)。训练必须用 draft-time 特征,否则部署即崩;M_eff 投影正是为了这个对齐而存在(它是 drafter chain head 的输入投影,天然 draft-time)。
 - 模型:小 MLP(2×1024 hidden,~5M 参数),输入 = drafter 已有的 M_eff rank-256 投影(**复用 loopcd-adaptive-design 里 L1 的同一个 cheap probe 论证**——dspark 设施已有,rank-256 GEMV ~2% 成本),输出 = 48 visits × 128 experts 的多标签二值预测(或更省:按 visit 分组预测 top-8 的 128-way 分类,共享 trunk)。
 - 训练:普通交叉熵,offline,可以在 M1 Max CPU/GPU 空闲缝隙或魔搭免费实例跑;**不进 eval GPU 队列**。
 - 验收:held-out 轨迹上 per-visit expert recall@8 ≥ 0.7(论文 Appendix B 的量级);union 预测的 Jaccard ≥ 0.6。不达标 → 降级为 chain-only heuristic(用 pass-1 路由近似全部,放弃跨 pass 预测)。
