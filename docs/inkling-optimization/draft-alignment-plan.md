@@ -158,3 +158,24 @@ dspark 蒸馏数据 `/tmp` 已迁移持久存储:`~/dageno-modelbench/distill-wi
 3. **sufficient-condition-for-draft-state-reuse 风险预登记**:该文的形式化复用条件基于纯
    attention(Huginn 无 conv);Inkling 的 ShortConv 状态大概率不满足——self-spec 复用实现时
    必须 recompute conv 段,不能照搬。infra 阶段实现时核对。
+
+## 2026-12-07 wave82 社区证据:algr dspark-long-algr 正式落地(决策级)
+
+`algr-net/Inkling-2-Mini-dspark-long-algr`(12-07 发布,intuit dspark 的微调替代,
+inkling-kernels/oMLX 生产默认加载,sha256 5eeaf773…)——**draft 对齐阶段的第一外部配方参照,
+三条决策级证据**:
+
+1. **长上下文训练泛化到短上下文,routing 不需要**:340 长序列+1200 代码编辑序列
+   (median 4.3k prompt tokens)训练,短 prompt 与 intuit 持平、长 prompt 全面胜出——
+   oMLX 0.8.5 已撤掉长短分流,所有 prompt 统一加载。对我们 v2 windows 数据集的窗口分布
+   设计的直接影响:不必为长短分流准备两个 draft,**用长窗口训练是严格占优策略**。
+2. **量化感知训练(QAT)被实证为正确方向**:他们通过生产 4-bit 量化做 QAT——独立印证
+   我们"SQ-10 分布上采集/蒸馏"的核心假设(预注册问题 1 的方向先验加强)。
+3. **loss 配方公开**:0.85 total-variation(top-32)+ 0.10 KL + 0.15 calibration
+   (entropy 不低于 target)、draft positions 1-3、长数据 2× 加权、10000 步;
+   Markov head 冻结。**我们 v2 蒸馏的 ema-loss 配方发射前应与这个对照评审**——
+   calibration 项是我们没有的成分,防 entropy collapse 的机制值得移植评估。
+
+实测数字(M5 Ultra + inkling-kernels):acceptance per position 长 58.0%/代码 72.0%
+(vs intuit 54.5/69.1),生产长上下文 +3.6% tok/s。**注意这些数字是 M5 Ultra/MLX 车道,
+不是 M1 Max/strata 车道**——跨车道不可直接比,验收时按我们自己的 canonical 门。
