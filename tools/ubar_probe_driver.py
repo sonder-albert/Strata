@@ -16,6 +16,10 @@ REP = "Count from 1 to 200, one number per line."
 REP2 = "Repeat the word 'hello' one hundred times, separated by commas."
 NAT = "Write a Python function that finds the longest palindromic substring in a string, with detailed comments."
 NAT2 = "Explain how the attention mechanism works in transformer neural networks, include the key equations."
+NAT3 = "A train leaves city A at 80 km/h while another leaves city B at 60 km/h toward each other. They are 420 km apart. When and where do they meet? Show your reasoning step by step."
+NAT4 = "Write a short story about a lighthouse keeper who discovers something unusual in the fog, about 300 words."
+NAT5 = "Translate the following paragraph into French, then explain the three hardest translation choices: 'The semiconductor industry has reshaped global trade, intertwining national security with supply chains in ways few predicted two decades ago.'"
+NAT6 = "Output a JSON object describing a recipe for chocolate chip cookies, with nested objects for ingredients (name, amount, unit) and numbered steps."
 
 def run_round(nd, tok):
     for f in (VERROW, TOPK, TOPK + '.meta'):
@@ -37,7 +41,13 @@ def run_round(nd, tok):
         line = p.stdout.readline()
         if not line: print('DIED before READY'); sys.exit(1)
         if line.startswith('READY '): break
-    prompts = [REP, NAT, REP2, NAT2, REP, NAT, REP2, NAT2]
+    # diversity fix (2026-12-07 pre-leg audit): the original 4x2 repetition-heavy
+    # mix would collapse routing (degenerate repetitive traffic reuses few experts,
+    # biasing ubar(n) LOW and pushing the dedup verdict in the wrong direction).
+    # Keep exactly ONE repetition prompt as a control case; the rest are diverse
+    # natural traffic (code/math/prose/translation/JSON) so the routing statistics
+    # represent production-ish distributions.
+    prompts = [NAT, NAT3, NAT2, NAT4, NAT5, NAT6, REP, NAT]
     MAXGEN = 200
     inflight = {}
     pending = list(range(len(prompts)))
