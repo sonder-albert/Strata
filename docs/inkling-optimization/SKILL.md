@@ -10558,3 +10558,58 @@ draft 对齐训练输入就绪。**kaggle 输出下载不续传**:`.kaggle-parti
 - 修复:engramrepush screen 已重启(pid 51842),12-12 撞线重推;pushdir kernel.py/metadata 与 kaggle-engram-graft 逐字节一致(已验证)。
 
 **watchdog 健康核查**:loomv6/depthkv-v7 watchdog 均为 quota-refresh 触发 + push 前重建 kernel.py(snapshot-drift 纪律在内);v2fixseq 第三顺位 slot-filler 存活;tpu-lane-probe v1 complete、v2 推送被 TPU 单会话上限挡住(tpuchain2 重试中);ruler4k 仍在跑(eval pid 98410,cbchain/zsloomchain 自动接力链完整,89/90/91 已在 dropdir 就位)。
+
+## 2026-12-07 11:10 — wave81 文献扫描(12-04 后增量):spec-decode 三件套 + Shallow-RL 关闭的边界澄清
+
+扫描窗口:12-04 批次后 arXiv 新出 30 条,6 条相关(其余自动驾驶/机器人/视觉家族)。
+一手核验:abstract + PDF 正文(arXiv 摘要页为准,禁引纪律不变)。
+
+### draft/spec-decode 方向(决策相关,第三优先级阶段用)
+
+1. **LoopAhead 2611.40037**(武大,training-free):early bonus logits(q1)延展 lookahead +
+   block wavefront pipeline,SGLang-AR 对比 speedup 3.75-7.97×,6 模型 5 bench。
+   **对我们的意义**:wavefront 的"不同位置不同深度同批推进"是 CB server v2 的远端形态,
+   但其 headline 数字对比的是无 spec 基线;我们 embedded dspark 已 ~42 tok/s(M1 Max),
+   wavefront 移植的边际收益必须在 dspark 基线上重测,不能直接按 3.75× 想象。
+   登记为 CB v2 cut 6+(device-side scheduler)的参考文献,不立项。
+2. **Speculative Loop 2612.00989**(阿里云,纯实证):Huginn/Parcae/Ouro 三 ckpt 四 bench,
+   native shallow-depth drafting vLLM speedup 1.83-1.93×。**两个直接可用的实证结论**:
+   (a) **"deeper draft is more predictive yet a worse use of decoding time"**——draft 加深
+   提高 prefix 保留率但吞吐下降,独立印证我们 11-07 成本模型方向(浅 draft 是对的);
+   (b) **Huginn HumanEval/MT-Bench 上 EAGLE-1 训练型 drafter 快过 depth-8 native draft,
+   尽管后者 prefix 保留更长**——prefix 长度不是决胜量,draft 成本×接受率的联合才是。
+   这强化 tarat122/蒸馏配方的立项权重(draft 对齐阶段):训练型 MTP/dspark 改进的 headroom
+   比 native-depth 调节大。sufficient-condition-for-KV-reuse 的形式化条件在正文,
+   draft 对齐阶段实现 self-spec 时必须核对 Inkling 的 conv 状态是否满足(Huginn 纯 attention,
+   我们有 ShortConv——**条件大概率不满足,需 recompute,预登记此风险**)。
+3. **LoopD 2612.03418**(diffusion drafting):单浅循环+LoRA 做 diffusion drafter 并行出块,
+   嵌入 token-tree scheduler 让 drafting 不占关键路径。训练需求(LoRA 适配)+扩散解码的
+   数值噪声 vs 我们 greedy 逐位铁律冲突——登记为远端参考,draft 对齐阶段先评 algr/tarat122
+   配方,LoopD 仅在自蒸馏配方失败后进入候选。
+
+### Shallow-RL 关闭的边界澄清(重要,防止误关)
+
+4. **2612.03067 Shallow Training, Deep Gains**:在 Ouro/Huginn 等上,**浅深度 reward
+   fine-tuning(matched 训练算力预算下)多数主要对比中胜过全深度训练**,且收益跨部署
+   深度泛化。**这看似推翻我们 12-06 的 Shallow-RL 关闭(κ(2)=0.078),实则不然,边界必须
+   划清**:
+   - 我们关闭的是 **SFT 式浅层能力注入**(κ 谱测量:pass-1→2 的信息增量太薄,监督信号
+     在浅层无足够判别力);
+   - 该文是 **reward fine-tuning**:奖励信号只需浅层输出有 informative reward differences
+     (排序可分),不要求浅层具备完整能力——判据完全不同;
+   - 且"Inkling 是否浅层 reward-informative"未被我们的 κ 测量覆盖(κ 测的是知识/能力谱,
+     不是 reward 排序分辨率)。
+   **裁决:Shallow-RL 关闭维持原范围(浅层 SFT/能力注入),明确排除 reward-FT 场景;
+   reward-FT 线保留开放但非当前优先级**(无奖励模型资产,且 unbound 系已走 RLHF-like
+   路线,见基座判决)。登记进 SKILL 防误引。
+
+### 其余扫到但不立项
+
+- MoTA 2611.39477(attention 权重同时读出+写 compact target):pretraining 改进,需从头训练,
+  fixed-ckpt 线不适用;登记。
+- RLD 2611.37814(overthinking 的 latent dynamics 矫正):pass 数固定为 3 的 Inkling 不存在
+  loop 数扫描的 overthinking 曲线,mechanism 不对口;登记。
+- Mixture of Looped Modalities / Loo-P / FlyingStart 等:模态/视觉/fixed-point 训练不对口。
+
+**扫描覆盖声明**:本轮后文献前沿同步到 12-03 提交批次。headattn+topN 组合新颖性无新威胁
+(维持 ~90%)。
