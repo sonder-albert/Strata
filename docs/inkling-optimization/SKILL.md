@@ -10735,3 +10735,15 @@ arXiv 一手核验 ID 全真。用户最新 head-loom topn 想法与 loom v6 hea
 - **LoopD(2612.03418)MONITOR**:diffusion 并行起草+fallback,需 LoRA 训练,draft 阶段三方选型候选。
 - **CED-Loop(2612.07005)REJECT-retrofit/adopt-机理**:CED×looping 正交互补=yoco 方向首个学术背书,
   进远期训练规划;per-step norm/scaler/loop-embedding 防坍塌三件套为 pass 削减必死提供机理补证。
+
+## 2026-12-07 20:15 wave93:CopyLoop/FlyingStart/DAS + LoopAhead 重名消歧(research/wave93-copyloop-flyingstart-das.md)
+
+- **CopyLoop(2610.38822)ADOPT-证据**:context-copy 提案+浅层 screening 的学术独立同源验证;
+  其 continuous recurrent scheduling 恰好是本仓 copy-prop 饱和互斥的反面,draft 阶段调度形态
+  采纳后 copy 收益域可能扩出 batch-1——93 腿落地后重估。
+- **FlyingStart(2611.34492)REJECT**:前提=fixed-point 收敛式 recurrence,Inkling fixed-pass 无此杠杆;
+  机理(hidden 轨迹线性可预测)入 SpecZip 互证,自训 ckpt 立项时重开。
+- **DAS(2609.34538)ADAPT**:Q/K 早于 V 收敛,浅层 query 读深层成熟 V 改善草稿且零额外计算——
+  DSpark++ 免训练路线新增候选原语,进 draft 阶段设计文档。
+- **消歧警示**:LoopAhead 有两篇(2610.21594 Liu:LAD+深度反馈去劣 vs 2611.40037 Ma:automaton+wavefront),
+  引用必须带 ID。
