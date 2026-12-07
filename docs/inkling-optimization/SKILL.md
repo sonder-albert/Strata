@@ -10470,3 +10470,27 @@ subagent 报告 `research/wave79-scan.md`(HF/arXiv/GitHub 一手核验):
 - inkling-kernels 12-06 收敛 algr-dspark 单 drafter 全场景:DFlash2 回换是个案非趋势,
   draft 选型信号再次指向 **algr 长 prompt 微调配方为第一评估对象**。
 - Gents-v3:RL 微调可零开销保留 DSpark head——draft head 与行为微调不冲突的证据。
+
+## 2026-12-07 15:30 — tarat122 合并管线落地+验证,dspark 蒸馏数据收割完整,draft 对齐原料齐备
+
+**tarat122 selfspec-p1 draft 合并管线**(为 draft 对齐阶段预备,全部 CPU 零 GPU):
+- `~/dageno-modelbench/tarat122-selfspec/merge_tarat122.py`:adapter key 映射
+  (q/k/v/o_proj+relative_position_bias → wq/wk/wv/wo_ud/wr_du,形状全验)、
+  f64 合并+RNE bf16 舍入、**非目标张量 byte-exact 拷贝(nvfp4 experts 零噪声)**。
+- 正则 bug 实录:`w[qkvo]_[dvu][udq]?` 字符类不含 v,漏掉 wk_dv/wv_dv(72/120)——
+  教训:**键名枚举类正则必须做全集对齐验证(120/120)再跑**,已在管线内固化此检查。
+- 产出 `merged-inkling-p1draft/`(19.53GB 完整 ckpt)三方验证全过:30/30 非目标 byte-exact、
+  三层抽查合并误差 <0.6×bf16 量子、sink_proj/sconv pristine。
+- **服务化缺口(记录在案,不急)**:引擎 dspark 是 embedded taps,没有"第二 trunk 实例
+  作 drafter"的服务路径;pass_override/reduced-passes 已存在但单实例。两个候选:
+  (a) 引擎实现 second-bank draft 模式(大改);(b) **蒸馏配方移植**——tarat122 真正的
+  价值证明是"pass-蒸馏能把 1-pass student 拉到 89.3% 一致率",这个配方可以蒸馏到我们
+  现有的 embedded dspark(MTP head)上,零引擎改动。draft 对齐阶段开工时先评 (b)。
+
+**dspark-distill-v2 数据收割**:7.9GB `distill_windows.npz` 完整落地
+(3000 窗口 × 77 位置 × 4 taps × 2304 fp32 + tokens/is_generated/src 元数据)——
+draft 对齐训练输入就绪。**kaggle 输出下载不续传**:`.kaggle-partial` 标记文件存在时
+必须整文件重下(已踩,660MB 作废一次)。
+
+**engram int8 转换 kernel RUNNING**(CPU 零配额):16 tables → int8/row(0.6% 误差实测),
+产出 15.9GB 进单 dataset 解冻 graft 车道。watcher `engramconv` 监控中。
