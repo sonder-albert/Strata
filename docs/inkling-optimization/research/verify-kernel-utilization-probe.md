@@ -108,3 +108,37 @@ EcoSpec 的含义反向加强:既然每行边际成本 90%+ 不是 expert 字节
 - mpp matmul2d SF4 达成 74-85 GB/s(真,但只在 M≥16 路径,非 verify 主战场)
 - sk23 GEMV 冷读 ~200GB/s(n=1),热缓存 576GB/s(生产权重大小热不了,取冷值)
 - leg 96:mpp 小窗迁移 REJECT(36.7 vs 42.4 tok/s)
+
+
+## 9. segprof 探针+全局账目:真正的风暴中心是 decode 主干而非 verify(2026-12-08 03:10)
+
+**segprof_probe 落地**(tools/segprof_probe.py,6 prompt × 192 tok):M-scaling 斜率
+多为噪声(prefill M=17-23 混入),但两个常驻正斜率值得记录:
+ink_embed_q8row +0.97ms/row、ink_unembed_argmax_m_sk6 +0.59ms/row(M2-4 区 5-7ms/段,
+即 unembed 确实按行付费但量级只有 ~1ms/row 而非 9.8ms——§7 的 T10 读数是
+prefill 混合伪影)。归因到个体 kernel 的路线在此打住:**段归因粒度(barrier 首个
+pipeline)+ prefill 污染使其不可信,不再深挖**。
+
+**决定性的是全局流量账(纯计算,无任何新测量):**
+
+| 口径 | 每 token 权重流量 | @300GB/s roofline |
+|---|---|---|
+| loop 3-pass 全量重读 | ~1416MB(trunk 646+unembed 350+MoE 8×1.46×36) | **4.7ms** |
+| loop 权重跨 pass 缓存命中 | ~1136MB | 3.8ms |
+| **实测 fwdM1 gpu** | — | **30.7ms** |
+
+**decode 离 roofline 差 6.5-8.6×。** 按 kernel 分族校准:SF4 matmul2d 实测 74-85GB/s
+(3.5-4× 损耗)、sk23 GEMV 冷读 ~200GB/s(1.5× 损耗)——若 trunk GEMM(q8/bf16/sk6 混合)
+也在 85-150GB/s 区间,整体加权正好落在 6-8× 区间,账目闭合。
+**结论:30ms 的 decode 成本大头是 kernel 层带宽损耗,不是架构性必然。**
+
+**路线含义(优先级重排,这是本轮探针的最终判决):**
+1. verify 边际成本 14ms/row 之谜降级——它很可能就是"decode 低效内核在更多行上
+   重复"的同一件事,不是 verify 特有的病。
+2. ** decode 主干的 kernel 带宽利用率(85-200GB/s → 250+)是 M1 Max 上最大的
+   单点优化,潜在 2-3× 端到端,远超任何 spec/draft 技巧的收益上限。**
+3. EcoSpec/draft 精进的价值比重估:verify 频率降低的收益被 decode 低效放大,
+   但如果 decode 修好了,spec 的相对收益反而回到 acceptance 经济学本体。
+4. kernel 出手的具体顺序:先量 trunk GEMM 各族(q8row/bf16/sk6/mm8)的达成带宽
+   (微基准同构于 ink_sk23_gemv_bench,成本半天),找到最痛的一族再重写。
+   MoE 冷读 200GB/s 已接近可接受;SF4 mpp 的 85GB/s 只在 M≥16 路径,优先级降档。
