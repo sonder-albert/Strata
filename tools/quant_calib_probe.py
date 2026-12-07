@@ -104,13 +104,17 @@ def analyze(out_prefix):
         meta = json.load(open(meta_path))
     uniq = sorted(set(tags.tolist()))
     print('tags present:', uniq, 'meta:', json.dumps(meta)[:300])
-    # map tap index -> visit by capture order (9 taps)
+    # map tag(=slot) -> visit via the sweepmeta sidecar. DO NOT use sorted-uniq
+    # ordering: sweep slots skip 4..7 (pass-exit rows occupy tags 4..6) so any
+    # position-based mapping is wrong for every slot >= 8. Pass-entry taps
+    # (v6/v18/v30) are bit-identical BY CONSTRUCTION — b_cur is reset to the
+    # prelude output at every pass boundary by the bank mechanism (see
+    # ink_metal_runner.h pass loop) — so L6 cross-pass pairs carry no calibration
+    # information and are excluded from the verdict below.
+    slot2visit = {m['slot']: m['visit'] for m in meta.get('map', [])}
     stats = {}
-    for ti, visit in enumerate(TAPS):
-        sel = tags == (uniq[ti] if ti < len(uniq) else -999)
-        if not sel.any():
-            # fallback: tags may already be ordered 0..8
-            sel = tags == ti
+    for slot, visit in sorted(slot2visit.items(), key=lambda kv: kv[1]):
+        sel = tags == slot
         if not sel.any():
             continue
         X = arr[sel]
@@ -124,8 +128,10 @@ def analyze(out_prefix):
             'global_p999': float(np.quantile(np.abs(X), 0.999)),
             'mean_sq': float((X ** 2).mean()),
         }
-    # cross-pass cosine of per-channel RMS for same layer-position
-    layers = [(6, 18, 30), (11, 23, 35), (17, 29, 41)]
+    # cross-pass cosine of per-channel RMS for same layer-position.
+    # (6,18,30) excluded: pass-entry taps are bit-identical by construction
+    # (b_cur bank reset) and would inflate the verdict cosines.
+    layers = [(11, 23, 35), (17, 29, 41)]
     report = {'visits': {}, 'cross_pass': [], 'verdicts': {}}
     for v, st in stats.items():
         report['visits'][str(v)] = {k: (v2 if not hasattr(v2, 'tolist') else None) for k, v2 in st.items() if k in ('n','global_absmax','global_p999','mean_sq')}
