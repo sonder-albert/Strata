@@ -871,7 +871,63 @@ class EngramTablesFp16:
         self._mults = {2: lm[:2], 3: lm[:3]}
 
 
+
+
+class EngramTablesInt8:
+    """memmap-backed int8-per-row-scale table reader (engram-hy4-int8 dataset format).
+    Same interface as EngramTablesFp16. int8 rows dequantized fp32 = row * scale[row].
+    Table index tt maps to (order, head) as tt = (order-2)*8 + head — matching the
+    fp16 manifest ordering verified against build_engram_tables_fp16.py."""
+    def __init__(self, table_dir, donor_layer=1):
+        man = json.load(open(f'{table_dir}/int8_manifest.json'))
+        assert man.get('dim') == 96, man.get('dim')
+        self.tables = {}
+        self.scales = {}
+        self.primes = {}
+        for t in man['tables']:
+            tt = t['index']
+            order = 2 if tt < 8 else 3
+            head = tt % 8
+            key = (order, head)
+            self.primes[key] = t['rows']
+            self.tables[key] = np.memmap(f"{table_dir}/{t['file']}", dtype=np.int8,
+                                         mode='r', shape=(t['rows'], 96))
+            self.scales[key] = np.memmap(f"{table_dir}/{t['scale_file']}", dtype=np.float32,
+                                         mode='r', shape=(t['rows'],))
+        assert len(self.tables) == 16, f'need 16 tables, got {len(self.tables)}'
+
+    def lookup(self, cids_window):
+        """cids_window: [T,3] canonical ids. returns [T,1536] fp32 (dequantized)."""
+        T = len(cids_window)
+        out = np.zeros((T, 16, 96), dtype=np.float32)
+        mults = self._mults
+        for order in (2, 3):
+            span = cids_window[:, 3-order:]
+            valid = (span >= 0).all(axis=1)
+            if not valid.any():
+                continue
+            idxs = np.nonzero(valid)[0]
+            span_v = span[idxs]
+            m = mults[order][:order]
+            for head in range(8):
+                key = (order, head)
+                mod = self.primes[key]
+                prods = span_v * m[None, :order]
+                mix = prods[:, 0].copy()
+                for kk in range(1, span_v.shape[1]):
+                    mix = np.bitwise_xor(mix, prods[:, kk])
+                rows = mix % np.int64(mod)
+                vecs = self.tables[key][rows].astype(np.float32) * self.scales[key][rows][:, None]
+                out[idxs, (order-2)*8 + head, :] = vecs
+        return out.reshape(T, 1536)
+
+
+EngramTablesInt8.bind_multipliers = EngramTablesFp16.bind_multipliers
+
+
 def load_engram_tables(table_dir, donor_layer=1):
+    if os.path.exists(f'{table_dir}/int8_manifest.json'):
+        return EngramTablesInt8(table_dir, donor_layer)
     if os.path.exists(f'{table_dir}/fp16_manifest.json'):
         return EngramTablesFp16(table_dir, donor_layer)
     sys_path = os.path.dirname(os.path.abspath(__file__))

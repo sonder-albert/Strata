@@ -66,10 +66,31 @@ def phase_checkpoint():
 
 
 def phase_tables():
+    # Tables are immutable donor data — they must be a Kaggle DATASET mount, not a
+    # per-run download (the 12-05 quota massacre: the kernel burned its whole 5.3h
+    # GPU session re-streaming 32GB at 2MB/s and died before training step 1).
+    # Preference order: int8 dataset (~15.9GB, engram-hy4-int8) > fp16 dataset
+    # (~31.6GB) > in-VM stream (explicit opt-in only).
+    import glob as _glob
+    for cand in sorted(_glob.glob('/kaggle/input/*engram*') + _glob.glob('/kaggle/input/*tables*') + _glob.glob('/kaggle/input/*int8*')):
+        for root in [cand] + sorted(_glob.glob(os.path.join(cand, '*'))):
+            if os.path.exists(os.path.join(root, 'int8_manifest.json')):
+                log(f'int8 tables: dataset mount {root} (zero download cost)')
+                return root
+    for cand in sorted(_glob.glob('/kaggle/input/*engram*') + _glob.glob('/kaggle/input/*tables*')):
+        for root in [cand] + sorted(_glob.glob(os.path.join(cand, '*'))):
+            if os.path.exists(os.path.join(root, 'fp16_manifest.json')):
+                log(f'fp16 tables: dataset mount {root} (zero download cost)')
+                return root
     out = '/tmp/tables-fp16'      # ~31.6GB fp16 tables -> /tmp (8TB overlay)
     if os.path.exists(f'{out}/fp16_manifest.json'):
         log('fp16 tables exist, reusing')
         return out
+    if os.environ.get('ENGRAM_ALLOW_INSTREAM', '0') != '1':
+        raise RuntimeError(
+            'no engram tables dataset mount found and ENGRAM_ALLOW_INSTREAM!=1. '
+            'In-VM streaming costs ~5.3 GPU-hours at 2MB/s (the 12-05 death); '
+            'attach the engram-hy4-int8 or fp16 tables dataset instead.')
     import subprocess
     subprocess.run([sys.executable, f'{WORK}/build_engram_tables_fp16.py',
                     '--layer', '1', '--out', out], check=True)
