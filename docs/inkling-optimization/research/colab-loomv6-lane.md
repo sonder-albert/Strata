@@ -62,3 +62,15 @@
 - ssh 隧道(cloudflared quick tunnel)大流量会断(broken pipe 实测),--bwlimit=12000 限速保稳
 - 实测速率 ~4MB/s,全程 ~80min;push_weights.sh 幂等,supervisor 死亡重建环自动重启
 - journal 本地镜像是唯一跨死亡训练状态
+
+
+## 传输通道最终定型(12-07 12:30):Kaggle dataset 通道
+
+- **权重已在 Kaggle 私有数据集 `canhun2026/inkling2mini-raw-nvfp4`**(v6 kernel 的训练输入)
+- VM 内实测 `kaggle datasets download` ~27MB/s(Kaggle/Colab 同为 Google 骨干),
+  比 Mac 直推(4-9MB/s)快 3-6 倍,且 **19.5GB ~12min 可塞进单 VM 寿命窗口**
+- access_token 已配到 VM `~/.kaggle/access_token`(supervisor 重建环自动重配)
+- kgdl_weights.sh(VM 侧幂等拉取+组装)+ kgdl_supervisor_push.sh(Mac 侧保活包装)
+  取代 mac-push 方案;push_weights.sh(37 段 rsync)保留为 fallback
+- VM 死亡频率实测 10-40min/次,kaggle 通道是唯一能赶上的路径
+- --force 重下成本可接受(整 zip 重下 ~12min);部分下载的 zip 不续传——注意这个代价
