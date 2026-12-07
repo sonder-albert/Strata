@@ -1,3 +1,22 @@
+## 2026-12-07 13:45 wave84 + headattn Metal 部署设计 + CB 分配审计
+
+- **wave84-scan.md**:CED-LoRA(ISEEKYAN,HF 12-07)是 KV 压缩架构手术的社区完整落地——
+  NoPE-MLA 吸收(联合 SVD 跨共享 pass 是强制纪律)+ 冷前缀砍 pass-3(8→4 共享 KV,prefill 1.36-1.52× 加速)
+  + cold/hot 分层 + 冷 KV 再压,~45M token LoRA 实现 1M NVFP4 KV 2.25GiB(14.2× vs BF16)、RULER-1M 100%。
+  TALA 训练成本先验下修至 45M-token LoRA 量级;CED(depth)×TALA(表征)×LoomKV(量化)三轴正交。
+  RLAT(2512.10177)looped GRPO 信用分配入远期训练台账。FlashPin 端侧专家冷热分层登记。
+- **design/headattn-metal-deployment.md**:v6 verdict 前的规则 D 交付物。两个修正:
+  ①实体注册表内存 ∝ T×E(~553KB/token fp32),不是早先"~130KB/序列"口径——
+  字节税比 sidecar 矩阵记忆更重,优势只剩精确实体语义+SWA 窗外不失效;
+  ②naive 108 dispatch/token 的固定开销(0.5-2ms)才是真正的税,scan+topN+gather+inject
+  必须按 visit 融合单 dispatch,端口投影 24 头共享。tree-verify 需 shadow-write/commit 语义。
+- **CB 分配审计(用户假设证伪)**:live 采样 ruler4k serve(pid 99539,12s)memmove+bzero+vector
+  合计 ~0.2% CPU;counting-sort 修复已落地、workspace 全预分配。分配器原地重建/重算**不立项**。
+  ruler4k 慢的主因是系统级 swap 抖动(pageouts 192 万,wired 17GB+eval 并发)——
+  印证 KV 压缩/量化才是 CB 容量正解。cb-server-v2 剩余价值在 PassComposer/verify-merge
+  的 GPU 验证排队(88 腿后),cut1-5 已全部实现。
+- LoopCD/SWA-DSA/LatentMoE 转换/megakernel 等维持 TERMINAL-DEATH 封存判决,不重开。
+
 # Inkling-2-Mini adaptation pipeline — state + ops runbook
 
 Updated 2026-11-30 21:50. Standing order: arch mods+adaptation → prompt/trajectory
