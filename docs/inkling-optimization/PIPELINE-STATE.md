@@ -1670,3 +1670,13 @@ canonical math500(n500 cov1.0,chat effort 0.9 gen4096,串行 GPU 队列):
 3. **保活问题的诚实答案**:只要实例真的 Running 且 relay bootstrap 成功,gpu_keepalive 就有效;
    真正的不可自动化边界只有两个——**启动滑块(captcha)必须人工点一次**、**单次 10h 硬限**。
    启动 API 三个候选端点探测全 404(控制台 API 不暴露),headless 启动确认不可能。
+
+## 2026-12-07 21:00 85-bfcl-gencap 判决落地:undecodable=行为病非预算伪影(队列已接力 copyprop-ab)
+
+- gen1024 vs gen512:acc 0.7933 vs 0.7917(噪声内);undecodable 集合 **34/35 重合(97%)**,
+  预算翻倍只救回 1 行;undecodable 行 **0/34 cap-hit**、ntok 中位 77.5(与 correct 的 68 相当)。
+- 机制:输出是第三人称思考叙述("The user wants...Need use function..."),自然终结于 63-143 token,
+  **从未 emit function-call JSON**——模型把"描述要调用什么"当成回答本身。
+- 推论:预算侧无解;病根是 RL 后行为塑形缺陷(与 math500 研磨同源不同形);
+  Tinker 余额第一个合格用途候选浮现=tool-call 格式 SFT/RLVR(纯 LoRA 标准 API,不违架构纪律)。
+  详档 research/bfcl-gencap-verdict.md。
