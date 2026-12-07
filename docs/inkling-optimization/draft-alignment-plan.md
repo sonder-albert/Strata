@@ -144,3 +144,17 @@ break-even 推导(spec decode 净增益 = 接受省下的 trunk 时间 − draft
 dspark 蒸馏数据 `/tmp` 已迁移持久存储:`~/dageno-modelbench/distill-windows-out/`
 (distill_windows.npz 7.5GB + gsm8k/math500 tagged windows 共 ~28GB),keys 完整
 [taps(3000,77,4,2304) fp32, tokens, is_generated, src]——draft 阶段开工时训练输入零等待。
+
+## 2026-12-07 wave81 补充证据(Speculative Loop 2612.00989,阿里云三 ckpt 实证)
+
+**对问题 3(架构选择)的直接影响**:
+1. **"deeper draft is more predictive yet a worse use of decoding time"** — native shallow-depth
+   drafting 的 draft 加深提高 prefix 保留但吞吐下降(Huginn 实测)。draft 深度是成本轴不是质量轴,
+   独立印证我们 11-07 成本模型(浅 draft 方向正确,draft 单步 ≤8ms/tok 门槛的理论基础)。
+2. **EAGLE-1(训练型)在 HumanEval/MT-Bench 快过 depth-8 native drafting,尽管 prefix 更短** —
+   prefix 长度不是决胜量,cost×acceptance 联合才是。**这提高问题 3 中训练型配方的先验权重**:
+   tarat122 自蒸馏(algr 配方)与 dspark-distill v2fix 是第一评估对象,native-depth 调节
+   (pass_override 浅 trunk draft)降级为对照臂而非主线。
+3. **sufficient-condition-for-draft-state-reuse 风险预登记**:该文的形式化复用条件基于纯
+   attention(Huginn 无 conv);Inkling 的 ShortConv 状态大概率不满足——self-spec 复用实现时
+   必须 recompute conv 段,不能照搬。infra 阶段实现时核对。
