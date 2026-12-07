@@ -18,6 +18,10 @@
 
 ## 2. 数据(已核验存在与许可)
 
+**2026-12-07 21:45 扩展(ruler-qa-anatomy.md)**:同一病灶在 RULER qa_1/qa_2 复现(27.0/14.0,
+pred=元叙述写满 32 token 上限从未产出答案)。数据混入追加短答 QA 格式样本(exact-span 风格),
+验收门追加 ruler qa_1/qa_2 各 ≥+20pp、niah 族回退 ≤1pp。
+
 - 主:`Salesforce/xlam-function-calling-60k`(CC-BY-4.0,60k,单/多/并行调用,BFCL 同源格式);
   冷启动适配纪律:只用其 train 分布构造 Inkling 聊天模板样本,**不直接搬测试集**。
 - 备:`Team-ACE/ToolACE`(Apache-2.0,11k,多样化 API)作分布外泛化扰动 20% 混入。

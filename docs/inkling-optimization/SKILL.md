@@ -10780,3 +10780,9 @@ wave95 的 CHALICE-ADOPT 判决当日翻转:6 张量实测 weight-MSE sweep 增�
 E2M1 网格主导误差,scale 精细化 NOT-WORTH-IMPLEMENTING。repack 维持 naive amax。
 质量余量排序:native QAD > GPTQ 式 output-aware > scale sweep(关闭)。教训兑现了
 "最便宜的决定性探针优先"——8 分钟 CPU 实验省掉一整天错误方向的实现。
+
+## 2026-12-07 21:45 RULER qa 解剖:answer-emission 病系统性实锤(research/ruler-qa-anatomy.md)
+
+ruler4k 87.39 的全部失分集中在 qa_1(27)/qa_2(14):pred=元叙述恰好写满 32 token 上限且 finished,
+与 bfcl undecodable 同形态——run10 lineage 的系统性 answer-emission 缺陷,非 tool-call 特有。
+run16 预注册已扩展:数据混入短答 QA 格式样本,验收门追加 ruler qa +20pp/niah 保护。
