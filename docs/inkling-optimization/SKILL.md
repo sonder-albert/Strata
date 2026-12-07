@@ -10786,3 +10786,13 @@ E2M1 网格主导误差,scale 精细化 NOT-WORTH-IMPLEMENTING。repack 维持 n
 ruler4k 87.39 的全部失分集中在 qa_1(27)/qa_2(14):pred=元叙述恰好写满 32 token 上限且 finished,
 与 bfcl undecodable 同形态——run10 lineage 的系统性 answer-emission 缺陷,非 tool-call 特有。
 run16 预注册已扩展:数据混入短答 QA 格式样本,验收门追加 ruler qa +20pp/niah 保护。
+
+## 2026-12-07 20:00 zsloom-identity 第一腿落地:复现对照按预期崩溃(2.0% vs 93.3%)
+
+identity,1.0(裸复用全强度注入)gsm8k strict 2.0%(2/100),cov1.0  verdict ok,37.7 tok/s。
+**这是预注册的成功复现而非异常**:identity 臂的设计目的就是文献证伪对照——裸注入残差流破坏计算,
+失败幅度本身是信息(从"文献说会差"升级为"在 Inkling 上实测差到 2%",跨模型移植性确认)。
+同时非 vacuous 证据链闭合:注入真实到达残差流(若链路未通,输出会逐位等于基线 93%)。
+判决等待同组 scalar(α0.1/0.4)与 rmsnorm 臂 + loopstress 四腿——±2pp 门预注册不变,
+禁止从 identity 单腿过度解读 zero-shot 死刑(TF-Looped 附录 G:无阻尼循环 PPL 13→1054,
+identity,1.0 接近无阻尼形态;scalar 臂才是真正的阻尼路径内测试)。
