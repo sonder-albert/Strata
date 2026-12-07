@@ -1,3 +1,31 @@
+## 2026-12-07 15:25 mainstream bench 全绿 + CB 激活 A/B 一红两绿
+
+**run10-step16 mainstream 全部落地**(cov 全 1.0):mmlu 0.868 / math500 0.944 / humaneval 0.866 /
+bfcl 0.7917 / gpqa 0.497 / lcb 0.24 / mtbench done / **ruler4k 87.39**(n=1300,6.6h——比预期慢 4×,
+主因系统级 swap 抖动,wired 17GB+swap 7.2/8.2GB 满;后续长上下文 leg 应考虑 parallel 降档)。
+主流 bench 一轮完成度达标(用户要求)。
+
+**CB server 激活 GPU A/B(v2 cut 落地后首轮实测)**:
+- prefixcache:✅ byte-identity 5/5,hit 5/5,prefill 1854→610ms **2.85× 加速**(512-token 边界);
+- passcomposer:✅ byte-identity 7/7,speedup 0.99(无回归);
+- copy-prop:✅ tokens_identical=True(32 req);
+- **batchprefill(INK_VERIFY_MERGE_PREFILL/prefill+verify merged pass):❌ RED**——
+  byte-identity 5/7 FAIL(r0_math/r1_math first_diff@125,r0_code@318,r0_essay 长度发散 289/400),
+  且 merged 慢 30%(10.5 vs 14.8 tok/s)。mock 33/33 PASS 与 cut3 byte-exact A/B 曾经通过,
+  本次为 sq10 真机首轮:疑似 merged prefill rows 挤占 verify budget 致 chain 变短/重试路径差异,
+  或 prefill rows 与 verify 混合批的数值路径分歧。**该特性 12-06 起 default ON ⇒ 当前生产路径本身带
+  逐位不守恒**。诊断计划(GPU 排队后):① verrow dump 对照首分行;② 单变量隔离
+  (INK_VERIFY_MERGE_PREFILL=1 单开 vs INK_SPEC_BATCH_PREFILL=1 单开 vs 全关);
+  ③ 若确认为数值路径(混合批 exp/scatter 顺序),评估"verify rows 排前 + prefill rows 排后同 kernel"
+  是否已是现状、否则修正行序。判决前临时缓解:不改默认值(避免第三变量),但 PR 发布材料
+  必须标注此 red。
+- 另:copy-prop acceptance 差异(a 52.2% vs b 61.1%)与 batchprefill merged 慢 30% 同向,
+  提示 merged-pass 挤占 verify 行预算的机制假设有初步旁证。
+
+**engram 数据管线 v1 建成**(engram-training-data.md §4):36k 行 mixture(fineweb 18k+种子 6.6k/
+openr1 9k/omi2 3k,自然：推理 ≈ 68:32),hit rate 1.0,工具链 pardl/pardl2(hf-mirror 直连+并行 curl
+range 是 xet 大文件唯一可靠通道,hub streaming/aria2 均死)。
+
 ## 2026-12-07 13:45 wave84 + headattn Metal 部署设计 + CB 分配审计
 
 - **wave84-scan.md**:CED-LoRA(ISEEKYAN,HF 12-07)是 KV 压缩架构手术的社区完整落地——
