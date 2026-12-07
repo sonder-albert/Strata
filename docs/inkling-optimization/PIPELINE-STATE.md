@@ -1633,3 +1633,11 @@ canonical math500(n500 cov1.0,chat effort 0.9 gen4096,串行 GPU 队列):
 - 后续腿语义核验:copyprop-ab 是 copy-prop 的 A/B,vmerge 在两臂间恒定,不构成混淆;
   bpdiag 三臂全显式 env;ubar/passskip 与 vmerge 正交。**86a-bpdiag 落地前 PR #7458 维持
   batchprefill RED 存疑标注纪律;若三臂证明 vmerge 有数值精确组合方式,再带干净 A/B 翻回。**
+
+## 2026-12-07 19:50 SpecZip PCA 预判决落地:共享基死、per-visit 基必需(research/speczip-pca-probe-verdict.md)
+
+- wave87 风险项清零:Inkling 4-visit hidden(n=96000/visit)跨 pass 子空间近正交,
+  k128 保留方差 off-diag 均值 **0.307**(判决门 0.90);v5↔v48 几乎正交(0.13-0.16)。
+- 深度方向性:visit 越深方差越分散(k90:v5=393 → v48=941),深 pass 承载专化修正信息。
+- 后果:SpecZip 单基压缩路线对 looped hidden 不成立;draft 阶段的 hidden-cache 策略
+  转向 Draft-OPD 在线重采集优先 + per-visit PCA 备选,第一层投影消去技巧保留。
