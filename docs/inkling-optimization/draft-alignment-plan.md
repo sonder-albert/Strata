@@ -81,3 +81,38 @@ teacher-forced 蒸馏的分布外失败在自喂下**逐位置复利**;pos0 也�
 - 固定深度 drafting(prose 上 25.78→22.90 回归)
 - host-side verify + rollback(系统性分布错位)
 - 温度后校准(greedy verify 下 argmax-invariant,已判死)
+
+
+---
+
+## 2026-12-07 更新:社区证据补齐(wave79)——"是否值得做"已闭环
+
+三条 12-06 社区证据改变本文档的先验分布,全部一手核验(见 research/wave79-scan.md §3.2/3.3):
+
+1. **tarat122/inkling-selfspec-p1-draft 证明 1-pass+LoRA 自蒸馏路线可行且配方公开**:
+   teacher=stock 3-pass、student=1-pass+LoRA(r64/α128,仅 attention 投影,30.9M 参数),
+   forward KL + label CE(α0.5,T=1.0),teacher-forced top-1 一致率 **89.3%**;作者预注册
+   NO-GO 纪律(纯 KL 追加 epoch 只到 89.38% 不发布)证明数字可信。H200 eager harness
+   1.93×(75 题,CI [43.5,52.4] 省时间)且精度 84.0→85.3% 不降。
+   **对预注册问题 3 的修正**:DFlash2 复训不再是唯一默认项——1-pass LoRA 自蒸馏
+   **训练成本更低**(只训 30.9M LoRA 参数 vs DFlash2 block-8 全 draft 头)、**部署形态
+   更近**(共享权重 bank,无需独立 drafter 权重流)。新增为候选 D 行(见下表)。
+   **但注意经济学不可直译**:作者数字是 eager HF harness;我们 Metal 端 1-pass draft
+   每 token 仍要走 ~1/3 权重流(DRAM bound),vs embedded dspark 近零增量成本——
+   M1 Max 上 1-pass draft 的净收益必须实测,禁止从 H200 数字外推。
+2. **inkling-kernels 收敛"单 drafter 全场景"**:algr-net 长 prompt 微调版成为 oMLX
+   0.8.5 全线默认 drafter——prompt 长度微调(algr)与自蒸馏(tarat122)是互补参照配方。
+3. **Gents-v3 证明 RL 微调可零开销保留 DSpark head**:draft 对齐与 RL 对齐可叠加,
+   无互斥风险——draft 阶段与远期 RL 后训练的次序约束放松。
+
+### 预注册问题 3 候选表更新(新增候选 D)
+
+| 候选 | 机制 | 训练成本 | 部署成本(M1 Max DRAM bound) | 证据强度 | 决策点 |
+|---|---|---|---|---|---|
+| D. 1-pass LoRA 自蒸馏(tarat122 配方) | 同 ckpt 1-pass+LoRA 做 draft | 低(30.9M LoRA) | 每 token ~1/3 权重流——**嵌入式 dspark 的近零增量成本优势可能使其净收益为负** | teacher-forced 89.3% 已证 | 与 embedded dspark 复训在同一 tap 数据上 A/B;先做 M1 Max 成本模型实测再立项 |
+
+### distill windows 数据已就绪(12-07)
+
+dspark 蒸馏数据 `/tmp` 已迁移持久存储:`~/dageno-modelbench/distill-windows-out/`
+(distill_windows.npz 7.5GB + gsm8k/math500 tagged windows 共 ~28GB),keys 完整
+[taps(3000,77,4,2304) fp32, tokens, is_generated, src]——draft 阶段开工时训练输入零等待。
