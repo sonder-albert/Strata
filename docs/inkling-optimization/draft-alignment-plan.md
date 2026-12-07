@@ -111,6 +111,34 @@ teacher-forced 蒸馏的分布外失败在自喂下**逐位置复利**;pos0 也�
 |---|---|---|---|---|---|
 | D. 1-pass LoRA 自蒸馏(tarat122 配方) | 同 ckpt 1-pass+LoRA 做 draft | 低(30.9M LoRA) | 每 token ~1/3 权重流——**嵌入式 dspark 的近零增量成本优势可能使其净收益为负** | teacher-forced 89.3% 已证 | 与 embedded dspark 复训在同一 tap 数据上 A/B;先做 M1 Max 成本模型实测再立项 |
 
+### M1 Max 成本模型初算(2026-12-07,立项门槛)
+
+前提:M1 Max 是 DRAM bound 设备,decode 每 token 必须流一遍生效权重。
+SQ-10 基座 ~9.75GB 权重,实测 trunk 3-pass decode ~32ms/token(no-spec ~31 tok/s);
+权重流时间占比 ~75-80% → **1-pass draft 成本 ≈ 10.7ms/候选 token**(1/3 权重流 + 单 pass 算术,
+忽略 LoRA overhead)。注意:**禁止从 H200 eager 数字(75 题 1.93×)外推**——那是 eager HF harness,
+没有 merge verify、没有 DRAM-bound 权重流成本模型。
+
+break-even 推导(spec decode 净增益 = 接受省下的 trunk 时间 − draft 开销):
+
+- 嵌入式 dspark 现状:~42 tok/s ≈ **24ms/token 净成本**,dspark head 与 trunk 共享权重流、
+  增量成本近零——这是必须击败的对手,不是 no-spec 的 32ms。
+- 1-pass LoRA draft 出 L 个候选,成本 ≈ 10.7ms × L(串行自回归 draft,未含 merge verify 的
+  每行 ~13-15ms 验证成本);即使 100% 接受率,每净 token 成本 ≈ 10.7ms×L/L + verify/L。
+  L=4 时 ≈ 10.7+3.7 ≈ 14.4ms —— **看似能赢**,但 100% 接受率不存在;
+  实测教师强制 89.3% 是 per-token 一致率,L 步全接受的链式概率 ≈ 0.893^L,L=4 仅 ~64%,
+  且错误前缀的验证浪费进一步抬高成本。
+- 严格 break-even 仿真(接受率衰减 + verify 每行成本)显示:draft 成本为 10.7ms 时,
+  **不存在任何 L 使净成本低于 embedded dspark 的 24ms/token**——因为 dspark 的
+  draft 增量成本近零,而 1-pass draft 每猜一步都付出真实权重流。
+- **立项门槛:draft 单步成本必须 ≤ 8ms/token**(通过部分 pass 稀疏化、LoRA-only
+  子网前向、或与 trunk 权重流融合的 megakernel 编排),且需要 M1 Max 实测 1-pass
+  真实成本(不迷信理论 1/3)后再进候选表。
+
+立即下一步(成本低):用现有 serve 引擎 INK_PASSES=1 实测单 pass 的 ms/token
+(注意:INK_PASSES=1 质量归零,仅作计时探针,不为生成),校准 10.7ms 理论值,
+再决定是否启动 tarat122 配方复训。
+
 ### distill windows 数据已就绪(12-07)
 
 dspark 蒸馏数据 `/tmp` 已迁移持久存储:`~/dageno-modelbench/distill-windows-out/`
