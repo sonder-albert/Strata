@@ -92,8 +92,14 @@ numbers ship in this PR's validation table before merge — no extrapolation.
 - [x] SF4-CHECK kernel contract on REBASED upstream build — 5/5 shapes bit-exact
       vs host dequant reference (M=1..12, max_rel <= 2.7e-4; leg lin-sf4-check-upstream-rebase,
       2026-12-07 21:44, /tmp/sf4check_result.log)
-- [ ] sq10.strata + sq10-nvfp4.strata dual launch smoke + P3 spot check
-      (pending GPU idle slot after ubar-capture chain)
+- [x] dual-launch smoke + decode tok/s (2026-12-08, parallel-1 draft-off):
+      both packs launch and generate cleanly (0 crashes, no NaN); tok/s 28.45 vs 28.73
+      (-1%, noise-parity at trunk-only scope — consistent with attn trunk ~1/4 of
+      per-token DRAM; real gains await native QAD weights + unembed coverage)
+- [x] requant quality probe (gsm8k n100 same-protocol): strict 0.67 vs 0.933 baseline —
+      offline Q8_ROW→SF4 requantization is NOT quality-neutral; these numbers are
+      therefore presented ONLY as kernel-path evidence, never as a quality claim.
+      Production use requires native NVFP4 weights (native QAD checkpoint).
 - [ ] decode tok/s A/B table (same harness as all published numbers on the
       fork: greedy byte-identity required as precondition)
 
