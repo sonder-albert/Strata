@@ -1570,3 +1570,22 @@ Phase 2(chain 与 D-cut 共存)。MoE-CAP 校正:CB v2 收益在 dense/attention
   (且 ms-f02fc0c4 token 已死需重生成)**。
 - Kaggle GPU 周配额满,12-12 08:00 刷新,watchdog 链自动接力,勿手工干预。
 
+
+## 2026-12-07 18:20 排队期运营加固(无 GPU 动作)
+
+- **orchestrator coverage schema 缺口修复**(2c98d35 后,commit orchestrator coverage fix):
+  cb-activation 系 A/B 输出(passcomposer/batchprefill/prefixcache)是单次完整性工件
+  (total_reqs/total_probe_reqs 计数器+witness 列表),coverage_of 无对应分支 → cov 0.0 +
+  low-coverage 判决 + 持久化队列快照不滤除(只滤 'ok')⇒ orchestrator 一旦重启就会
+  **无谓重跑三条已完成腿**。已加 schema 分支,三条回归验证 coverage=1.0,旧格式不变。
+- **86/85/86a/93/94 全腿静态审计 PASS**:命令行参数逐一对照各 harness argparse;
+  INK_COPY_PROP/INK_PREFILL_PASSES/INK_HTAP/INK_VERROW_DUMP/TKD1 全部确认存在于
+  17:28 重编译二进制(strings 核验);passskip 预筛的引擎写盘格式(runner.h:4640-4680)
+  与解析器逐字段一致(pos 位打包/tag 4-6 pass-exit/pe_valid 语义)。
+- **ubar/EcoSpec 分析链 dry-run PASS**(合成 TKD1 2100 步×3 nd 档):ubar_analysis 成本
+  拟合精确还原(ms=4.01+0.85×rows R²=0.985),ecospec_phase0 窗口曲线/pass 对齐/oracle
+  判决全出数——真实捕获落地后分析不会再出解析 bug。
+- **PR #7458 状态**:open、无 review、mergeable_state=unstable(落后于 main 的合并风险标记,
+  非冲突阻断);evidence 评论链完整。维持等 review 纪律,batchprefill RED 标注等 88+92。
+- math500 stock-base 腿 2.9h 处仍在前进(serve CPU 时间持续累积),慢主因系统 swap
+  9.6/11.2GB——timecap 4h(19:20)内自然落地或超时,落地后 sbchain 自动出三方判决。
