@@ -72,3 +72,39 @@ barrier 流水化),mpp-dir 迁移分支关闭。
 - 未分离 gu vs dn 的流水线重叠贡献;未测 INK_MOE_FUSE 路径。
 - roofline 是顺序读;expert 体重定向下的行内 stride 模式可能略低,但 25% 差距
   远超 stride 惩罚量级。
+
+
+## 7. 探针第二轮:判决翻转——带宽不是 verify 边际成本的主因(2026-12-08 02:10)
+
+**关键反转数据(timeline-collect 生产测量,gpu 时间轴,n≥76/行):**
+
+| M | gpu ms/forward | 隐含边际 |
+|---|---|---|
+| 1 | 30.7 | base |
+| 4 | 86.5 | +18.6ms/row |
+| 8 | 119.9 | +12.7ms/row |
+| 10 | 161.4 | +14.5ms/row |
+
+拟合 **ms = 25.0 + 14.04·M**——与 ubar 的 ~12.8ms/row 独立吻合,这个数字是真的。
+
+**但流量账对不上**:边际行的 distinct expert 字节(ū≈0.6-0.9 × 8/128 × 1.46MB × 36 层-pass)
+只有 **~2-4MB/row**,按生产 sk23 GEMV 冷读实测 ~200GB/s(n/exp=1, cache-flush 后)只要
+~15-20μs/层-pass、全 forward ~0.6-1ms——**MoE 权重流只占 14ms/row 的 5-8%**。
+即使 trunk/mpp-dir 流的 85GB/s 按全量 48MB 上界算也只解释 ~4ms。
+**~8-10ms/row 的成本至今未归属**——候选:attention KV 行读取、逐行无分摊的串行 kernel 链、
+dispatch/同步开销(scatter 于 36 层-pass 的数百次 dispatch)。
+
+**修正 §1 判决**:mpp kernel 25% 利用率是真测量但**不影响主干判决**——
+verify 窗口根本不走 mpp 路径(min_m=16),走的 sk23 GEMV 平面冷读 200GB/s 够用。
+**调优重心从"kernel 带宽"转向"M-scaling 成本归属分析"**:
+下一步=timeline probe 在 M=1 vs M=8 下的 per-pipeline 对比,找出随 M 线性增长的
+kernel 家族(attention? KV store? unembed?),那才是真正出手点。
+EcoSpec 的含义反向加强:既然每行边际成本 90%+ 不是 expert 字节而是**行本身的存在**,
+减少 verify 行数(提高 draft 精度/cost-aware selection)的价值上限比 expert dedup 大得多。
+
+## 8. 当前有效数字汇总(勿引用已废弃值)
+
+- ~~12.84ms/row(ubar 杠杆拟合)~~ → **14.04ms/row(timeline n≥76 拟合,两源互证)**
+- mpp matmul2d SF4 达成 74-85 GB/s(真,但只在 M≥16 路径,非 verify 主战场)
+- sk23 GEMV 冷读 ~200GB/s(n=1),热缓存 576GB/s(生产权重大小热不了,取冷值)
+- leg 96:mpp 小窗迁移 REJECT(36.7 vs 42.4 tok/s)
