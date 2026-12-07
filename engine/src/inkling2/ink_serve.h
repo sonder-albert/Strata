@@ -2838,8 +2838,21 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         static const bool spec_batch_prefill = ink_env_on("INK_SPEC_BATCH_PREFILL");
         // 2026-12-06: default ON after cut3 byte-exactness A/B passed (tools/cb_verifymerge_ab.py,
         // 3/3 slots identical token streams; prefill-bearing slot ~2x step-time improvement,
-        // decode-only slots within noise). Escape hatch: INK_VERIFY_MERGE_PREFILL=0.
-        static const bool verify_merge_prefill = ink_env_default_on("INK_VERIFY_MERGE_PREFILL");
+        // decode-only slots within noise).
+        // 2026-12-07: default back OFF (activation-bench RED, cbact_batchprefill.json):
+        // under diverse concurrent prefill+verify traffic the merged pass is BOTH
+        // non-bit-exact (5/7 requests diverge mid-stream — first_diff@125/318 repeated
+        // across rounds, len divergence on essay) AND SLOWER (14.85 vs 10.5 tok/s than
+        // the alternation path it replaces). A speculative-serving optimization that is
+        // simultaneously incorrect and slower has no production justification; the
+        // default-ON rationale (cut3 3/3 slots byte-exact) is now understood to be
+        // confounded: cut3's harness runs verify and prefill serially per slot, so the
+        // merge path rarely composes at all — the activation bench's parallel-4 mixed
+        // traffic is the first test where prefill rows actually ride verify passes.
+        // Attribution experiment (86a-bpdiag three-arm) is queued; if a numerically
+        // exact composition is found, the default can be re-flipped with a clean A/B.
+        // Opt back in explicitly with INK_VERIFY_MERGE_PREFILL=1.
+        static const bool verify_merge_prefill = ink_env_on("INK_VERIFY_MERGE_PREFILL");
 
         // Composited-pass descriptor: what the unified compose step hands to dispatch.
         // Rows themselves already live in the shared `batch` (the pre-existing

@@ -1620,3 +1620,16 @@ canonical math500(n500 cov1.0,chat effort 0.9 gen4096,串行 GPU 队列):
   不与 loom v6/depthkv/engram 争 session)。watchdog 在 screen `passskippush` 存活。
 - 判决链完全自动化:94 腿落地 → watchdog 读到 verdict → 配额+slot 满足 →
   自动 rebuild+push → 探针结果回传。**全程无人工节点。**
+
+## 2026-12-07 19:35 vmerge 默认翻转生效:verify-merge-prefill 回到默认 OFF(待 86a 归因裁决)
+
+- `ink_serve.h` `INK_VERIFY_MERGE_PREFILL` 从 default-ON(12-06 cut3 依据)翻转为 default-OFF,
+  需显式 `=1` 才启用。理由:activation bench RED(cbact_batchprefill.json)显示 merged pass
+  在真实混合 prefill+verify 流量下**既不逐位(5/7 发散,first_diff@125/318 跨轮复现)又更慢
+  (14.85 vs 10.5 tok/s)**;cut3 的 3/3 通过为串行结构混淆(merge 路径几乎不 compose)。
+- 编译时机选择:bfcl-gen1024 在跑但 serve 进程已整体加载(exec 后不缺页回读),且 A/B 类腿
+  (copyprop/bpdiag)两臂共享同一二进制+显式 env,默认翻转对 leg 内一致性无影响;
+  ninja -j2 增量编译 7s 完成,mock 回归 **113/113 PASS**(INK_VERIFY_MERGE_PREFILL=1 专项全部显式)。
+- 后续腿语义核验:copyprop-ab 是 copy-prop 的 A/B,vmerge 在两臂间恒定,不构成混淆;
+  bpdiag 三臂全显式 env;ubar/passskip 与 vmerge 正交。**86a-bpdiag 落地前 PR #7458 维持
+  batchprefill RED 存疑标注纪律;若三臂证明 vmerge 有数值精确组合方式,再带干净 A/B 翻回。**
