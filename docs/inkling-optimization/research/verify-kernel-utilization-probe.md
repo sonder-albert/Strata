@@ -183,3 +183,14 @@ draft 自身的 5.5ms/step(draft 只有 606MB,自身也在低效区)、以及 pa
    有效带宽下的必然结果。**spec decoding 的收益上限因此被字节流硬约束**:
    verify 行再便宜也要流 trunk 权重(行内分摊),每行 expert+KV 是真边际。
    剩余可压缩空间主要在 trunk 量化与 pass 缓存命中,不在 kernel 重写。
+
+
+## 11. 缓存命题证伪尝试失败记录(2026-12-08 04:10,勿重复)
+
+ink_passcache_probe(sweep1/2/3 同 arena 复扫+1GB flush 对照)数据不可判:
+235MB arena sweep2 反而比 sweep1 慢 2×、467MB flush 后比 flush 前快——
+测量被 CPU flush 共享缓存一致性、频率/热噪、dispatch 链编码开销污染,
+**该探针形态对 SLC 容量标定无效,勿在此方向上继续投入**。
+跨 pass 缓存命中问题转为:在 nvfp4 trunk pack 落地后直接做生产 tok/s A/B
+(量化收益与缓存收益自然捆绑,无法也无需分离),不做单独标定。
+§10 路线判决维持不变——其依据是字节流硬约束,不依赖缓存标定。
