@@ -160,6 +160,7 @@ arXiv 一手核验(headaxis-wave70-scan.md):**LoFormer(2605.21646)/CARE(2605.202
 来源:`research/wave72-headaxis-inference-upstream-scan.md` 轨道 A。与§六/§九一致,进一步收紧:
 
 1. **dense/free headattn 不主打首创**:层内 cross-head mixing(Talking-Heads/KHA/IHA/MEA/DAMCHA)与跨层 dense routing(MUDD/DCA/AttnRes/MHAR)都已拥挤;Loom 还明确写出 naive exact vertical attention。我们正确定位只是:**post-hoc zero-gated adapter 设置下的 exact-entity vertical attention for looped transformers**。
+3. **cross-token latent feedback 家族划界**(wave80 写作义务):ALF(2611.31154v2)/The Temporal Residual(2611.29843)/Feedback Shortcut 是"深度差 × 跨位置(读前一 token 深层输出)"的稠密反馈路由,与我们"同 token 跨层实体级稀疏检索"轴正交但易被混淆——related work 一句话划界:它们加深的是时间方向的上下文,我们复用的是深度方向的计算。The Temporal Residual 另为零初始化 post-hoc retrofit 提供独立形态先例(2.7K 参数即起步于预训练网络)。
 2. **top-N 是主新颖点**:`headattn-topn` 必须把“DSA 式 top-k 从 token 轴转置到 depth/head-entity 轴”写成核心命题;与 MoA/MoH/SwitchHead 的划界固定为:它们选 activation/compute,我们选已完成 memory/communication entities。
 3. **Loom 表述纪律**:不得写“Loom 完全没有 vertical exact attention 概念”;正确说法是“Loom 提出 naive exact 形式但判断 expensive,转向 compressed matrix memory,未训练 exact-entity dense 对照,也无 top-N/hard selection/STE”。
 4. **STE/Gumbel 不是创新点**:只作为训练配方/ablation;报告与 PR 中不得把 straight-through 本身写成贡献。
