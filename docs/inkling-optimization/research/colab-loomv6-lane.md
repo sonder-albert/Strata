@@ -36,3 +36,19 @@
 
 - 12-07 11:15 bootstrap OK(T4),payload+train_texts 已同步,权重下载启动(~11MB/s,~30min)
 - 12-07 11:20 supervisor armed(screen loomv6sv)
+
+
+## 下载源教训(2026-12-07 实测,写入车道知识)
+
+- huggingface.co 与 hf-mirror 对**未认证的 Range 请求返回 401**(无认证 GET 整流也会被拒)——
+  从 Colab 数据中心 IP 段尤其如此;`hf auth login` 是用户待办,车道不能依赖
+- **modelscope.cn 支持未认证 206 分段下载**,单连接 ~2.6MB/s,16 路并行实测 ~18MB/s,
+  19.5GB ckpt ~17min;这是 Colab 车道的 canonical 权重通道
+- 小配置文件(config/tokenizer 等)huggingface.co 直连可下,weights 必须走 modelscope
+- dl_parallel.sh(16 段 curl -r + 尺寸校验拼接)已存 `~/dageno-modelbench/colab/dl_parallel.sh`
+
+## VM 死亡实测(12-07 11:26)
+
+首个 T4 VM 寿命仅 ~40min 即消失(runtime 从 list 消失,ssh 隧道失效)——
+验证了 supervisor 跨死亡重建环的必要性;`/content` 完全重置,journal 本地镜像
+(loomv6-journal/)是唯一训练状态存活点。重供给(payload+config+下载重启)已实证可自动完成。
