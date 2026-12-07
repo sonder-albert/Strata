@@ -29,14 +29,22 @@ ARMS = {
 }
 
 # seven diverse requests mirroring the activation bench shape: essay/code/math x2 batches
+# 2026-12-07 REDESIGN after vacuity audit: original 7 short prompts (~15-40 tokens)
+# prefilled entirely inside the admission gap — verrow shows ZERO prefill rows in
+# verify passes for ALL arms (2862 identical lines, 362 passes, pf=0), so the diag
+# never exercised the vmerge composition it was meant to attribute. The activation
+# bench RED exists because two staggered rounds keep new prompts arriving while old
+# ones decode. Reproduced here honestly: long prompts (800+ tokens via repetition
+# padding) guarantee multi-second prefill overlap with in-flight decode.
+PAD = ("Background reading: the quick brown fox jumps over the lazy dog. " * 30)
 PROMPTS = {
-    'r0_essay': "Write a detailed essay about the history of operating systems, covering at least five major milestones.",
-    'r0_code':  "Write a Python implementation of a red-black tree with insert, delete, and search operations.",
-    'r0_math':  "Solve step by step: If f(x) = 3x^2 - 2x + 1, find the area under the curve from x=0 to x=4.",
-    'r1_math':  "A tank is filled by pipe A in 6 hours and pipe B in 4 hours. Pipe C empties it in 8 hours. How long to fill with all three open?",
-    'r1_essay': "Compare and contrast renewable and non-renewable energy sources in terms of environmental impact.",
-    'r1_code':  "Implement a LRU cache in Python with O(1) get and put operations.",
-    'r1_short': "What is the capital of France?",
+    'r0_essay': "Write a detailed essay about the history of operating systems, covering at least five major milestones. " + PAD,
+    'r0_code':  "Write a Python implementation of a red-black tree with insert, delete, and search operations. " + PAD,
+    'r0_math':  "Solve step by step: If f(x) = 3x^2 - 2x + 1, find the area under the curve from x=0 to x=4. " + PAD,
+    'r1_math':  "A tank is filled by pipe A in 6 hours and pipe B in 4 hours. Pipe C empties it in 8 hours. How long to fill with all three open? " + PAD,
+    'r1_essay': "Compare and contrast renewable and non-renewable energy sources in terms of environmental impact. " + PAD,
+    'r1_code':  "Implement a LRU cache in Python with O(1) get and put operations. " + PAD,
+    'r1_short': "What is the capital of France? " + PAD,
 }
 GEN = 500
 
@@ -106,9 +114,33 @@ def main():
         'C_vs_A': compare(results['A_both_off'], results['C_sbp_only']),
         'C_vs_B': compare(results['B_vmerge_on'], results['C_sbp_only']),
     }
+    # anti-vacuity: vmerge can only diverge where prefill rows actually ride verify
+    # passes. Count them per arm; a diag run with pf_in_verify==0 in EVERY arm is
+    # vacuous regardless of what the comparisons say.
+    pf_counts = {}
+    for arm in ARMS:
+        pf = 0; passes = 0
+        try:
+            for line in open(f'{OUT}_{arm}.verrow.jsonl'):
+                try:
+                    d = json.loads(line)
+                except Exception:
+                    continue
+                if 'vf' in d:
+                    passes += 1
+                    pf += d.get('pf', 0)
+        except Exception:
+            pass
+        pf_counts[arm] = {'verify_passes': passes, 'pf_rows_in_verify': pf}
+    vacuous = all(c['pf_rows_in_verify'] == 0 for c in pf_counts.values())
     json.dump({'report': report,
-               'lengths': {arm: {k: len(v) for k, v in r.items()} for arm, r in results.items()}},
+               'lengths': {arm: {k: len(v) for k, v in r.items()} for arm, r in results.items()},
+               'pf_in_verify': pf_counts,
+               'vacuous': vacuous},
               open(f'{OUT}_report.json', 'w'), indent=1)
+    if vacuous:
+        print('VACUOUS: no prefill row ever rode a verify pass in any arm — '
+              'composition untested, do not interpret comparisons', flush=True)
     for cmp_name, rows in report.items():
         nbad = sum(1 for r in rows.values() if not r['identical'])
         print(f'{cmp_name}: {len(rows)-nbad}/{len(rows)} identical')
