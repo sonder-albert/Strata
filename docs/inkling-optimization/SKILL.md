@@ -10747,3 +10747,14 @@ arXiv 一手核验 ID 全真。用户最新 head-loom topn 想法与 loom v6 hea
   DSpark++ 免训练路线新增候选原语,进 draft 阶段设计文档。
 - **消歧警示**:LoopAhead 有两篇(2610.21594 Liu:LAD+深度反馈去劣 vs 2611.40037 Ma:automaton+wavefront),
   引用必须带 ID。
+
+## 2026-12-07 20:30 wave94:RIVET/CCAMoE/DWC/Recurloop(research/wave94-rivet-ccamoe-dwc-recurloop.md)
+
+- **RIVET(2612.01990)ADOPT-参照**:唯一命中 MoE expert 稀疏轴的 training-free lossless 自投机,
+  verifier 反馈跳过低影响 FFN+router 预算+score 选专家;draft 阶段选型清单头号参照,实测前禁外推。
+- **DWC(2612.07748)ADOPT-直接升级 Draft-OPD**:candidate-restricted KL + windowed early submission
+  解决 OPD 两大成本(全词表投影/长尾等待),并入 Draft-OPD 默认实现假定。
+- **CCAMoE(2611.28550)REJECT-前提**:专家 offload 场景,统一内存全驻留不适用;仅 draft-length
+  成本形式化可迁移。
+- **Recurloop(2612.03907)MONITOR**:水平跨 token loop 改变语义不适用;但"token 身份 vs 携带历史
+  表征冲突"机理进 loom 设计约束——注入跨深度信息必须保留未扰动 token 通路(zero-init gate 直觉互证)。
