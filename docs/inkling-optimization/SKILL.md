@@ -10668,3 +10668,32 @@ llama.cpp Metal NVFP4 down-proj 支持(b12672+,Me-Daniel GGUF 7.4k 下载)意味
 - **剩余唯一阻塞**:`--lin-sf4-check` 需要 runner.init 加载完整模型(与"单权重进程"铁律冲突)→
   GPU 队列(ruler4k 链)落地后跑 `/tmp/nvfp4-pr-build2/strata-inkling-metal --native sq10.strata --lin-sf4-check`。
   已加入 post-chain runbook 语义:与 88-megakernel A/B 同批执行。
+
+
+## 2026-12-07 16:10 — passes-timing 探针判决:decode 侧 pass 削减 TERMINAL-DEATH,prefill pass-skip 升为第一适配目标
+
+实测(/tmp/passes_timing_probe.json,n=48 tokens 短探针,sq10 serve):
+- 1-pass: 101.55 ms/tok;2-pass: 111.71;3-pass: 120.4;**ratio p1/p3 = 0.843**(理论值 0.333)
+- 结论:per-token 成本由 pass 不变的权重流(experts+trunk+unembed 一遍过)主导,loop 重复只占
+  ~16% 增量。**任何形式"少跑 pass 换 decode 速度"在 M1 Max 上收益上限 ~16%**,连 draft 成本
+  门槛(8ms)都收不回——1-pass LoRA 自投机、decode-side MoR/passskip 全部 TERMINAL-DEATH,勿重开。
+- 反向推论:**prefill 是唯一还剩 pass 经济学的地方**。LoopDuet 发表证据:prefill 对 loop 削减
+  敏感度比 decode 低 2.7×;且 prefill 是 batch 运算、总行数大,pass 削减直接砍 wall-clock。
+  CED-LoRA(wave84)已在 Inkling 上验证冷前缀 pass-3-skip(prefill 1.36-2.40×)。prefill pass-skip
+  升格为架构适配第一目标,wave89 研究轨道已立项(训练配方扫描:LoopDuet/UpLoop/LCS)。
+- 注意此判决只覆盖 M1 Max 单批 decode;大 batch CB server 下权重流被摊薄,pass 削减经济学
+  会重新打开——但那是 CB 并发容量的语境,不是 batch-1 的。
+
+## 2026-12-07 16:05 — wave85-88 head 轴研究闭环 + AIMuon 入库
+
+- wave85/86/87/88 四份报告落库并 pushed:Loom 一手深读(代码已开源、top-k 零命中、decode
+  实测吞吐 84-92%)、topN 经济学修正(24 heads dense ~0.6% horizontal FLOPs,纯省算力动机
+  REJECT;topN 只为 cross-pass 可负担性+MoH 质量效应)、cross-pass head mixing 文献空白确认
+  (looped 独有优势:免压缩免序列化)、7 日扫描(论文面无新增,训练侧 AIMuon/SpecZip)。
+- 裁决:v6 headattn 预注册**不修改**;v7 stage-2 增补 B-dense 上界对照 + A-N8 router 对照 +
+  cross-pass 使用率熵探针(>95% 同 pass 选择 = 退化判据);AttnRes-only baseline 归因强制。
+- AIMuon(arXiv 2611.27077)Algorithm 1 逐行移植入库(train_engram_cloud.py),CPU 单测 9/9
+  PASS(幅值匹配比 0.800、toy 1.19→0.00017)。**正式实验不换优化器**——2-3M token 对照臂
+  确认 LoRA 规模收益前,SparrowND+AdamW 不变(变量隔离纪律)。
+- stockbase_verdict.py 入库:stock/unbound-v3/run10-step16 三方 canonical math500 判决计算器
+  (advisory,不自动迁移),等 91 腿落地。
