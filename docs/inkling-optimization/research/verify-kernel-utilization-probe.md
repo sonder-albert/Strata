@@ -142,3 +142,44 @@ pipeline)+ prefill 污染使其不可信,不再深挖**。
 4. kernel 出手的具体顺序:先量 trunk GEMM 各族(q8row/bf16/sk6/mm8)的达成带宽
    (微基准同构于 ink_sk23_gemv_bench,成本半天),找到最痛的一族再重写。
    MoE 冷读 200GB/s 已接近可接受;SF4 mpp 的 85GB/s 只在 M≥16 路径,优先级降档。
+
+
+## 10. trunk GEMV 带宽实测 + 精确 manifest 账(2026-12-08 03:50,判决再修正)
+
+**精确 manifest 审计(sq10.strata 一手字节)——每 token decode 权重流:**
+
+| 组成 | 字节/token | 编码 |
+|---|---|---|
+| loop trunk(L6-17 × 3 pass,attn+ctrl 主导) | **1365MB** | 几乎全 Q8_ROW |
+| unembed(每 forward 一次) | 358MB | S6_K |
+| outer trunk(L0-5/18-23) | 354MB | 混合 |
+| MoE 活跃 expert(8×1.46MB×36 层-pass) | ~420MB | sk2/3+SF4 |
+| **合计(无跨 pass 缓存)** | **~2077MB** | roofline@300GB/s = **6.9ms** |
+
+**trunk Q8 GEMV 达成带宽实测(ink_q8gemv_bench,冷 DRAM 流,~940MB 工作集):**
+
+| 形状 | mv1 | wide | vs roofline |
+|---|---|---|---|
+| 2304×2304(5.3MB/矩阵) | 228 GB/s | 208 | **76%** |
+| 9216×2304(21MB) | 297 | 310 | **99-103%** |
+| 2304×768(1.8MB,wk/wv 形状) | **157** | 144 | **52%** |
+
+**判决修正:kernel 在production 形状下并不差(52-103% roofline),没有单一重写
+目标。** 实测 30.7ms vs 混合达成带宽口径理论 ~11-13ms 的剩余差距是**结构性分散
+损耗**:小矩阵(wk/wv)52%、逐 kernel launch/同步开销摊在数百次 dispatch 上、
+draft 自身的 5.5ms/step(draft 只有 606MB,自身也在低效区)、以及 pass 间权重
+不命中缓存(loop trunk 467MB/pass > SLC,pass2/3 全 miss)。
+
+**最终路线判决(覆盖 §9 的乐观表述):**
+1. decode kernel 重写**不是** 2-3× 杠杆——带宽侧至多 ~1.2-1.4×(小矩阵形状优化+
+   launch 开销),属于渐进改良不是风暴中心。
+2. **真正的结构性杠杆是字节/token:2077MB 里 loop trunk 1365MB 占 66%。**
+   - 跨 pass 权重复用是唯一架构自带的免费午餐,但 467MB/pass 超过 SLC 必然 miss;
+     除非 trunk 进一步量化(nvfp4/int4 trunk → 流量减半 → 232MB/pass 进 SLC 射程
+     → pass2/3 缓存命中正反馈)。**这是 nvfp4 PR 的隐藏第二收益,值得在 PR 跟进
+     和后续量化工作中显式计入。**
+   - draft 侧 EcoSpec/acceptance 价值重估回常态。
+3. verify 14ms/row 与 decode 30ms/token 同根:都是 ~2GB/token 字节流在 150-300GB/s
+   有效带宽下的必然结果。**spec decoding 的收益上限因此被字节流硬约束**:
+   verify 行再便宜也要流 trunk 权重(行内分摊),每行 expert+KV 是真边际。
+   剩余可压缩空间主要在 trunk 量化与 pass 缓存命中,不在 kernel 重写。
