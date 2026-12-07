@@ -26,6 +26,14 @@ bfcl 0.7917 / gpqa 0.497 / lcb 0.24 / mtbench done / **ruler4k 87.39**(n=1300,6.
 openr1 9k/omi2 3k,自然：推理 ≈ 68:32),hit rate 1.0,工具链 pardl/pardl2(hf-mirror 直连+并行 curl
 range 是 xet 大文件唯一可靠通道,hub streaming/aria2 均死)。
 
+## 2026-12-07 19:45 — 队列新增 93/94(copyprop 单槽速度 + batchinvar 判决)
+
+- 93-copyprop-solo-speedab、94-batchinvar-probe 已入 dropdir,预注册判决规则随 leg note 冻结;
+  batchinvar_probe.py 新建并入库(commit c98a6054d)。SKILL.md 同步;serving-exactness skill 补充
+  batch-invariance 口径切换规则 + copy-prop 饱和互斥教训。
+- 社科条目二次裁决:MoLT/TALA/Floodgates/LoomKV/Loom 均在库有判决,无新行动;
+  用户 head-loom-topn 想法 = loom v6 headattn-topn 臂(Kaggle 排队中),完全自由 loom = headattn 全连接臂。
+
 ## 2026-12-07 13:45 wave84 + headattn Metal 部署设计 + CB 分配审计
 
 - **wave84-scan.md**:CED-LoRA(ISEEKYAN,HF 12-07)是 KV 压缩架构手术的社区完整落地——
