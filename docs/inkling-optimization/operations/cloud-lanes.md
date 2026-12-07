@@ -34,3 +34,18 @@ v3 retune 配方变更:训练底座从 hf-orig base 换成 run10-format-step16 �
 结论:token 过期或复制不完整。cookie 控制面通道(msclient.py 已就绪,逆向完成)只差一个**有效**凭据。
 用户待办更新:到 modelscope.cn 用户中心重新生成 access token(或告诉我用 Chrome 里已登录会话——但 CUA 通道目前 kernel reset 不稳定,优先选重新生成 token)。
 一旦有效 token 到位:ms-vigil4/msclient 通道可程序化启动 notebook 实例(绕过滑块!)——这甚至可能解开 192GB AMD 通道。
+
+
+## 2026-12-07 13:55 车道状态刷新
+
+- **Colab T4 复活为活跃车道**:loom v6 六臂 payload 已移植,bootstrap_runtime.py + cloudflared ssh
+  通道可用;supervisor(screen loomv6sv)+ kgdl 通道(Kaggle 私有数据集 inkling2mini-raw-nvfp4,
+  VM 内实测 27-60MB/s,Google 骨干互传)全自动闭环。**痛点:VM 无监管控下 10-40min 死亡且 /content
+  全重置**,create_runtime 间歇 400(疑配额)。处置:让 supervisor 自己跑,不手工干预;
+  12-12 Kaggle 刷新是保底。教训文档:research/colab-loomv6-lane.md。
+- **Tinker 排除 loom 承载**(服务端固定前向,架构修改不可注入)——$10 余额仅留 LoRA/GRPO 类
+  (stockbase verdict 后的基座 RL/LoRA 实验)。
+- **ModelScope token ms-f02fc0c4 确认失效**(login API 400,12-07 复测);cookie 匿名态。
+  **用户待办:modelscope.cn 用户中心重新生成 access token**——一旦有效,192GB AMD GPU 通道
+  (100h,bf16 全权重可入 VRAM)+ 24GB 免费实例都可程序化启动,是当前最大的闲置资产。
+- 百度 A800 维持判死(产线余额零/notebook 风控墙/bi-v150 非 CUDA)。
