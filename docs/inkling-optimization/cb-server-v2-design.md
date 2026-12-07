@@ -654,7 +654,7 @@ priority:
    quantize the M dim at 8/16/32 rows — measure what our verify batches waste
    to rounding, then decide what rides the slack (candidates: draft context
    prefetch, probe input rows — NOT intermediate-pass readout checks).
-3. **fp8 KV write-layout audit + zero-copy rollback confirmation.** RoundKV's
+3. **fp8 KV write-layout audit + zero-copy rollback confirmation.** **CLOSED 2026-12-07 (research/fp8kv-layout-rollback-audit.md): 写路径已在投影 kernel 内就地量化直写 attention 消费 layout,无 repack 可消;rollback KV zero-copy + ShortConv O(1) verify-ring,均无重构收益。** RoundKV's
    principle: write KV in the attention kernel's native consumption layout at
    insert time, never repack on read (net -142ms on NPU). Audit whether our fp8
    KV path transposes/repacks between write and consume; if yes the same
