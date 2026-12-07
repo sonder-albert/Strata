@@ -10766,3 +10766,10 @@ wave15d 的 all-depth-supervision 门(Inkling 浅层读出终局一致率 2.13% 
 **LoopAhead-40037/CopyLoop-shallow-screening/DAS/FlyingStart 零训练迁移全部判死**;
 SpecLoop/LoopD/DWC/Recurloop/CED-Loop 维持;RIVET/CopyLoop 拆分为机制碎片有效。
 元教训落为扫描纪律:判决表首列必须过既有门清单(全深度监督/收敛判据/offload/量化路径)。
+
+## 2026-12-07 21:00 wave95:CHALICE/ZenMargin FP4 量化(research/wave95-zenmargin-chalice.md)
+
+- **CHALICE(2612.04850)ADOPT**:NVFP4 scale/code 耦合优化的闭式+增量 verifier 方法,
+  进 repack 工具质量升级候选(纯 CPU PTQ);门禁 repack 前后 parity 不回退。
+- **ZenMargin(2611.39144)ADAPT-远期**:two-limb NVFP4 KV + margin gate,与 LoomKV 无损路线互补;
+  立项触发=nvfp4 权重路径落地且长上下文瓶颈实测成立。
