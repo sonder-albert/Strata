@@ -10635,3 +10635,23 @@ REST/SDK 均拿不到 kernel_session_id(QUEUED 态未分配),cancel_kernel_sessi
 **无法主动取消,也无法 push 覆盖(新 push 仍撞 session 上限)**。这是平台级死锁,
 解法只剩 web UI 手动取消(用户操作)或等 batch 配额自然周转。TPU 车道优先级本就最低
 (torch_xla 移植成本未评估),不阻塞任何主线——保持 watcher 零成本观察即可。
+
+## 2026-12-07 12:15 — sf4trunk/nvfp4 canonical 证据审计翻转:nvfp4 PR 质量门实际已全绿
+
+重读已落地的 canonical 腿(此前阻塞项一直被记为"等 sf4trunk 双腿",实际腿已跑完):
+- **gsm8k sf4trunk 95.33%(n=150, cov 1.0)vs sq10 baseline 95.33%**——逐点打平,零质量回退。
+- niah sf4trunk 11/12(fp16 KV)vs base33 同分 11/12——打平。
+- mmlu sf4trunk 0.56/noparse 184/cap_hit 238 与 mmlu_sq10 baseline 0.572/227 同水平——
+  **协议缺陷(截断主导)掩盖质量信号,但 sf4 与 baseline 同步劣化,相对判决仍是"无增量损失"**。
+- strict_acc 口径 sf4trunk 0.707 vs noloopv2 0.953 的差距是 chat-template strict 解析差异
+  (sf4trunk 腿跑在模板修复前),不是 trunk 量化质量——number_acc(0.953)才是数值质量信号。
+
+**裁决:nvfp4 dense-SF4 PR 的质量门已满足**(gsm8k+niah 双绿,mmlu 相对打平)。
+PR 剩余唯一阻塞 = 88-megakernel A/B 的 GPU 腿(INK_MOE_FUSE bit-exact + 速度,排队链尾)。
+PR body v2(patches/nvfp4-metal-pr-body-v2.md)已含质量证据要求——合并本结论后即可提交,
+不再需要等"sf4trunk canonical 双腿"。
+
+**wave82 社区扫描(12-07 HF Inkling 前排)**:algr-net dspark-long-algr 已写入
+draft-alignment-plan(QAT 印证、长窗口严格占优、calibration loss 项);
+llama.cpp Metal NVFP4 down-proj 支持(b12672+,Me-Daniel GGUF 7.4k 下载)意味着
+**llama.cpp 社区已证明 NVFP4 原生 Metal 路径的用户需求**——上游 PR 的动机段可以直接引用。
