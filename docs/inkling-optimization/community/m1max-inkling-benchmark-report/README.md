@@ -246,3 +246,27 @@ speech-habit interaction, not a termination failure. The 85-bfcl-gencap probe le
 (same protocol at gen=1024) is queued in the activation chain to measure the rescue
 rate — if ≥60% of undecodable rows rescue with accuracy +5pp, the serving default
 gen-cap is a configuration issue, not a research problem.
+
+### 3.6 Mainstream sweep leg 3 — LiveCodeBench v6 slice (2026-12-07, run10-format-step16-sq10repack)
+
+Most-recent-100 of the release_v6 code_generation_lite slice, greedy temp-0, gen 2048,
+coverage 1.000, inference 2973s at 34.6 tok/s + grading 17s:
+
+| Metric | Value |
+|---|---|
+| pass@1 overall | **0.24** (24/100) |
+| easy (n=23) | 0.74 (17/23) |
+| medium (n=31) | 0.23 (7/31) |
+| hard (n=46) | **0.00** (0/46) |
+| verdict split | pass 24 / wa 35 / rte 39 / tle 2 |
+| cap truncation | none binding (ntok medians: pass 259, wa 1237, rte 1406, cap 2048) |
+
+Reading: the steep difficulty gradient (0.74/0.23/0.00) is the headline — easy
+problems are mostly solved, hard problems never. The RTE share (39%) is suspicious
+as a class and the harness stores no raw completions, so a model-vs-harness split
+is NOT yet established; ntok medians rule out budget truncation as the cause.
+Community reference points are not protocol-comparable (RSI-Loopers reports 34.4%
+base / 40.6% improved on LCB v6 but with different generation settings and slice;
+the gap directionally matches the difficulty gradient seen here). A re-run of ~10
+RTE cases with output capture is the cheapest diagnostic and is queued as a
+GPU-gap piggyback candidate, not a dedicated leg.
