@@ -30,3 +30,27 @@ serve 多槽下各行 omega 独立,thinking 段(content_thinking channel)用 w_m
 - hidden 外推位置必须在 pre-coda(最终 norm 之前),nanoattention 证实放在 depth-attention 后语义错误
 - control token 199998+ 天然免疫(hidden 空间操作不涉及 logit 质量守恒)
 - verify parity:spec decode 下 draft/verify 必须同一 omega 配置,否则接受率崩——serve 侧 omega 是引擎全局常数,天然满足
+
+
+---
+
+## 判决执行(2026-12-07):固定 ω=0.5 证据已落地——adaptive 全链路降级关闭
+
+q22 腿的 gsm8k n150 对照(`/tmp/gsm8k_lcdw05_n150.json` vs `/tmp/gsm8k_base33_n150.json`,
+同协议 temp0.6/seed42/chat0.9/boxed,SQ-10):
+
+| 指标 | base(ω=0) | lcd ω=0.5 | Δ |
+|---|---|---|---|
+| strict_acc | 0.6533 | 0.6533 | **+0.0pp** |
+| number_acc | 0.94 | 0.94 | +0.0pp |
+| median ntok | 269 | 267 | -2 |
+| ms/tok | 25.0 | 27.8 | **+11% 成本** |
+
+非空虚证据:两行 ntok 序列不同(如 row2: 395 vs 267),ω 确实在影响生成路径;
+150/150 行 correctness 完全一致。**Δacc = +0.0pp << +2pp 阈值——按预注册判决,
+adaptive(L1 margin-adaptive/L2 thinking-aware)整个降级关闭**。
+与社区证据一致性检查:nanoattention/linger 的 LoopCD 正收益全部在 Q2/Q3 低 bit
+(对比信号强)或未量化模型;SQ-10 近无损量化下 pass1-vs-pass3 的对比信号太弱,
+外推主要放大噪声——与 SKILL.md:1857 "LoopCD amplifies the pass1-vs-pass2 noise"
+的 fact 4/8 恶化观察互证。**LoopCD 车道对 SQ-10 基座关闭**;若未来换更低 bit
+量化(如 nvfp4 全量化),本判决可按同一协议低成本重开。
