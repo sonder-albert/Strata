@@ -50,11 +50,20 @@ REREAD-TUNE/CONDITIONAL 分桶判决维持,但"12.84ms/row"这个数字不应再
    值得一次 A/B。**已入队 leg 96**(下方)。
 3. dedup 架构:维持冻结。除非 kernel 调到 roofline 后重测 r(n) 翻转。
 
-## 5. 已入队验证腿(96-mpp-minm2-speedab)
+## 5. 验证腿 96 结果(2026-12-08 01:49 落地,2.8min):mpp-dir 小窗迁移 REJECT
 
-单槽速度 A/B:A=默认(min_m=16,sk23 GEMV),B=INK_MPP_MOE_MIN_M=2(mpp dir)。
-实验平面纪律:B 臂数值平面自洽即可,不与 A 比逐位;tok/s 与接受率为指标。
-GPU 空闲期自动执行。
+实测(单槽 parallel=1,draft on,4 prompt × 2 轮):
+| 臂 | tok/s | 接受率 |
+|---|---|---|
+| A 默认 sk23 GEMV(min_m=16) | **42.42** | 83.7% |
+| B INK_MPP_MOE_MIN_M=2(mpp dir) | 36.74(**慢 13.4%**) | 86.7% |
+
+**判决(预注册命中第二分支):mpp 分组 GEMM 路径在小 M 窗口是负优化**——
+tile 分桶/plan/gather/combine 的固定开销在 M=4-9 下超过 GEMM 收益。
+逐位性:8 请求中 5 一致、3 发散(essay@116/code@318)——按实验平面纪律
+(两平面 reduction 几何不同)+ batchinvar 新口径,不构成腐败证据,不阻断判决。
+**路线修正:带宽利用率调优必须落在 sk23 GEMV 平面本身**(wider lanes/K-split/
+barrier 流水化),mpp-dir 迁移分支关闭。
 
 ## 6. 局限
 
