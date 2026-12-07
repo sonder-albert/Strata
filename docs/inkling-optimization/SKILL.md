@@ -10113,6 +10113,30 @@ bfcl leg(0.7917,cov 1.0)失败解剖:15.5% undecodable 全部(35/35)是 meta-nar
 4. byte-exactness 已由 spec-check 64/64 + merged-verify 生产路径保证,GRAY 不影响正确性故事。
 至此 dflash2-official P0 线正式结案,归档为 draft-alignment 的基线参照数。wave76(expert 流量)扫描已立项并行。
 
+
+## 2026-12-07 09:30 — 主线预算收敛审计:fp8kv/rollback CLOSED,draft 成本门槛量化,prefetch/流量塑形全线封案
+
+**fp8 KV write-layout + zero-copy rollback 审计(research/fp8kv-layout-rollback-audit.md,LOON item 3 CLOSED)**:
+fp8 投影 kernel 内就地量化直写 attention 消费 layout,读路径 scale 折进 q/累加器——无 repack 可消;
+rollback KV zero-copy + ShortConv verify-ring O(1) 已正确实现。**RoundKV 的 -142ms 消重打包收益在本架构不存在对应物。**
+唯一残余观察:fp8 KV 用编译期全局 scale,非 LoomKV 式逐 head 校准码本——质量线候选(低优先级,KV 当前默认 fp16)。
+
+**draft 成本模型量化(draft-alignment-plan.md)**:1-pass LoRA 自蒸馏 draft(tarat122)理论成本 ~10.7ms/tok 时
+**不存在任何 L 使其净成本低于 embedded dspark 的 24ms/tok**——dspark 共享权重流增量近零是硬对手。
+立项门槛 = draft 单步 ≤8ms/tok。校准探针 tools/passes_timing_probe.py(INK_PASSES 1/2/3 ms/tok)已入队 dropfile 90。
+
+**预算收敛全景(防重扫)**:
+- expert 流量塑形:封案(wave76 三链死刑——预测前提不存在/机制自噬/带宽守恒)。
+- prefetch:永久封案。
+- INK_MOE_FUSE in-kernel 融合:实测 0.44× 回退,禁试;正解是 T4 并发 encoder/静态依赖调度。
+- d2_gate:GO 前提实测(decode 间隙 3.3%),M=1 收益 ~2-3% 小,CB 小批次步占比放大到 10-30%——属 CB server 工程序列。
+- packed repair:实现完成但真机中性+byte 发散,默认 OFF;defer-repair 未测。
+- verify rows=8 甜区(-12.7ms 残差)与 rows=16 超线性(+31.2ms,单点待复测)。
+- verify dedup 33-36% 近下限,verify marginal 70%+ 是执行侧——kernel 组织改善(slot 常量/split-unit)是唯一留存引擎杠杆。
+
+**当前阻塞全景不变**:ruler4k→链式队列(84/86/87/88/90)自动接力;Kaggle 12-12 08:00 配额刷新;
+engram int8 16.5GB 上传进行中;TPU probe 排队探路;百度滑块/魔搭 token/hf login 待用户。
+
 ## 2026-12-07 06:15 — wave76 expert 流量文献终扫:方向全线封案,ELR 首 loop 复用成唯一存活杠杆
 
 subagent 报告 research/wave76-expert-traffic-scan.md(修正后范围;幻觉防火墙两次立功——MiniMesh 正确编号 2612.03838,档案/leader 渠道的 2612.04031 是幻影):
