@@ -10697,3 +10697,11 @@ llama.cpp Metal NVFP4 down-proj 支持(b12672+,Me-Daniel GGUF 7.4k 下载)意味
   确认 LoRA 规模收益前,SparrowND+AdamW 不变(变量隔离纪律)。
 - stockbase_verdict.py 入库:stock/unbound-v3/run10-step16 三方 canonical math500 判决计算器
   (advisory,不自动迁移),等 91 腿落地。
+
+## 2026-12-07 19:55 — SpecZip 共享基判决终审(negative,方向已转向)
+
+跨 pass hidden 子空间实测近正交(research/speczip-pca-probe-verdict.md,tools/speczip_pca_probe.py,
+n=96000/visit):off-diag 保留方差 k128 均值 0.307(共享基门 0.90),v5↔v48 仅 0.13-0.16;
+越深 pass 方差越分散(k90: visit5=393 → visit48=941)。**SpecZip 单基压缩对 looped hidden 不成立,
+per-visit 基均匀 k≈940 也只省 59% 体积——draft 阶段的 hidden-cache 策略:Draft-OPD 在线重采集优先,
+per-visit PCA 备选,第一层投影消去技巧保留(与压缩方案正交)。**
