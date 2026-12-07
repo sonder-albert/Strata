@@ -149,3 +149,24 @@ Inkling = fixed 3-pass looped MoE,residual feedback + **message gates**。逐条
 - 关键引文位置:方法 §3.1-3.3(Eq.1-5);主结果 Table 3(§4.2.1);多奖励 Table 4(§4.2.2);等 update 对照 Table 5a/17b;权重复用 Table 7 + 附录 C;κ 判据 Table 8(§4.4);失败案例 Fig.6 + Table 14;训练配方附录 A Table 9-12;预算定义附录 A "Models and budgets";per-update 时间比 Table 11a;response-budget 对照附录 B.4 Table 18-20。
 - 相关方法(论文 Related Work,未复测):RLTT、LSRL、Loopie(引文 [29][27][7],looped MoE 出处)、Flow-GRPO/DiffusionNFT(扩散侧)。
 - 内部参照: lla-deepread.md(KV codec 线)、skills/loop-model-inference-optimization §FP-Solve(pass1 gate 无梯度约束)。
+
+
+---
+
+## 判决执行(2026-12-07):κ(2) 已有实测,ds=2 车道正式关闭
+
+本文 §立案条件要求"必须先测 κ(2)=2pass/3pass 得分比,<0.5 高风险、<~0.3 不要训"。
+该测量**不需要新实验**——SKILL.md 档案中已有同协议同基座的 INK_PASSES 对照:
+
+| 测量 | 协议 | 结果 |
+|---|---|---|
+| base 3-pass(`/tmp/gsm8k_base33_n150.json`) | gsm8k n150, sq10.strata, temp0.6/seed42, chat 0.9, boxed | strict 65.3% / number 94% |
+| bare 2-pass(`/tmp/gsm8k_bare2pass.json`, INK_PASSES=2) | 同协议同模型 | **acc 7.3%**(fp16 修复后复测 3.3%,见 SKILL.md:4012) |
+| bare 1-pass(`/tmp/gsm8k_bare1pass.json`) | 同 | 0.0% |
+
+**κ(2) = 7.3/94 ≈ 0.078(strict 口径同量级)——比"不要训"阈值 0.3 低近 4 倍,比 Huginn 负迁移反例的 0.118 还低。**
+即便宽严口径全部取最宽松值,κ(2) 也不超过 0.11。ds=2→D=3 浅层 RL 车道对 Inkling **正式关闭**:
+ds=1 因 message gate pass1 无输入结构性无效(本文 §3)+ bare1pass 实测归零双重封死;
+ds=2 被 κ(2)≈0.08 封死——pass 缩减对 Inkling 不是"近似无损的便宜前向",而是质量坍缩,
+Shallow-RL 赖以成立的"浅层信号与深层部署对齐"前提在此架构上不成立。
+后续任何"浅层训练省钱"提案必须先解释为什么能绕开 κ(2)≈0.08 这条实测,否则不予立案。
