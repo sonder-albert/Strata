@@ -179,3 +179,14 @@ inkling-kernels/oMLX 生产默认加载,sha256 5eeaf773…)——**draft 对齐�
 实测数字(M5 Ultra + inkling-kernels):acceptance per position 长 58.0%/代码 72.0%
 (vs intuit 54.5/69.1),生产长上下文 +3.6% tok/s。**注意这些数字是 M5 Ultra/MLX 车道,
 不是 M1 Max/strata 车道**——跨车道不可直接比,验收时按我们自己的 canonical 门。
+
+
+## 2026-12-07 wave83 补充:LoopD/Floodgates 族(候选 E)与 LOON 系统证据
+
+- **候选 E:diffusion/parallel drafting 族**(LoopD 2612.03418 + Floodgates 2611.33896):
+  浅 loop + 轻量 LoRA 作为并行块起草器,与 verify 同步执行不占序列步;Ouro-1.4B 上 LoopD
+  最高 5.76×、逐位无损、优于 LoopSpec/LoopAhead 每个 bench。与 tarat122/algr 自蒸馏族
+  竞争关系:先比起草器成本(LoRA 适配 vs dspark MTP 头)再比接受率。评估在 draft 阶段启动时进行。
+- **LOON(2612.05572)**:training-free 移动 NPU 自投机系统,StepPack(跨 round 权重共享批)/RoundKV
+  (kernel 原生布局)/TileCheck(输出行内提前否决)四机制全部属于 infra 侧余量——证明 looped 自投机
+  的系统余量独立于 draft 模型质量存在,支撑"infra 重构先于 draft 对齐"的用户优先级。
