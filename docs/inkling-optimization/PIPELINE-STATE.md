@@ -1730,3 +1730,12 @@ canonical math500(n500 cov1.0,chat effort 0.9 gen4096,串行 GPU 队列):
 - **88-megakernel-ab 正式注销**:verdict 已 terminal-CLOSED(11-29 实测:非确定竞态+prefill
   发散+慢 50%),重跑只能以 40min GPU 为代价重复已知结论,违反不重跑不变失败动作的纪律;
   若 INK_MOE_FUSE 代码未来实质变更,凭新 commit 重新立项。zsloom 落地后 92-sf4check 直接接力。
+
+## 2026-12-07 21:55 passskip watchdog 配额门边界修复+重启;loom v6 payload 全量复验 PASS
+
+- **watchdog 修复**:配额门原来是 `date -u '+%m%d' < 1212`——12-12 00:00-07:59 UTC(台北 08:00 刷新前)
+  窗口内日期判断已通过但配额未刷新,点火会立即被 kaggle 拒、浪费一次 push 并需人工重 armed。
+  改为 `%m%d%H < 121201`(UTC 01:00 后放行,留一小时传播余量)。重启屏幕一次误杀,已重建验证存活。
+- **loom v6 发射前全量复验 PASS**(12-12 配额倒计时):test_singleproc_logic 3/3(参数覆盖/
+  forward patch 包裹/close 恢复)、headattn+topn smoke 4/4(gate grad 155/209>0、zero-init 不变性 0.0、
+  扰动 diff 34.5>0)——v6 六臂实验的 payload 完整性在配额刷新前确认,无待发缺陷。
