@@ -1717,3 +1717,16 @@ canonical math500(n500 cov1.0,chat effort 0.9 gen4096,串行 GPU 队列):
   (截断/空产出)远超"组成噪声"可以解释的范围,**默认 OFF 判决维持且升级实锤**;
   但 sbp 的温和发散说明正确的验收口径不是跨臂逐位,而是 per-request 对串行基线的
   逐位——这成为 batch-invariance 探针的立项依据(排队 88 后)。
+
+## 2026-12-07 21:45 orchestrator 重启手术:coverage wave-2 + 队列去重 + 88-megakernel 注销
+
+- **问题**:运行中的 orchestrator 是 coverage fix(fc1a0514)之前的进程,六条已完成腿
+  (copyprop/copyprop-probe/bpdiag-v2/cb 三件套)全部 low-coverage 滞留在持久化队列快照里,
+  每条后续腿跑完都会被无谓重跑(copyprop-ab 已被重跑两次——第二次恰好赶上修复版 driver,歪打正着)。
+- **修复链**:① coverage wave-2:verdict-string(copyprop_probe 类)与 report-dict(bpdiag 类)
+  工件补 schema 分支,验证 1.0;② 六腿 state 手工标 ok(证据齐)+ 快照去重 17→10;
+  ③ kill orchestrator+orphan leg(zsloom-gsm8k-identity 3.5min 处,代价小),nohup 重启——
+  日志确认 restored queue 10 腿无重复。
+- **88-megakernel-ab 正式注销**:verdict 已 terminal-CLOSED(11-29 实测:非确定竞态+prefill
+  发散+慢 50%),重跑只能以 40min GPU 为代价重复已知结论,违反不重跑不变失败动作的纪律;
+  若 INK_MOE_FUSE 代码未来实质变更,凭新 commit 重新立项。zsloom 落地后 92-sf4check 直接接力。
