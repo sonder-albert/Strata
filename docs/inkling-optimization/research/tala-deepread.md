@@ -69,3 +69,20 @@ TALA 与 LoomKV、loop_share_cache(vLLM PR 69028)、PLT/LPT 属同一"KV 冗余�
 但 TALA 是其中**唯一在 scaling law 层面证明质量不降反升**的(IsoFLOPs 无交叉)——
 这把它从"压缩技巧"升级为"架构改进",与 loom headattn 同级进入架构魔改候选池。
 用户多次转推方向正确,证据链支持;排期受 depthkv 先验与 CB 需求双重门控。
+
+
+## 四、外部证据追加(2026-12-07,wave84):CED-LoRA 落地实证
+
+ISEEKYAN/Inkling-2-Mini-CED-LoRA(HF,12-07)是 TALA 门②③ 的第三方成本证据:
+- **~45M token 解耦两相位 LoRA 自蒸馏**(纯 KL,ce_weight=0)完成全套 KV 架构手术:
+  NoPE-MLA 吸收(2048d→1536d 联合 SVD,99.14-99.55% 方差)+ 冷前缀砍 pass-3(8→4 共享 KV)
+  + cold/hot 分层(W_replay=2048)+ 冷 KV 再压(1536→1024)——合计 1M NVFP4 KV 2.25GiB(14.2× vs BF16);
+- **质量证据**:RULER 100% 到 1M;668 短任务零漂移(85.74% vs 85.10%);LongBench-v2 持平;
+  DFlash2 兼容性靠"V0..4 bit-exact 冻结"显式保持——draft 兼容性的教科书做法;
+- **关键工程纪律**(必须进我们的适配):跨共享 loop pass 的能量均衡**联合** SVD
+  (L11 一份 SVD 管 V11/23/35 三个 visit)——普通按层独立 SVD 会破坏 pass 间共享语义;
+- **成本下修**:TALA 适配训练预算从"T4 4-7h 级起跳"下修到 **45M token 级 LoRA 参考系**
+  (Kaggle T4 一夜或 Colab 单 VM 寿命外、但 supervisor 跨死亡环可覆盖);
+- **正交叠加图**:CED(深度轴:哪些 pass 存)× TALA(表征轴:KV 怎么分解)× LoomKV(量化轴:bits 怎么压)
+  三轴独立,立项评估按乘积上限估、按实验测实际交互;
+- **注意点**:hot zone 2048 对长链 agent 轨迹(CB 主场景)偏小,tiered 参数需按轨迹分布重定。
