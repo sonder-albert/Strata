@@ -190,3 +190,22 @@ inkling-kernels/oMLX 生产默认加载,sha256 5eeaf773…)——**draft 对齐�
 - **LOON(2612.05572)**:training-free 移动 NPU 自投机系统,StepPack(跨 round 权重共享批)/RoundKV
   (kernel 原生布局)/TileCheck(输出行内提前否决)四机制全部属于 infra 侧余量——证明 looped 自投机
   的系统余量独立于 draft 模型质量存在,支撑"infra 重构先于 draft 对齐"的用户优先级。
+
+## 2026-12-07 wave90 补充:EcoSpec 进入矩阵(候选 F,跨阶段先行者)
+
+EcoSpec(2607.12696)已独立立项(design/ecospec-port-design.md)——它是唯一training-free
+却有 1.62× 端到端实测的 cost-aware selection 方法,且不修改 draft 模型本身,因此在
+draft 对齐阶段正式开始前就可以经 infra lane 落地。与本矩阵的关系:
+
+- **与问题 4(selector 余量)正交互补**:oracle/selector gap 是"概率质量"维度的损失;
+  EcoSpec 攻击的是"字节成本"维度——即使 selector 完美复制 oracle 概率排序,它依然对
+  distinct-expert 字节全盲。两者叠加不冲突:先按 EcoSpec cost 剪枝,再在幸存者里按
+  概率选,或联合打分(score = acc_mass − λ·marginal_experts 本身就是联合形式)。
+- **与 DSpark++ 免训练增益栈兼容**:DLoop confidence-gating/DMTP/CoPyro 都是概率侧机制;
+  EcoSpec 的 cost 信号是独立通道。验收时必须测叠加交互(λ 标定漂移风险记录在
+  ecospec-port-design.md §λ)。
+- **预注册验收门追加一条**:任何 draft-selection 变更(含 EcoSpec)除 canonical bench 外,
+  必须报 **verify-window distinct-expert 字节/step**(INK_TOPK_DUMP 可算)——这是
+  cost-aware 类的primary metric,tok/s 是 final metric,两者都要。
+- Floodgates/LoopD 复训对比(问题 3)不受 EcoSpec 影响:那是 draft 模型本体的选择,
+  EcoSpec 包在任意外层。
