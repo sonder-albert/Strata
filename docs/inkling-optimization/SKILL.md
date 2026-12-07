@@ -10841,3 +10841,13 @@ think_tok +74% 漂移警示 v6 验收必须带 ntok 门。**92-sf4check 同腿�
    净损失为正——保留 env 门作 workload-specific 开关。
 3. **ubar fork**:vf 行边际成本 12.8ms/行(R²=0.89);ū(n) 0.94→0.57——n≤3 dedup 必亏,
    verify kernel 投资转向 re-read 调优;EcoSpec 收益上限反向放大。
+
+## 2026-12-07 23:15 passskip prescreen 判决:HARD-STOP(训练投资冻结)
+
+预设三重门全部执行(94 预筛 EASY/MODERATE + 配额 + slot):**prescreen verdict HARD**——
+pass 间表征差距过大:N1vsN3 pass1-exit cos 中位仅 0.18(pass1 提前退出与全深度几乎正交),
+N2vsN3 0.004-0.19,而 noise floor=0(重复运行逐位一致,测量非噪声)。pass2-exit N2vsN3
+cos p90 0.73 稍好但 rl2 p90 1.17 幅度失真严重。**浅层 pass 退出表征与深层不可互换,
+pass-skipping 训练在没有重设计前不投资**(watchdog 已按设计自动退出,不点火 Kaggle)。
+与既有判决互证:pass 削减 TERMINAL-DEATH(推理侧)+ all-depth-supervision 门(wave15d)
++ zsloom zero-shot parity——同一堵墙的第三个独立测量角度。
