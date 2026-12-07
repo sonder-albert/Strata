@@ -10796,3 +10796,9 @@ identity,1.0(裸复用全强度注入)gsm8k strict 2.0%(2/100),cov1.0  verdict o
 判决等待同组 scalar(α0.1/0.4)与 rmsnorm 臂 + loopstress 四腿——±2pp 门预注册不变,
 禁止从 identity 单腿过度解读 zero-shot 死刑(TF-Looped 附录 G:无阻尼循环 PPL 13→1054,
 identity,1.0 接近无阻尼形态;scalar 臂才是真正的阻尼路径内测试)。
+
+## 2026-12-07 20:40 蒸馏 taps 三归档全部上传完成(canhun2026/inkling-distill-taps-v3)
+
+distill_windows 7.91GB(40.8min)+ gsm8k_tagged 9.62GB(48.2min)+ math500_tagged 11.84GB(21.3min)
+= 29.4GB 全部落地 Kaggle dataset upload_state。中途 SSL 中断一次,resumable 协议 + distillguard
+自动恢复,无数据损失。**本地 distill-windows-out 27GB 删除待用户确认**(draft 阶段训练的云端数据源已就位)。
