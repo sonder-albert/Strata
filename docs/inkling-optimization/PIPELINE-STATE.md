@@ -1589,3 +1589,21 @@ Phase 2(chain 与 D-cut 共存)。MoE-CAP 校正:CB v2 收益在 dense/attention
   非冲突阻断);evidence 评论链完整。维持等 review 纪律,batchprefill RED 标注等 88+92。
 - math500 stock-base 腿 2.9h 处仍在前进(serve CPU 时间持续累积),慢主因系统 swap
   9.6/11.2GB——timecap 4h(19:20)内自然落地或超时,落地后 sbchain 自动出三方判决。
+
+## 2026-12-07 18:40 stock-base 三方判决落地:STAY-RUN10(基座迁移问题关闭)
+
+canonical math500(n500 cov1.0,chat effort 0.9 gen4096,串行 GPU 队列):
+| model | acc | tok/s | wall |
+|---|---|---|---|
+| stock-sq10(原始基座) | **78.6%** | 38.4 | 177min |
+| unbound-v3 | 88.2% | 41.2 | 129min |
+| run10-step16(现役生产) | **94.4%** | 38.5 | 72min |
+
+- run10 vs stock **+15.8pp**:本地 Muon 微调链的价值实测确认(非宣传数字)。
+- unbound vs run10 **-6.2pp**:无迁移理由;unbound 血统仅在"无审查/反循环行为"
+  本身成为目标时才相关(用户曾说过"以后都用 unbound"——此判决意味着那条 steer
+  与能力测量冲突,若坚持以 unbound 为基座,代价是 math500 直接 -6.2pp 且更长思考;
+  更优路径是 run10 基座 + 自研难度调制长度惩罚,run13 配方已预注册)。
+- **判决:STAY-RUN10**。stock/unbound 对比需求关闭,基座问题不再占用队列。
+- 注:stock 腿 177min vs run10 72min 的 wall 差异含系统 swap 压力污染
+  (stock 腿全程在 swap 9.6-10.3GB 下运行),tok/s 口径不受影响;acc 是主判决量。

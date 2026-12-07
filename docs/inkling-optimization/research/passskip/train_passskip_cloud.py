@@ -257,32 +257,20 @@ def main():
                          'is void if the zeros never land.')
     args = ap.parse_args()
 
-    from transformers import AutoModelForCausalLM, DynamicCache
-    cc = torch.cuda.get_device_capability(0) if torch.cuda.is_available() else (0, 0)
-    compute_dtype = torch.bfloat16 if cc[0] >= 8 else torch.float16
-    log(f'cuda cc{cc[0]}.{cc[1]} -> {compute_dtype}')
-    from transformers import AutoModelForImageTextToText  # noqa
+    # 2026-12-07 pre-queue audit fix: this script originally carried the
+    # bitsandbytes-NF4 + AutoModel direct-load path — the exact DEATH LOAD PATH
+    # that killed depthkv v2 (transformers' three loading routes all fail on the
+    # native nvfp4 checkpoint; the wave fp-solve pre-launch intercept documented
+    # the same trap). Parfit's streaming native loader (same module family as
+    # depthkv/ctrlgate/loopgate) is the only live route. --quant4 is now a
+    # legacy no-op: native-quant JIT experts are always active.
+    from transformers import DynamicCache
+    from native_inkling_loader import load_native_model, chunked_softcap_ce  # noqa: F401
 
-    def _load(quant):
-        kw = dict(device_map='auto')
-        if quant:
-            from transformers import BitsAndBytesConfig
-            kw['quantization_config'] = BitsAndBytesConfig(
-                load_in_4bit=True, bnb_4bit_compute_dtype=compute_dtype,
-                bnb_4bit_quant_type='nf4', bnb_4bit_use_double_quant=True)
-        else:
-            kw['torch_dtype'] = compute_dtype
-        try:
-            return AutoModelForImageTextToText.from_pretrained(
-                args.checkpoint, **kw)
-        except Exception:
-            return AutoModelForCausalLM.from_pretrained(args.checkpoint, **kw)
-
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     t0 = time.time()
-    model = _load(quant=args.quant4)
-    for p in model.parameters():
-        p.requires_grad_(False)
-    log(f'backbone loaded in {time.time()-t0:.0f}s')
+    model, missing, unexpected = load_native_model(args.checkpoint, device)
+    log(f'backbone loaded in {time.time()-t0:.0f}s (native-quant JIT experts)')
 
     inner = model.model if hasattr(model, 'model') else model
     text_model = getattr(inner, 'language_model', None) or getattr(inner, 'llm', None) or inner
@@ -392,6 +380,14 @@ def main():
                 logits.view(-1, logits.shape[-1]), gold_a.reshape(-1),
                 ignore_index=int(inkt.eos_token_id or 0))
             (loss_row / max(1, len(rows))).backward()
+            # JIT experts backward weight-cache wipe (engram/ctrlgate discipline):
+            # the native loader's autograd Function caches dequantized expert
+            # weights per forward; without the wipe they accumulate across the
+            # per-row loop and exhaust the T4 budget long before 1000 steps.
+            for layer in layers:
+                owner = getattr(layer.mlp.experts.forward, '__self__', None)
+                if owner is not None and hasattr(owner, '_wcache'):
+                    owner._wcache.clear()
             step_loss += float(loss_row.detach().item())
             n_rows += 1
 
