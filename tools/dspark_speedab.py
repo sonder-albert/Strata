@@ -93,6 +93,25 @@ def run_pack(model, prompts, parallel=4, max_ctx=4096, extra_env=None, draft='on
             act.discard(rid)
             while pend and len(act) < parallel:
                 j = pend.pop(0); submit(j); act.add(j[0])
+    # STATS before QUIT: copy/ngram counters are the activation witness for
+    # INK_COPY_PROP / ngram-mod legs. Without this the copyprop leg was vacuous
+    # by construction (2026-12-07 audit: byte-identity passed and speeds were
+    # equal because the feature never observably fired — or fired and was
+    # invisible; either way the leg carried no information).
+    stats_line = ''
+    try:
+        p.stdin.write('STATS\n'); p.stdin.flush()
+        import select as _sel
+        for _ in range(200):
+            r, _, _ = _sel.select([p.stdout], [], [], 0.25)
+            if not r:
+                break
+            line = p.stdout.readline()
+            if line.startswith('STATS '):
+                stats_line = line.strip()
+                break
+    except Exception:
+        pass
     try:
         p.stdin.write('QUIT\n'); p.stdin.flush(); p.wait(timeout=20)
     except Exception:
@@ -106,7 +125,16 @@ def run_pack(model, prompts, parallel=4, max_ctx=4096, extra_env=None, draft='on
         errlog.close()
     except Exception:
         pass
-    return {'tokens': outs, 'meta': meta, 'stderr': witness, 'stderr_path': errlog.name}
+    stats_kv = {}
+    if stats_line:
+        for tokn in stats_line.split()[1:]:
+            k2, _, v2 = tokn.partition('=')
+            try:
+                stats_kv[k2] = int(v2)
+            except ValueError:
+                stats_kv[k2] = v2
+    return {'tokens': outs, 'meta': meta, 'stderr': witness, 'stderr_path': errlog.name,
+            'stats': stats_kv}
 
 def main():
     ap = argparse.ArgumentParser()
@@ -165,8 +193,8 @@ def main():
         return {'accepted': acc, 'offered': off, 'acc_rate': acc / max(1, off),
                 'tokens': gen, 'dec_ms': ms, 'tok_per_s': 1000.0 * gen / max(1.0, ms)}
     report = {
-        'a': {'model': args.a, **agg(ra['meta'])},
-        'b': {'model': args.b, **agg(rb['meta'])},
+        'a': {'model': args.a, **agg(ra['meta']), 'engine_stats': ra.get('stats', {})},
+        'b': {'model': args.b, **agg(rb['meta']), 'engine_stats': rb.get('stats', {})},
         'byte_identical_reqs': ident, 'total_reqs': len(ra['tokens']),
         'divergences': diverge,
         'stderr_a': ra.get('stderr', '')[-3000:], 'stderr_b': rb.get('stderr', '')[-3000:],
