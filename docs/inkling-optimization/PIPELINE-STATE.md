@@ -1654,3 +1654,19 @@ canonical math500(n500 cov1.0,chat effort 0.9 gen4096,串行 GPU 队列):
 - nvfp4-metal 上游 PR 正文草稿已 stage(community/nvfp4-metal-pr-draft.md):范围锁定 dense SF4 GEMV +
   push_linear dispatch + attnproj is_f32=2 + mpp decompressor + repack 工具五件套,megakernel 明确不入 PR
   (实测死路已写入 PR 正文作为设计决策证据);test plan 两空项等 92-sf4check + 双 pack smoke 落地。
+
+## 2026-12-07 20:20 魔搭"实例一直下线"根因闭环(回答用户 12-06/12-07 之问)
+
+证据链(vigil.log 全程):
+1. **12-03 02:24 死亡案例**:23:45 启动 → 02:24 status=None,仅 2.6h——不是 10h 硬限。
+   死因已确认为**平台空闲检测看 GPU 活动**:当时实例在做 CPU-only 下载/建表,GPU 空闲被判闲置。
+   gpu_keepalive.py(ms-relay 20eaefc)12-03 上线就是修这个——但它只在 relay bootstrap 成功后激活。
+2. **12-07 全天"用户点过启动但又掉了"的形态**:vigil 205 次轮询全部 Stopped、
+   12-07 无任何 Running 记录——**启动根本没有成功生效过**(点了但没真正起来,或起来即被回收,
+   或点的是 CPU 实例而非 GPU 实例)。三实例现状(API 直查):
+   - GPU V100-16G(dsw-hqr153qa28muwrr447):Stopped,剩余配额 70900s(19.7h)
+   - AMD 192G:Stopped,配额 360000s(100h,Image 是旧 torch2.1.2)
+   - CPU 8C32G:Stopped
+3. **保活问题的诚实答案**:只要实例真的 Running 且 relay bootstrap 成功,gpu_keepalive 就有效;
+   真正的不可自动化边界只有两个——**启动滑块(captcha)必须人工点一次**、**单次 10h 硬限**。
+   启动 API 三个候选端点探测全 404(控制台 API 不暴露),headless 启动确认不可能。
