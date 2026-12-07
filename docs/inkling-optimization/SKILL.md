@@ -10817,3 +10817,10 @@ distill_windows 7.91GB(40.8min)+ gsm8k_tagged 9.62GB(48.2min)+ math500_tagged 11
 "垂直信息流本身有毒";rmsnorm 的 0% 说明方向保持不是正确校准轴。
 剩余判决等 loopstress 四腿(回归门:scalar 臂若 loopstress 0/24 则 zero-shot 判 parity-harmless,
 v6 trained-router 的 win(若出现)全额归路由——这正是 zsloom 要测的归因基线)。
+
+## 2026-12-07 22:10 zsloom 八腿终审:PARITY-HARMLESS(research/zsloom-final-verdict.md)
+
+scalar α0.1/0.4 loopstress 0/24 无回归 + gsm8k 90-91%(噪声内 parity)——zero-shot 增益未检测到,
+loom v6 win 全额归路由。机理:伤害是幅度主导(scalar 阻尼救活,rmsnorm 方向保持反而全灭),
+think_tok +74% 漂移警示 v6 验收必须带 ntok 门。**92-sf4check 同腿落地:SF4 kernel 5/5 bit-exact PASS
+(rebased upstream build),nvfp4 PR 最后一道验收门清——剩双 pack smoke + tok/s A/B 实测待 GPU 空档。**
