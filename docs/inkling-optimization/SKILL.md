@@ -10859,3 +10859,10 @@ P3 spot gsm8k strict 0.67 vs 0.933(-26pp,格式破坏型)——**Q8_ROW→SF4 �
 在 attention trunk 不是质量无害的**,CHALICE 判决互补确认。PR 照发但定位收紧为
 "native NVFP4 就绪路径",requant 数字只作 kernel 效率证明不作质量声明。
 draft 阶段警示:tap 采集与部署必须同 pack 形态。
+
+## 2026-12-08 00:20 nvfp4 Metal PR 已开:upstream Niko1221/Strata#8640
+
+https://github.com/Niko1221/Strata/pull/8640 — head=sonder-albert:nvfp4-pr-rebase
+(upstream/main@209be8e61 + b4cadb30b cherry-pick)。正文含全部实测:
+kernel 5/5 bit-exact、tok/s -1% trunk-only 噪声内、requant 质量 caveat 如实声明
+(strict 0.67 只作 kernel 证据不作质量声明)。上游社区贡献首单落地(用户要求)。
