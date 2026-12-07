@@ -138,6 +138,15 @@ def coverage_of(path, planned_n):
             return 1.0
         if isinstance(d, dict) and isinstance(d.get('total_probe_reqs'), int) and d['total_probe_reqs'] > 0:
             return 1.0
+        # 2026-12-07 schema wave-2: probe/verdict artifacts whose completeness is a
+        # terminal verdict field (copyprop_probe verdict string) or a report dict
+        # (bpdiag three-arm comparisons) — both are single-shot harnesses like the
+        # cb-activation family; without these branches they score cov 0.0 forever
+        # and re-burn on every restart.
+        if isinstance(d, dict) and isinstance(d.get('verdict'), str) and d['verdict']:
+            return 1.0
+        if isinstance(d, dict) and isinstance(d.get('report'), dict) and d['report']:
+            return 1.0
         if isinstance(d, dict) and 'verdict' in d and 'legs' in d:
             legs = d.get('legs') or {}
             done = sum(1 for v in legs.values() if isinstance(v, dict) and 'metrics' in v)
