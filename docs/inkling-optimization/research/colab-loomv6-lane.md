@@ -52,3 +52,13 @@
 首个 T4 VM 寿命仅 ~40min 即消失(runtime 从 list 消失,ssh 隧道失效)——
 验证了 supervisor 跨死亡重建环的必要性;`/content` 完全重置,journal 本地镜像
 (loomv6-journal/)是唯一训练状态存活点。重供给(payload+config+下载重启)已实证可自动完成。
+
+
+## 传输通道再修正(12-07 11:50)
+
+- VM 内 modelscope 并行下载实测仅 ~1.5MB/s(限速比探测更狠),40min 寿命下不可行
+- 最终方案:**Mac 直推**——本地已验证的 hf-orig 权重 dd 切成 37×512MB 段(/tmp/loomv6_parts),
+  rsync --partial --inplace 逐段重试推送,VM 端 cat 拼接;段内容稳定,跨 VM 死亡只需重传缺失段
+- ssh 隧道(cloudflared quick tunnel)大流量会断(broken pipe 实测),--bwlimit=12000 限速保稳
+- 实测速率 ~4MB/s,全程 ~80min;push_weights.sh 幂等,supervisor 死亡重建环自动重启
+- journal 本地镜像是唯一跨死亡训练状态
