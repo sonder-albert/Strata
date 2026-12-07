@@ -111,3 +111,25 @@ single SC total order on done[y].
   0.94 vs 0.89 (training-native experts restore draft-target consistency).
 - sf4 mv1: 32 rows/TG, 1 block/lane/iter; mv: 16 rows/TG register GEMV.
 - MoE fused path: w13 144 iters (9*16, zero idle lanes), dn 36 iters.
+
+## 2026-12-07 rebase validation (upstream/main 209be8e61)
+
+- PR branch rebased: `nvfp4-pr-rebase` = upstream/main + single cherry-picked
+  commit f28e00e74 -> b4cadb30b. **Textual conflicts: zero** (all 5 files applied clean).
+- Compile: full cmake build (`build/inkling-mac`, ninja 70/70) PASS — runner.h
+  pipeline registration compiles against the heavily-moved upstream runner
+  (M5 Max lane + fp8-KV commits landed upstream since c23477403).
+- Embedded shader check: `ink_linear_sf4_mv1` present in generated embedded
+  header and in built `strata-inkling` binary strings.
+- **Structural drift discovered**: upstream `strata-inkling` (ink_main.cpp
+  serve/bench CLI) no longer compiles `ink_metal_main.cpp`; the metal CLI is
+  built standalone via `metal/build_mac.sh`. The PR's `--lin-sf4-check`
+  harness compiles ONLY through build_mac.sh — verified building
+  (strata-inkling 0.1.67 metal CLI).
+- **Remaining validation gap**: `--lin-sf4-check` requires `runner.init` with
+  a full model — deferred behind the GPU queue (ruler4k chain). Command when
+  GPU frees: `/tmp/nvfp4-pr-build2/strata-inkling-metal --native sq10.strata
+  --lin-sf4-check` (binary already built at /tmp/nvfp4-pr-build2/).
+- Quality gate re-audit: gsm8k sf4trunk 95.33% == sq10 baseline 95.33% (tie),
+  niah 11/12 == base 11/12 (tie), mmlu within protocol noise — quality gate
+  considered GREEN as of 12-07 (SKILL.md 12:15 entry).
