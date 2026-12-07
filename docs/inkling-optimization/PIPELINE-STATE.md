@@ -34,6 +34,17 @@ range 是 xet 大文件唯一可靠通道,hub streaming/aria2 均死)。
 - 社科条目二次裁决:MoLT/TALA/Floodgates/LoomKV/Loom 均在库有判决,无新行动;
   用户 head-loom-topn 想法 = loom v6 headattn-topn 臂(Kaggle 排队中),完全自由 loom = headattn 全连接臂。
 
+## 2026-12-07 21:30 排队期运营加固 wave-2:dropdir 落点纠正 + nvfp4 构建持久化 + rebase 分支已备份
+
+- **92/93/94 腿落点纠正**:dropdir 扫描器只消费 `/tmp/eval_dropdir` 根目录 *.json,
+  hold/ 子目录永不扫描——三腿已移正。插入序核验:zhips prio(87)<92<93<94<ubar(93)/passskip(94)按
+  strictly-lower-prio 规则落在正确位置;scan_dropdir 每条腿完成后执行,无需重启 orchestrator。
+- **92 腿二进制持久化**:`/tmp/nvfp4-pr-build2`(3.8MB)镜像到 `~/dageno-modelbench/nvfp4-pr-build/`,
+  92 腿 cmd 与 live persisted queue 同步 repoint——重启不再丢 PR 验收二进制。
+- **nvfp4-pr-rebase 分支已推 origin**(upstream/main@209be8e61 + b4cadb30b cherry-pick),
+  PR 前置资产全部云端有副本。
+- 蒸馏上传第二归档进行中(46%+/9.2GB),第三归档自动接力。
+
 ## 2026-12-07 19:55 run16 bfcl-toolcall-SFT 预注册成稿(待用户点头预算)
 
 research/bfcl-toolcall-sft-preregistration.md:数据 xlam-60k(CC-BY-4.0)+ToolACE(Apache-2.0)已核验,
