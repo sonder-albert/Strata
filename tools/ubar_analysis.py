@@ -64,21 +64,25 @@ def bootstrap(pts, reps=500):
     return bs[int(0.025 * len(bs))], bs[int(0.975 * len(bs))]
 
 def load_topk(path):
-    """INK_TOPK_DUMP binary: runner.h writes per-step records; the meta sidecar
-    describes layout. We parse defensively: record = per-visit top-k int32 arrays.
-    Layout constant from runner.h: n_visits x top_k int32 per step (M==1)."""
-    meta_path = path + '.meta'
+    """INK_TOPK_DUMP binary (runner.h ~4720): per-step record =
+    8x int32 header (magic 'TKD1', version, pos, tok, n_visits, top_k, row_stride, pad)
+    followed by n_visits x top_k int32 (row 0 of each visit block, M==1).
+    Meta sidecar: <path>.meta.json"""
+    meta_path = path + '.meta.json'
     if not os.path.exists(path) or not os.path.exists(meta_path):
         return None, None
     meta = json.load(open(meta_path))
     n_visits = meta.get('n_visits', 48)
     top_k = meta.get('top_k', 8)
-    rec = n_visits * top_k * 4
+    rec = 32 + n_visits * top_k * 4
     data = open(path, 'rb').read()
     nsteps = len(data) // rec
     steps = []
     for i in range(nsteps):
-        arr = struct.unpack(f'<{n_visits*top_k}i', data[i*rec:(i+1)*rec])
+        hdr = struct.unpack('<8i', data[i*rec:i*rec+32])
+        if hdr[0] != 0x544B4431:
+            break  # misaligned record stream — stop rather than parse garbage
+        arr = struct.unpack(f'<{n_visits*top_k}i', data[i*rec+32:(i+1)*rec])
         steps.append(arr)
     return steps, (n_visits, top_k)
 
