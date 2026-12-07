@@ -1689,3 +1689,31 @@ canonical math500(n500 cov1.0,chat effort 0.9 gen4096,串行 GPU 队列):
 - 修复:dspark_speedab.py 在 QUIT 前发 STATS 并把 copy/ng 计数器并入 engine_stats;
   重投 86b-copyprop-fixed(反空转门:B 臂 copy_paths>0 才算有信号,repeat 行的周期 gen_ids
   本来就应触发 matcher;为 0 则判 BROKEN 而非 parity)。进队等 bpdiag 后执行。
+
+## 2026-12-07 21:35 双实验落地:copy-prop WORKS(100% 接受率)+ bpdiag-v2 vmerge 实锤但归因框架翻转
+
+### copyprop-probe(86d):WORKS —— 特性本身健康
+- copy_on:96 token 生成中 **firing_windows=86**(90% 的 decode 步骤 matcher 有机会),
+  **copy_paths=13,offered=78,accepted=78 —— 100% 接受率**(周期文本的理想形态)。
+- copy_off:同流 firing_windows=86,copy_paths=0。H2(路径断裂)**排除**。
+- 推论:86-fixed 的 copy_paths==0 是 **H1 变体**——parallel-4 饱和并发下 copy 只在
+  solo/round-robin spec pass 里竞争(merged-verify 行合成优先),驱动器 8 行并发几乎
+  不留 solo 窗口。**copy-prop 与 CB 饱和互斥是结构性的**:它的收益域是低并发/单请求
+  场景,恰是 batch-1 本地使用的主形态——这与"copy 行挤占 verify 行预算"的原始顾虑
+  在饱和场景下自动消解(不 fire 就不挤)。default-on 决策等 zsloom/sf4check 后的
+  单槽 A/B 速度腿(acceptance 100% 已测,还差速度数字)。
+
+### bpdiag-v2(86c):非空转落地,vmerge 实锤 catastrophic,但 sbp 也不是无辜的
+- B 臂 vmerge 真的被触发:pf_rows_in_verify=2454(vs A/C 两臂 0)——归因实验第一次
+  真正考到了合并路径。
+- **B_vs_A(vmerge vs both-off):3/7 发散,签名 catastrophic**——r0_essay 第 6 个 token
+  就发散且 B 只产 6 token 终止(A 产 500);r1_math B 产 **0** token(A 产 350);
+  r1_short 101 处中流翻转。这不是数值噪声,是合并路径的结构性错误。
+- **C_vs_A(sbp-only vs both-off):也 3/7 发散但签名温和**——first_diff 晚(142/325/345),
+  长度接近(500/500,350/345)。**sbp 交替路径同样不逐位**。
+- 归因框架翻转:既然 B 和 C 都偏离 A,而 A(both-off 串行稠密)是参考语义——
+  **跨调度变体的逐位一致性在这台引擎上可能本来就不可达成**(行组成随调度变、
+  MoE kernel 派发随 M 变——正是原 RED 假设①)。vmerge 的 catastrophic 签名
+  (截断/空产出)远超"组成噪声"可以解释的范围,**默认 OFF 判决维持且升级实锤**;
+  但 sbp 的温和发散说明正确的验收口径不是跨臂逐位,而是 per-request 对串行基线的
+  逐位——这成为 batch-invariance 探针的立项依据(排队 88 后)。
