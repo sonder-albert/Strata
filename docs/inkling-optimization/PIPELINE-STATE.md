@@ -1519,3 +1519,54 @@ drafting 无需训练即有预测力,Ouro 综合征不成立。详细判读在 r
 - 全局形态汇总:math500 -4.8pp + 思考 +81% + gsm8k boxed 格式丢失(strict -24.6pp)+ loopstress 632ntok。**prime-prod 配方在所有测量维度上都不如 run10-step16**:质量更低、话更多、格式更差。"奖励干完活就闭嘴"在难题域反而奖励了犹豫式长链(可能机制:format reward 缺位下模型失去终止信心)。
 - **裁决:prime 系配方正式排除,不进入任何发布/训练路径。** run13 方向确认=run10 基座 + 自研难度调制长度惩罚——math500 回归机制的直接对策(难len截断、易len压缩),与 prime 的"一刀切压缩"哲学相反。
 - prime-prod-step30 验收三腿全部落地(gsm8k/math500/loopstress),48 号组关闭。
+## 2026-12-07 16:45 wave85-91 研究落地 + EcoSpec 立项 + ubar/passskip 测量链就位
+
+**重大判决:decode 侧 pass 削减 TERMINAL-DEATH(实测)**。passes-timing 探针(90 腿):
+1/2/3-pass decode 成本 101.55/111.71/120.4 ms/tok——1-pass vs 3-pass 成本比 **0.843**
+(理论 0.333)。per-token 成本被 pass-invariant 权重流主导,decode 减 pass 上限 ~16%,
+永不回本。**反向推论:prefill 是唯一剩 pass 经济学的战场**(TTFT 即收益),
+prefill pass-skip 升为架构适配第一目标(wave89-prefill-passskip-recipe.md:
+双臂 arm-Z zero-KV / arm-A KV-memcpy——`INK_PREFILL_KV_MODE=memcpy` 引擎机制已存在,
+ink_metal_runner.h:400 区,训练就位即可用;endpoint 永远满深度;2M probe→45M 全量)。
+
+**loom/headattn 路线(wave85-88)**:Loom 论文(2611.30634)真实、代码已开源
+(Caiyun-AI/LoomFormer)、top-k 全文零命中、decode 实测吞吐 84-92%(带宽税)。
+**topN 经济学修正**:24 heads 下 intra-pass dense head mixing 仅 ~0.6% horizontal FLOPs,
+纯省算力动机的 topN REJECT;正当性只剩 cross-pass 可负担性 + MoH 质量证据(2410.11842)。
+**looped 做 cross-pass head mixing 不需要 Loom 压缩矩阵记忆**(前序 pass 输出精确免费、
+无序列化)= 文献空白+独有结构优势。v6 headattn 预注册不修改;v7 stage-2 增补
+B-dense 上界+A-N8 router 对照+N 扫描+cross-pass 使用率熵探针(loom-v7-stage2-design.md)。
+
+**verify 经济学(wave90-91)**:Lan 2610.34440(Lean 形式化+三引擎实测)——
+**dedup <5-8 rows 不比 naive 快**,llama.cpp Metal re-read≈免费;判据 ū(n)<r(n),
+r 区间 0.32-0.75。93-ubar-capture 腿在 GPU 队列(math500 后):INK_SPEC_ND 1/3/6 扫描
+× verrow 成本+topk 路由双捕获;**uchain watcher 已挂**(postchain_ubar.sh),
+capture 落地自动跑 ubar_analysis.py + ecospec_phase0_analysis.py。
+EcoSpec(2607.12696,batch-1 1.62×,training-free)判决"无论如何值得建"——
+**design/ecospec-port-design.md 立项完成**:3-pass expert union 预测是 looped 独特适配,
+分 Phase 0(oracle 上界,tools/ecospec_phase0_analysis.py 已写好待 93 数据)/
+Phase 1(5M 参数 predictor,offline)/Phase 3 路线 A(tree 重打分剪枝,逐位免费)/
+Phase 2(chain 与 D-cut 共存)。MoE-CAP 校正:CB v2 收益在 dense/attention 摊销+
+流水线重叠,**不是 expert 摊销**(batch-4 expert union 已近饱和)。
+
+**工具入库(全部 pushed)**:
+- AIMuon(arXiv 2611.27077 Algorithm 1 逐行移植,train_engram_cloud.py):
+  CPU 单测 9/9 PASS(幅值比 0.800、toy 1.19→0.00017)。**正式实验不换优化器**——
+  2-3M token 对照臂确认 LoRA 规模收益前 SparrowND 不变。
+- tools/stockbase_verdict.py(三方对照判决:stock vs unbound-v3 88.2% vs run10-step16 94.4%,
+  等 stock-base-math500-canonical 腿落地,ETA ~17:30)。
+- tools/passskip_replay_prescreen.py(94 腿,LoopDuet App.G replay 距离预筛,
+  INK_PREFILL_PASSES×INK_HTAP pass-exit tags,含噪声地板对照+INCONCLUSIVE 诚实出口)。
+- 85-bfcl-gencap(gen1024 vs gen512 预算探针:83 腿 15.5% undecodable 是 meta-narration
+  被截断的预算伪影还是行为)+ 86a-bpdiag(batchprefill RED 三臂归因,A both-off/
+  B vmerge/C sbp-only,INK_VERROW_DUMP 每臂捕获)排队中。
+- engram int8 tables 上传 Kaggle dataset 进行中(screen int8up,16 表×1GB,
+  ~6.5min/表,ETA ~18:00;建成后 engram-graft kernel 解冻)。
+
+**算力车道状态(两条被用户侧动作阻塞)**:
+- 百度 A800:errorCode=8407 人机验证,guardian 每 30min RESTART_FAIL——
+  **需要用户去 AI Studio 网页过一次滑块**。
+- 魔搭:实例 Stopped、captcha-gated,vigil 无法自动启动——**需要用户手动点启动
+  (且 ms-f02fc0c4 token 已死需重生成)**。
+- Kaggle GPU 周配额满,12-12 08:00 刷新,watchdog 链自动接力,勿手工干预。
+
