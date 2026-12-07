@@ -126,6 +126,18 @@ def coverage_of(path, planned_n):
         # re-burned the leg on every restart.
         if isinstance(d, dict) and isinstance(d.get('requests_done'), int) and d.get('requests_total'):
             return float(d['requests_done']) / max(float(d['requests_total']), 1.0)
+        # 2026-12-07 cb-activation schema fix: the A/B activation harnesses
+        # (passcomposer / batchprefill / prefixcache) write a single-shot
+        # completeness artifact — every request in the fixed probe set either
+        # ran or is explicitly counted in witness_missing/parse_failures. The
+        # counters total_reqs / total_probe_reqs are the terminal-outcome
+        # evidence; without this branch they scored coverage 0.0 and would
+        # re-burn GPU time after any orchestrator restart (they stayed in the
+        # persisted queue because only 'ok' verdicts are filtered out).
+        if isinstance(d, dict) and isinstance(d.get('total_reqs'), int) and d['total_reqs'] > 0:
+            return 1.0
+        if isinstance(d, dict) and isinstance(d.get('total_probe_reqs'), int) and d['total_probe_reqs'] > 0:
+            return 1.0
         if isinstance(d, dict) and 'verdict' in d and 'legs' in d:
             legs = d.get('legs') or {}
             done = sum(1 for v in legs.values() if isinstance(v, dict) and 'metrics' in v)
