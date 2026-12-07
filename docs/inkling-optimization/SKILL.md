@@ -10114,6 +10114,33 @@ bfcl leg(0.7917,cov 1.0)失败解剖:15.5% undecodable 全部(35/35)是 meta-nar
 至此 dflash2-official P0 线正式结案,归档为 draft-alignment 的基线参照数。wave76(expert 流量)扫描已立项并行。
 
 
+
+## 2026-12-07 10:20 — unbound-v3 math500 88.2% vs run10-step16 94.4%:基座选型反证
+
+同协议(canonical:gen4096 temp0.6 seed42 chat0.9 parallel4):
+- **unbound-v3(nokeepai Inkling-2-Mini-Unbound v3):acc 88.2%**(441/500,time 7724s,tok/s 41.2,
+  level5 71.6%)
+- **run10-format-step16(本地 Muon 系微调产物):acc 94.4%**(472/500,time 4321s,tok/s 38.5,
+  level5 85.8%)
+
+判读约束(诚实登记,不作过度解读):
+1. 这不是同基座对照——unbound-v3 是 stock 的 RL 对齐版,run10-step16 是 stock 的 Muon 微调版,
+   两者训练起点相同但路径不同。**直接结论只是"run10-step16 在 math500 上更强",
+   不能推出"Muon 优于 RL"或"unbound 不值得用"**。
+2. unbound-v3 的价值主张是"思考废话腰斩 + 复读率 49.5%→5.7% + 无审查",math500 单项
+   不构成否定;但它的 tok/s 41.2 vs 38.5 与 tok_total 318k vs 166k 确认"话多但没更准"——
+   与作者自己报告的 think-tok 压缩方向**不一致**,提示 unbound 的压缩收益可能是
+   任务分布相关的(debug/开放问答 vs 数学竞赛题)。
+3. 用户指令"以后都用 unbound,先把智能上限提起来"的执行口径由此明确:
+   **基座选型判决必须等 stock-base 同协议 math500 三方对照**(stock / unbound-v3 /
+   run10-step16),而 stock 的同协议 math500 首轮只有 181/500 覆盖(cov 0.36)不可用——
+   排队补测前,任何架构嫁接/蒸馏实验继续以当前 SQ-10 系为工作基座,不做迁移。
+4. raspy135 noloop 变体(120 个 bf16 注意力矩阵编辑,loop 5/24→0/24)是另一条基座候选,
+   其声称的 GPQA 78.3% 未独立核验;若三方对照立项,noloop 应作为第四方纳入。
+
+排队动作:stock-base math500 canonical 补测 dropfile 待投(GPU 链空档);三方对照落地前
+基座判决 OPEN。
+
 ## 2026-12-07 09:30 — 主线预算收敛审计:fp8kv/rollback CLOSED,draft 成本门槛量化,prefetch/流量塑形全线封案
 
 **fp8 KV write-layout + zero-copy rollback 审计(research/fp8kv-layout-rollback-audit.md,LOON item 3 CLOSED)**:
