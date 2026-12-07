@@ -270,3 +270,29 @@ base / 40.6% improved on LCB v6 but with different generation settings and slice
 the gap directionally matches the difficulty gradient seen here). A re-run of ~10
 RTE cases with output capture is the cheapest diagnostic and is queued as a
 GPU-gap piggyback candidate, not a dedicated leg.
+
+### 3.7 Mainstream sweep leg 4 — MT-Bench 80×2 (2026-12-07, run10-format-step16-sq10repack)
+
+Full 80-question × 2-turn sweep, draft off, temp 0.7, seed 42, gen 1024,
+chat_effort 0.9, coverage 80/80 pairs, wall 1706s:
+
+| Metric | Value |
+|---|---|
+| empty answers | **0 / 160** |
+| rep4 (4-gram repetition) | **0.046** overall |
+| distinct-1 / distinct-2 | 0.51 / 0.82 |
+| mean answer length | 193.5 tok (min 1, max 829) |
+
+Per-category rep4: writing 0.011, reasoning 0.017, roleplay 0.022, humanities
+0.034, stem 0.038, math 0.048, extraction 0.092, coding 0.104. The two elevated
+categories are exactly the ones whose correct answers are structured
+(JSON/list reproduction in extraction, code blocks in coding), where n-gram
+repetition is intrinsic to the task rather than degeneration — worst-offender
+inspection (qid 130-140) shows repeated structured output, not loops.
+Suspiciously short answers all check out as correct-in-form terse responses
+(qid108 "car"/"headlight" is the riddle answer; qid131 is the requested JSON;
+qid105 turn2 is the requested color ordering). No truncation, no looping, no
+refusal artifacts observed. MT-Bench has no LLM judge in this harness, so the
+leg is a **generation-health** measurement (degeneration/repetition/emptiness
+surface), not a quality score — quality signal for chat is carried by the
+other four legs.
