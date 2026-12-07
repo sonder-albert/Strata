@@ -1641,3 +1641,16 @@ canonical math500(n500 cov1.0,chat effort 0.9 gen4096,串行 GPU 队列):
 - 深度方向性:visit 越深方差越分散(k90:v5=393 → v48=941),深 pass 承载专化修正信息。
 - 后果:SpecZip 单基压缩路线对 looped hidden 不成立;draft 阶段的 hidden-cache 策略
   转向 Draft-OPD 在线重采集优先 + per-visit PCA 备选,第一层投影消去技巧保留。
+
+## 2026-12-07 20:05 Tinker 车道能力边界核验:LoRA-only,loom v6 不可迁移(判决)
+
+- SDK 直连核验模型列表:`thinkingmachines/Inkling-2-Mini` 在列(41 个模型含 Qwen3.5/DeepSeek-V4.1-Flash/Kimi-K3.1-Pro),
+  但全部走 **peft(LoRA)通道**——服务端控制 forward,无 hook 注入面。
+- **loom v6 不可迁移**:headattn/topn/sidecar/headcar 全部需要自定义 forward 干预;headattn 系的注册表
+  读写深度耦合在引擎层。连 lora 对照臂也不能搬——v6 的 LoRA 是投影 forward monkey-patch + SparrowND
+  自定义优化器,Tinker 的 loss/optimizer 不可控会引入变量混杂,违反预注册的对照纪律。
+- **Tinker 的剩余价值定位**(termination 训练线已终审关闭后):仅限"服务端标准 SFT/RLVR + LoRA"形态的
+  未来需求——即纯行为塑形/蒸馏,不涉及任何架构件。当前管线无此类未决需求,$10 余额不产生动作。
+- nvfp4-metal 上游 PR 正文草稿已 stage(community/nvfp4-metal-pr-draft.md):范围锁定 dense SF4 GEMV +
+  push_linear dispatch + attnproj is_f32=2 + mpp decompressor + repack 工具五件套,megakernel 明确不入 PR
+  (实测死路已写入 PR 正文作为设计决策证据);test plan 两空项等 92-sf4check + 双 pack smoke 落地。
