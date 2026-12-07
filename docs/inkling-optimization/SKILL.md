@@ -10613,3 +10613,25 @@ draft 对齐训练输入就绪。**kaggle 输出下载不续传**:`.kaggle-parti
 
 **扫描覆盖声明**:本轮后文献前沿同步到 12-03 提交批次。headattn+topN 组合新颖性无新威胁
 (维持 ~90%)。
+
+## 2026-12-07 11:30 — 排队三 kernel 全部审计完毕 + 收割链修复 ×2 + TPU 车道死锁实录
+
+**depthkv v7 发射前审计**(research/depthkv-v7-prelaunch-audit.md):**GO**。
+pyflakes 零 undefined、lm_head 定义顺序修复在位(assign@224 < use@246)、selftest 6 组全 PASS
+(bitwise 退化/因果/三角规则/端到端玩具 36 firing)、kernel.py blob 全 SYNC、新 slug 类型规避确认、
+因果门+权重门+grad-witness 三重反空虚在位。配额预算估算 4-7h(无实测 step time,登记风险:
+>8s/step 则本轮跑不完,按 val_every=250 checkpoint 粒度收割部分曲线)。
+
+**收割链缺口修复**(engram arm 教训的同类,push 链必须以收割链收尾):
+- depthkv v7 与 lla-probe 原本只有 push watchdog 没有 harvest —— 产出会搁浅服务器端。
+  已建 `depthkv_lla_harvest.sh` 并 armed(screen dkvllaharvest pid 61241):盯 PUSHED marker →
+  terminal 状态(含 cancel/cancelled 不挂起)→ fetch + lla verdict 自动抽取进 harvest.log。
+- TPU lane probe 的 chain watcher 死于 transient session-limit 错误后 v2 推送从未成功
+  (push 被 "Maximum batch TPU session count of 1" 拒——v1 queued 占着唯一 TPU 槽),
+  且无 observer。已重启 harvest watcher(screen tpuharvest)。
+
+**TPU 车道死锁实录(诚实登记,未解决)**:v1 probe 自 08:55 起 QUEUED 不落地,
+REST/SDK 均拿不到 kernel_session_id(QUEUED 态未分配),cancel_kernel_session 需要该 id →
+**无法主动取消,也无法 push 覆盖(新 push 仍撞 session 上限)**。这是平台级死锁,
+解法只剩 web UI 手动取消(用户操作)或等 batch 配额自然周转。TPU 车道优先级本就最低
+(torch_xla 移植成本未评估),不阻塞任何主线——保持 watcher 零成本观察即可。
