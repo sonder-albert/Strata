@@ -716,3 +716,39 @@ LOON (arXiv 2612.05572, training-free mobile-NPU looped self-spec system,
   pipeline away. Supports the早 flush queue item.
 
 No new experiments; cross-reference for the PassComposer implementation.
+
+
+## 2026-12-07 update: activation A/B results + TileCheck scoping + allocation audit closure
+
+**GPU activation verdicts (real-device, sq10)**:
+- prefixcache cut4: PASS byte-identity 5/5, prefill 2.85x speedup on 512-token boundary hits.
+- passcomposer cut1: PASS byte-identity 7/7, speed parity (0.99).
+- copy-prop: PASS byte-identity (32 req).
+- **batchprefill (vmerge merged verify+prefill pass): RED — byte-identity 5/7 FAIL**
+  (first_diff@125 math rows, length divergence on essay), merged leg also ~30% slower
+  with shifted acceptance mix (52% vs 61%). Diagnosis harness `cb_batchprefill_diag.py`
+  armed in dropdir 86a (three-arm isolation A both-off / B vmerge / C sbp-only,
+  INK_VERROW_DUMP per arm). Until the verdict: PR materials must carry the red annotation;
+  default stays unchanged to avoid third-variable churn.
+
+**LOON TileCheck scoping (wave83 mechanism, cost realism on M1 Max)**:
+The paper's early-reject inside the output projection saves weight-matrix rows for
+rejected chain continuations. On our engine the savings shape is different: verify rows
+ride ONE weight streaming regardless; the waste is the logits GEMM compute+readout for
+chain positions past the first rejection. Realism check: logits rows are M×V fp32
+(V~155k) — a 16-row chain verify reads 16×620KB ≈ 10MB. First-rejection at position 3
+saves ~8MB of the 10MB, but ONLY if rejection is detected before/during row readout,
+which in turn requires the logits GEMM to stream row-by-row with an early-exit compare
+fused in-kernel. Estimated saving per verify pass at depth 4-8: single-digit MB over a
+multi-GB weight streaming — **<0.5% of pass bandwidth**. Verdict: NOT worth kernel work
+at our scale; the B200-context win does not transfer. The valuable LOON transfer remains
+StepPack (cross-token weight reuse — already our PassComposer premise) and RoundKV
+(layout discipline, already in place). CLOSED.
+
+**Allocation-hypothesis closure (user's CB allocation-stall theory, falsified)**:
+live sampling of the ruler4k serve under real traffic: memmove+bzero+vector insert
+~0.2% of CPU; decode is GPU/wire bound, system-level swap thrash is the actual drag.
+No allocator rebuild/recompute project. Remaining candidates ranked: pending_queue
+front-erase O(n) (trivial fix, low priority), ngram ctx rebuild O(L)/token (~0.1%,
+skip), logits resize amortized-zero (non-issue). The real CB lever is KV/weight
+capacity reduction (TALA/CED/nvfp4), confirming the compression-first main line.
