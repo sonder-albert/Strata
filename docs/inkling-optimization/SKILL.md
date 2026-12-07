@@ -10724,3 +10724,14 @@ copy_paths=0——与 merged-verify 结构性互斥,收益域=低并发/单请�
 MoLT(2611.34923)/TALA(2611.39694)/Floodgates(2611.33896)/LoomKV(2611.32954)/Loom(2611.30634)均已在库并有判决,
 arXiv 一手核验 ID 全真。用户最新 head-loom topn 想法与 loom v6 headattn-topn 臂一致(已在 Kaggle 排队,12-12 配额刷新后点火);
 "完全自由 loom"=loom v6 headattn 全连接臂。TALA 维持 pretraining-only(对已训练 ckpt 零可移植)。
+
+## 2026-12-07 20:00 wave92 四篇:LoopAhead/SpecLoop/LoopD/CED-Loop(research/wave92-loopahead-loopd-specloop-cedloop.md)
+
+- **Speculative Loop(2612.00989)ADOPT 为证据输入**:EAGLE-1 训练型 drafter 在 depth-8 击败 native 自投机
+  (尽管 native prefix 更长)——draft 阶段"DFlash2 复训 vs 免训练 native"A/B 先验改写,复训路线上调;
+  Inkling 3-pass 单 pass 成本 33%,native 只会更差(方向性判断,幅度禁止引用)。
+- **LoopAhead(2611.40037)ADAPT**:training-free,draft automaton+top-k 早期 logits 喂树与 pass 数无关,
+  draft 阶段第一个对照设计;3.75-7.97× 是相对无投机基线的弱口径,禁止外推。
+- **LoopD(2612.03418)MONITOR**:diffusion 并行起草+fallback,需 LoRA 训练,draft 阶段三方选型候选。
+- **CED-Loop(2612.07005)REJECT-retrofit/adopt-机理**:CED×looping 正交互补=yoco 方向首个学术背书,
+  进远期训练规划;per-step norm/scaler/loop-embedding 防坍塌三件套为 pass 削减必死提供机理补证。
