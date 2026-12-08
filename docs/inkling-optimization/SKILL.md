@@ -11169,3 +11169,15 @@ Kaggle 12-12 08:00 刷新前的准入复查:
      status 字段。**REST 包装层必须检查 response body 的 status/error,不能只看 HTTP 码**。
 - 验收残留:kernel metadata 合入 fp16split patch 的时机=engram watchdog 点火前
   (kernel_main.fp16split.patch 已就绪,小夹具 PASS);int8 mount 保留至 fp16 实机核验后。
+
+
+## 2026-12-08 21:20 SF4 mv1 微基准构造复核:无水分,instruction-bound 判决维持
+
+对 sk23 200GB/s 核销的追溯审计(昨日 SKILL 标注"需重审"项):
+- ink_sf4gemv_bench 的 grid 构造正确(`(N+31)/32` 满覆盖、TG256、~1GB 冷工作集
+  轮换副本),无 sk23 bench 的 72/1152 行折算错误——**122-215GB/s 数字成立,
+  SF4 mv1 instruction-bound(nibble 解包每权重 4-6 条非乘加指令)判决维持,不翻案**。
+- 遗留张力登记(不行动):SF4 简单 GEMV 微基准 122-215GB/s vs sk23 复合 kernel 诚实
+  ceiling 65-75GB/s——差距来自 sk23 的 LUT-decode 字节装载+x 放大+分派结构,
+  不是简单"4bit kernel 就该这个速度"。此张力不影响任何在役判决(两者各自
+  的死刑/收官都已按其自身证据链闭合),仅作为未来 kernel 写作的对照基线档案。
