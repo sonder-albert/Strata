@@ -11198,3 +11198,25 @@ Kaggle 12-12 08:00 刷新前的准入复查:
   不进生产矩阵,保留为 mock/research 平面。
 - 方法学正面事件:本 leg 是 eval 链清空后首个利用 GPU 空档的"不插队"实验——
   pool shim 复用引擎 5.3min 完成 9 cells(对照冷启动 ~1h+),验证空档编排模式可行。
+
+
+## 2026-12-08 23:55 bare-pass 速度锚长度偏差核销 + pass-3 边际收益 probe 撤销(pre-registered)
+
+- **偏差核销**:gsm8k_bare1pass/bare2pass 的 `detail` 逐条核查(n150,finished 150/150,
+  无 4096 cap):1-pass mean_gen 503.7 tok vs 2-pass 942.1 tok——失败模式导致 2-pass
+  腿输出近两倍长,`tok_per_s`(79.3 vs 52.7)被拉长-wall 稀释。**长度无关口径
+  (Σntok/Σtime)两腿逐位相同**(79.29/52.75,因 harness 本就以总输出计),但解读修正:
+  52.7 是 throughput-averaged 而非 per-request latency;理论 per-request 削减比
+  ~2/3(67%)与实测 66.5% 吻合,1-pass 0.504 对理论 1/3(33%)的溢出是 parallel=4
+  的批内填充。判决不变(pass 削减死刑第 N 条),仅纠正锚的口径。
+- **pass-3 边际收益 probe(冻结权重逐-pass unembed 困惑度)正式撤销**,理由三条独立:
+  1. passskip_prescreen 已 HARD 判决——pass2-exit 表征与 pass3 的 cos gap 0.725(噪声
+     地板 1e-16),中间 pass 的 hidden state **不是** final readout 的近似,per-pass
+     unembed 困惑度测的不是"该 pass 的质量"而是"表征错配的程度",无判别力;
+  2. 收益上限已被 bare 系闭死:即便 pass3 边际为零,砍它也只买 ~1.3× 而实测质量
+     从来不是无损(bare2pass strict 5.3% vs 3-pass 65.3%);
+  3. 本地执行路径不通——NVFP4 checkpoint 无 transformers 原生反量化通路,
+     CPU bf16 forward 需自写 dequant,证据价值/成本比为负。
+- 结论归并:FLM(Final-Loop Mixtures)/MoR 自适应深度方向的立项输入**不缺**这条
+  probe——训练-free pass 削减已多重死刑,任何深度自适应都必须走训练系(loom v6
+  判决后 v7 stage-2 分流时一并评估)。
