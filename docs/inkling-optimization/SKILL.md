@@ -11502,3 +11502,20 @@ arm C 的可训范围仍保留(部署面适配)但归因优先级后移。
 - **结论:12-12 点火到判决的全链路上不存在已知的接口缺口**——剩下的风险
   全部在训练动力学本身(v6 六臂 250 步收不收敛、T4 反向内存),那是实验要回答的
   问题,不是工程缺陷。
+
+
+## 2026-12-09 06:57 engram 点火链断裂实锤+修复:watcher v2 已死 4.5h(固定地平线设计错误),v3 重装上阵
+
+**事故**:repush watcher v2(固定 120 次/40h 地平线)在 02:27 "gave up after 40h" 退出——
+配额 12-12 才刷新,按日历等待的任务却配了按重试次数的预算,** watcher 的寿命预算必须
+覆盖等待事件的全时间窗,否则就是定时死亡**。engram 车道裸奔 4.5h 无人值守,若配额
+提前松动(实际没有)会错过窗口。
+**连锁发现**:pushdir(/tmp/engram-push-test)的 kernel.py 是 fp16 消费端合入前的陈旧版
+(546K vs 552K,无 _find_split_fp16_roots),metadata 也只有 int8 无 fp16-a/b——即使
+watcher 活着,推上去的也是老链路。已同步:strata-fork 现行 kernel.py(含 split 消费端)
++ fp16split metadata(fp16-a/b+int8 fallback 挂载链)。
+**修复**:repush_quota_v3.py——quota-window 触发式(与 loom v6/depthkv v7 同构,
+30min quota 探针,used<6000 或 1212 后 <20000 才推),无限地平线;engramrepush
+screen 已重 arm(pid 97713)。教训归档:**长等待 watcher 一律用事件触发+无限地平线,
+禁止次数/时长预算**;pushdir 快照漂移检查列入点火前审计清单(与 kernel.py blob 解码
+直验同项)。
