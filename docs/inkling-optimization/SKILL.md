@@ -10909,3 +10909,33 @@ kernel 5/5 bit-exact、tok/s -1% trunk-only 噪声内、requant 质量 caveat �
   同属 draft 阶段 A/B 矩阵候选项;**draft 阶段未启动,仅登记不行动**。
 - CED-Loop(2612.07005,12-04):prefill-decode 解耦场景的 CED+loop 混合架构,
   单机 M1 Max 推理不适用(PD disaggregation 非本地形态),MONITOR 不投入。
+
+
+## 2026-12-08 nvfp4 GPTQ 终审判决:质量过、速度死,整个"4bit trunk 流量减半"路线暂停(research 文档待补)
+
+**质量门通过**:math500 n500 同协议(run10-step16-sf4gptq)acc 0.936 vs baseline 0.944
+= -0.8pp,在 -2pp 线内;coverage 1.0,tok/s 41.2(parallel-4)。GPTQ 激活感知量化
+在真实 bench 上证明质量可行。gsm8k number_acc 四方持平(见前条)。
+
+**速度门失败且机理闭合**(ink_sf4gemv_bench 微基准,冷 DRAM 流):
+- SF4 mv1 GEMV:2304² 122-132GB/s、9216×2304 185-215、2304×768 88-97(对比 Q8 同形状
+  228/297-310/157)——**按权重元素吞吐 SF4≈Q8×0.95-1.07,读一半字节不省时间**。
+- tglut LUT 变体仅 +15%(152GB/s@2304²),结构开销不在查表形式。
+- int4-uniform 原型 kernel 188GB/s@2304²(+43%)但激活加权误差比 SF4 差 5-8×
+  (0.074% vs 0.61%),E2M1 网格质量优势是决定性的,**格式不可换**。
+- production A/B 印证:run10 gptq pack 28.3 vs baseline 28.7 tok/s(-1.4%)。
+- 根因:每 8 权重(4B packed)需 ~16 nibble extract+shift+and + 8-16 LUT + 4 组装
+  + 1 e4m3 转换 ≈ 每权重 4-6 条非乘加指令;FMA 指令吞吐(M1 Max ~5.5TFLOP f32)
+  在 Q8 带宽等价时间窗内只能支持 ~3-4条/权重,**SF4 数学上不可达带宽bound**。
+
+**路线判决**:"4bit trunk 流量减半 → decode 提速"在当前 GPU 指令/带宽比下不成立,
+除非:(a) 发现 SIMD 友好的解包形式使 unpack 成本减半以上(uniform-int4 原型显示
++43% 上限,仍不够);或 (b) SLC 跨 pass 缓存效应独立成立——但此效应被指令饱和
+掩盖,且 pass0 仍需全速解包,缓存救不了 compute-bound kernel。
+**4bit trunk 路线整体暂停**(非死刑:nvfp4 PR #8640 作为 native 权重就绪路径维持
+开放;未来 Apple GPU 代际指令吞吐提升或 nvfp4 硬件加速出现时重估)。
+
+**下一步转向(优先级顺)**:unembed 358MB/token(S6_K GEMV 若低效,量化/优化空间
+独立存在);MoE expert 侧 sk23 200GB/s 冷读是否可提;expert dedup(verify 窗口内
+重复 expert 免重载,字节侧真收益)。GPTQ 工具链保留(quant_hessian_collect/acc/
+inkling_sf4_gptq_repack)——若未来量化方向复活,管线零成本重启。
