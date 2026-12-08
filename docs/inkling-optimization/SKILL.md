@@ -11472,3 +11472,17 @@ loom v6/v7 同周竞争配额。预注册判决规则随本文生效,禁止点�
   Inkling 的跨 pass 信息流实际由别的通道承担(block_states 直接拼接路径),
   LoopMax 式 drafter 设计中的"跨 pass 条件化"需要完全重估,arm C 的
   attention+gate 可训范围扩大到 message queries 本身。
+
+### 同日补证:message-query 前置探针当场落地——跨 pass 检索通道在 stock ckpt 全激活(非零)
+
+直接读 hf-orig NVFP4 checkpoint(零成本 CPU 探针,不必等 draft 阶段):
+- `middle_cycle_cross_pass_queries` [24,2304] fp32:mean|x|=0.533,absmax 12.7,100% 非零
+- `middle_cycle_cross_pass_kv_queries` [24,2304]:mean|x|=0.487,100% 非零
+- `attn_res.output_query` / `attn_queries.0` / `mlp_queries.0` [2304]:全部非零激活
+**判决修正**:此前 HF 重实现文件里的 `torch.zeros` 初始化是 modeling 默认构造,
+与训练后 checkpoint 无关——Inkling 跨 pass attention 检索通道是**训练塑造的活跃机制**。
+推论一:loom v6 headattn 的"跨 head 实体 attention"在 Inkling 里有**原生同构先例**
+(跨层 attn_res queries + 跨 pass queries),用户直觉的"head 间为什么不能做 attention"
+答案进一步加固——模型自己就在做,headattn 是把这个机制推广到 head 粒度实体注册表。
+推论二:LoopMax arm B 的消息检索欠拟合风险下调(attention-only 冻结不再明显欠覆盖),
+arm C 的可训范围仍保留(部署面适配)但归因优先级后移。
