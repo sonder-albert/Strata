@@ -11076,3 +11076,33 @@ block 形态推进 pipeline;online draft automaton 在最终 verify 完成前吸
    重心转串行链融合;
 3. C1 mm2 变体只有在 1/2 之后仍指向寄存器才动手。
 - nano pair/quad、FUSE/MMA/mpp 维持死刑;expert dedup 与本线正交。
+
+
+## 2026-12-08 13:55 sk23 C2 死刑 + 旧 200GB/s 数字核销:真实 ceiling 65-75GB/s,kernel 改造空间重估(Nash microbench,两轮逐 cell 复现)
+
+**C2(payload 对齐宽载化)判决:死刑**。12 个生产形状(n_uniq 8/16/24/48 × rows 1/2/4)
+无一 ≥+5%:rows=1 仅 +2~4.6%,rows≥2 稳定为负(-4.1~-7.2%)。机理:编译器本就在合并
+字节装载,显式 ushort 只添 shift/mask 开销;occupancy 三变体同为 384 未变。
+harness tools/ink_sk23_c2_bench.cpp,全文 research/sk23-c2-microbench-verdict.md。
+
+**方法学核销(比判决更重要)**:旧 bench 的 ~200GB/s 是构造性水分——grid18/TG128 配置
+只算 72/1152 行却按全量字节折算,放大 8-16×。**生产形状满覆盖的诚实 ceiling:
+~65-75GB/s@rows1、~35GB/s@rows4,与生产达成同量级**。所有引用旧数字的分析
+(verify-kernel-utilization-probe、sk23 200GB/s 冷读叙事)按此校正;这意味着
+SF4 mv1 微基准 122-215GB/s 的对比基准也需要重审其 grid 构造(待定,不自动翻案)。
+
+**已存在的决定性证据重读(tl_collect.jsonl,1931 帧)**:M=1 gpu/wall **94%**、
+M8-32 **98%**——生产 decode 的 dispatch 缝隙只占 wall 的 ~6%,**kernel 内 vs 缝隙
+分离测量已无必要:缝隙上限 ~6%,串行链融合/megakernel 对单槽 decode 的收益上限
+也就 ~6%**(CB-server megakernel 的正当性叙事再次下修,剩余价值只在真依赖合并省
+kernel 内时间)。同时 INK_SKIP_MOE +33% 与 94% gpu-busy 并存 ⇒ GPU 忙但低效,
+expert 成本是 in-kernel 低 memory-level-parallelism 问题。
+
+**剩余唯一 kernel 层杠杆:C1 驻留并行度**。逻辑链:ceiling 65-75GB/s ≪ DRAM 300+
+且非指令受限(WONLY) ⇒ 在飞字节不足(Little's law);occupancy 384/1024 已证寄存器
+受限 ⇒ 若降寄存器能抬 occupancy,ceiling 本身抬升。判决实验(下一轮):mm1/mm2
+变体的 occupancy + ceiling 扫描;若 occupancy 不升(编译器寄存器分配被 F=3 解包链
+主导)则 C1 死、expert kernel 线整体关闭,expert 成本转入"固有流量"账本,
+剩余路线只剩 expert dedup(自然共享已高,空间有限)与接受现状。
+mm2/mm4 旁证:rows=4 重读两遍权重仅慢 19%——非 DRAM-bound 的直接证据,支持
+在飞字节不足假说。
