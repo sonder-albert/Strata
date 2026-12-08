@@ -10999,3 +10999,34 @@ run10-step16,parallel-4 vs 串行 solo 基线,逐 token 比较:
 - 结论:vmp 不是 byte-identity 的主犯,可在 draft-off 服务场景启用;draft-on 的
   残余发散归 draft/verify 调度交互,归入 draft 阶段再查,不阻塞现行生产(draft-on
   并行服务本来就没有 byte-exactness 承诺)。
+
+
+## 2026-12-08 bf16ctrl-speedab 收割 + headattn 概念定位(字节流模型第三次证伪)
+
+### 45-bf16ctrl-speedab 判决(GPU 实测,draft-on 生产口径,run10-step16 基线)
+- sq10 31.78 vs sq10-bf16ctrl 31.50 wallclock tok/s = **0.9909×,adopt=false**。
+- 字节份额模型预测 bf16ctrl(113.2MB/token 无损子集)应值 1.03-1.05×,实测 -0.9%——
+  **字节流成本模型第三次独立预测失败**(SF4 trunk 260MB 零收益、unembed 310MB 仅 4.5%、
+  bf16ctrl 113MB 零收益)。结论加固:decode 边际时间由 per-row kernel 序列化 +
+  expert 固有流量 + 指令吞吐决定,**任何"省 DRAM 字节"提案必须先过指令/结构成本审查,
+  字节账本身不构成收益论据**。
+- bf16ctrl pack 保留作质量参照物,不进生产,不再做速度复测。
+
+### headattn 概念定位(回应"head 间为什么不能做 attention"的理论问)
+三条轴的分工与合法性:
+1. **token 轴(水平)**:因果掩码 attention,混合序列位置——因为位置有顺序结构(因果性)。
+2. **特征轴(点wise)**:FFN,逐 token 变换——没有跨实体交互。
+3. **head/depth 轴(垂直)**:head 间本无顺序、无因果约束,实体置换对称,
+   softmax attention 在数学上是**天然合法**的混合形式;传统 Transformer 不做它不是
+   因为不能,而是因为 (a) 垂直混合在标准深度里边际收益被 FFN/residual 部分覆盖,
+   (b) dense 垂直注意力的参数/显存账(Loom 的矩阵记忆压缩)在固定深度里不划算。
+   **looped 架构改变了这个账**:pass 边界让"上游 head 输出"变成 exact、免费、
+   跨 pass 累积的实体,垂直 attention 不需要压缩记忆(对 Loom 核心成本的结构性豁免),
+   这是文献空白(v6 预注册§十已收紧:主新颖点 = top-N exact-entity depth/head routing
+   + looped-pass registry + post-hoc zero-gated adapter;dense/free 形态是必要对照与
+   机制下界,不是主张本身;STE/Gumbel 严禁写成架构创新)。
+4. **top-N 动机不是省算力**:24 heads 内 dense 混合仅占 horizontal FLOPs ~0.6%,
+   省算力论据已否决;top-N 的合法性是质量证据(MoH 2410.11842:75% heads +2.4pt)
+   + 路由选择性假设(稀疏硬选择强迫 router 做出可判别决策,给坍缩检测留出信号)。
+5. 威胁登记在案:Depth-Attention(2606.05014)dense depth-mixing 已验证——我们的
+   零命中维持区是 **trained-dense 之外的 exact-entity hard top-N post-hoc retrieval**。
