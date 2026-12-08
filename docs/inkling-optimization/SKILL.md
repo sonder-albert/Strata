@@ -11277,3 +11277,45 @@ mathematically identical but yields no new information"——注意这句的成�
   存储/权重读取流量;全局 attention 仍 O(n·N²·d) worst-case。对 Inkling decode 的意义:
   depthkv 的收益必须走 **decode 期 KV 字节/读取**路径(我们 memory-bound),而不是
   训练 FLOPs——与 TALA 的 12× KV 压缩主张方向一致。
+
+
+## 2026-12-09 00:50 LoopMax(2612.11533)精读:SPLIT 判决——机制1 ADOPT候选/机制2 结构性 REJECT/机制3 DEFER
+
+全文精读(12pp,NUS),integration assessment 入 research/loopmax-integration-assessment.md 并上游。
+核心纠正:LoopMax 不是 training-free——drafter 训练"仅 attention 投影"(backbone 冻结、
+target 重生数据 ~1.4M 会话),三机制可分拆:
+1. **并行块起草+final-pass KV 直读**(vs DFlash 的 fused-feature 投影):ADOPT 候选,
+   draft 阶段矩阵首位,Inkling 特有风险=消息门控而非注意力承担跨 pass 信息流,
+   attention-only 训练可能欠拟合 → 预注册 arm C(attention+gate 可训)消融。
+2. **跨深度浅验证**:结构性 REJECT——bare1pass 0.0%/shallow agreement 2.13%/passskip
+   cos-gap 0.725 三重证据,Inkling 从未为浅层 readout 塑形;且 R=3 无深度预算。
+3. **多块摊销验证**:架构中性但 τ 驱动,DEFER 至 τ≥4 后(verify 调度器特性非 kernel tweak)。
+判决锚:τ≥4 翻转 spec 为正(spec-cost-table);τ≤2 关闭整个训练型 drafter 线转 EcoSpec。
+
+
+## 2026-12-09 01:15 基座三方对照正式判决:STAY-RUN10(91 腿悬案结案)+ 主流五件套入库
+
+### math500 canonical 三方对照(cov 全部 1.0,同协议)
+| model | acc | tok/s | 时间/500 题 |
+|---|---|---|---|
+| stock-sq10 | 78.6% | 38.4 | 177.2min |
+| unbound-v3 | 88.2% | 41.2 | 128.7min |
+| **run10-step16** | **94.4%** | 38.5 | **72.0min** |
+
+- 判决(stockbase_verdict.py):**STAY-RUN10**——run10-step16 领先 stock +15.8pp、
+  领先 unbound-v3 +6.2pp;unbound 无能力面迁移理由,其价值域仅限去审查/抗循环行为面。
+- **新增行为证据(此前未记录)**:run10-step16 完成 500 题只用 72min vs stock 177min——
+  同 acc 更高且输出短得多(answer-emission 简洁化是 run10 format 训练的正面烙印,
+  与 think_tok +74% 的 noloop 系漂移方向相反)。unbound-v3 居中。效率口径 acc/min:
+  stock 0.44 / unbound 0.69 / run10-step16 1.31,差近 3 倍。
+- 基座选型悬案(12-07 01:35 挂账)就此结案:**生产基座维持 run10 lineage 不变**。
+
+### 主流五件套入库(run10-format-step16-sq10repack,12-07~12-08 GPU 链实测,cov 全 1.0)
+- bfcl_v4_ast n600:**acc 79.17%**(475/600,~40min)
+- gpqa_diamond n197:**acc 49.75%**(98/197,noparse 28——noparse 占 14% 是失分大户,
+  answer-emission 病在 GPQA 同样显形)
+- lcb_v6_slice n100:**pass1 24.0%**(24/100)
+- ruler4k n1300:**score 87.39**(失分集中 qa_1/qa_2 元叙述写满 32token,已解剖)
+- mtbench:80/80 export 完成,**judge 打分未跑**——export-only,成绩待定
+  (需要 judge 模型;是否用云端免费额度补判待 draft 阶段后排期,非阻塞项)。
+- 用途:run10-step16 作为生产基座的主流 bench 指纹存档,run12+ rebase 对照基线。
