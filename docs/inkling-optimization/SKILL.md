@@ -11330,3 +11330,20 @@ target 重生数据 ~1.4M 会话),三机制可分拆:
 - 唯一可携带资产:intuition potential(错误 token 的 logit margin 系统性低于正确 token,
   即使在几乎解不出题的 checkpoint)——若未来做 loopstress 训练系修复,这是**无需
   外部 verifier 的自监督信号候选**(margin-as-confidence);仅登记,不立项。
+
+
+## 2026-12-09 01:50 loom v5 遗骸法证复核 + v6 点火链路最终核验(全绿,等配额)
+
+- **v5 日志重组**(loom_stream.jsonl 75MB SSE 碎片重组,868K 字符):base arm rc=0 完成
+  但 loss 只到 step75(2.6089→2.3836,截尾),**lora arm rc=2 死于 'no attention q/k/v
+  projections discovered' → "control arm failed — verdict impossible, aborting"**——v5 的
+  真正死因是 q/k/v 发现缺陷,v6 的三重修复(复合 projection .linear 解包/selftest 噪声
+  地板/registry tuple 快照)正中靶心。base arm 截尾锚:step75 loss 2.3836(v6 判读的
+  唯一跨轮对照点,已登记)。
+- **v6 kernel.py gzip 内嵌 blob 解码直验**(此前明文搜索误报 False——blob 是 gzip+base64):
+  q/k/v fix PRESENT / noise-floor fix PRESENT / registry snapshot fix PRESENT,
+  build_loom_kernel.py 逐字节重建一致,watchdog 点火逻辑(quota<6000 或 1212 后 <20000)
+  与配额事实(21600s/周,12-12 08:00 台北刷新)吻合。**点火链路无缺口,纯等时钟**。
+- 教训登记:kaggle SSE stream 碎片重组方法(`data:` 事件正则+json 逐事件解析)可复用,
+  loomstream screen 产物不是垃圾是完整法证源;"kernel.py 明文 grep 验证"对 gzip blob
+  无效,必须解码内嵌 payload。
