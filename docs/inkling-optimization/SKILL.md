@@ -11449,3 +11449,26 @@ loom v6/v7 同周竞争配额。预注册判决规则随本文生效,禁止点�
   ~90-120s,相比 15min int8/in-stream fallback 税可忽略,fp16 split 路径成本确认。
 - kernel_main.py 消费逻辑无需再改:本地 staging 即上传源的逐字节副本,远端
   ListDatasetFiles 已核(12-08)。**engram 车道点火障碍清零,纯等配额**。
+
+
+## 2026-12-09 05:10 LoopMax arm B/C 机制归属修正:drafter 消融的两轴都是 attention 家族(不是"gate vs attention")
+
+对 hf_modeling_inkling2_loop.py 的消息机制解剖(LoopMax arm C 预注册归因细化):
+- **跨 pass 信息检索本身就是 attention**:`Inkling2LoopMessageAttentionResidual` 用
+  per-loop-layer 学习 query(形状 [12, 4, 2304],每层 4 条消息)对"上一 pass 全部
+  block-boundary 状态堆叠"做非因果 attention——Inkling 的跨 pass 流不是门控直通,
+  是**注意力检索+门控注入两段式**。
+- MessageGate(forget/message tanh 门)只是第二段的注入调制,决定消息**用多少**,
+  不决定**检索什么**。
+- **对 arm B/C 消融设计的修正**:所谓"gate 可训"臂实际覆盖的是注入段;"attention-only"
+  臂冻结的是注意力检索的 query 参数。**两轴同属 attention 家族的不同位置**,
+  欠拟合风险的正确归因是:若 drafter 的单 loop 前向依赖消息检索质量(它读的
+  final-pass block_states 是深度加工产物),而 message queries 在 stock ckpt 里
+  zero-init(**stock 基座上整个消息通道可能未激活**——`torch.zeros` 初始化,
+  zero query 的 attention 输出是 value 均匀混合的常数!)——则训练 run10 系
+  checkpoint 的消息 query 是否非零成为 arm B 可行性的前置事实。
+- **新增零成本前置探针(登记,draft 阶段开门第一天必做)**:dump 现役
+  run10-step16 与 stock 的 `message_input.query` 张量范数——若全零/近零,
+  Inkling 的跨 pass 信息流实际由别的通道承担(block_states 直接拼接路径),
+  LoopMax 式 drafter 设计中的"跨 pass 条件化"需要完全重估,arm C 的
+  attention+gate 可训范围扩大到 message queries 本身。
