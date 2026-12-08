@@ -10985,3 +10985,17 @@ inkling_sf4_gptq_repack)——若未来量化方向复活,管线零成本重启�
    剩下的合井收益必须来自真依赖合并,不是去同步。
 4. unembed sk6 单流 ~2.4ms/token(358MB/300GB/s 的 2 倍)说明大 GEMV 也未达 roofline,
    但占比小不值得单独攻。
+
+
+## 2026-12-08 vmerge per-request 口径复核腿出数:draft-off 4/4 byte-identical(batchinvar_probe 复用,INK_VERIFY_MERGE_PREFILL=1 单变量)
+
+run10-step16,parallel-4 vs 串行 solo 基线,逐 token 比较:
+- draft-off:vmp ON **4/4 identical**(对照 vmp OFF/default 仅 1/4)——verify-merge-prefill
+  在 draft-off 下 byte-safe,此前 bpdiag-v2 的 catastrophic 形态在本扫描未复现。
+- draft-on:vmp ON 3/4(math DIFF@233);vmp OFF draft-on 2/4。draft 路径自身的
+  batch-composition 敏感度独立于 vmp 存在,repeat@2/essay@116 类早发散在两种配置
+  都出现过——**draft-on per-request byte-identity 不可承诺,验收口径维持
+  "draft-off 判定 byte-exactness、draft-on 只测速度与统计质量"**。
+- 结论:vmp 不是 byte-identity 的主犯,可在 draft-off 服务场景启用;draft-on 的
+  残余发散归 draft/verify 调度交互,归入 draft 阶段再查,不阻塞现行生产(draft-on
+  并行服务本来就没有 byte-exactness 承诺)。
