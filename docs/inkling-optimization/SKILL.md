@@ -11364,3 +11364,29 @@ target 重生数据 ~1.4M 会话),三机制可分拆:
   **剩余唯一步骤 = 向 Niko1221/Strata 开 PR**(单 commit,Metal-only,验证二进制为
   metal CLI 需在 body 注明——已含)。等用户点头后提交,遵循上游 PR 不打扰 maintainer
   纪律(#7458/#7750 同仓在审)。
+
+
+## 2026-12-09 03:15 LoopD(2612.03418)精读终审:REJECT-for-Inkling(shallow-loop 依赖三连第三例)+ 一项可携带资产
+
+全文精读(5pp,Max Planck/ELLIS):LoopD = LoRA 化的浅层 loop 扩散起草(k=3 mask token
+单步去噪)+ LoopAhead token-tree 调度器(fallback branches),Ouro-1.4B greedy 5 bench
+3.54-5.76× 无损加速,超 LoopAhead/DFlash。**判决 REJECT**,理由与 LoopMax 机制2、
+Floodgates 同构,构成"shallow-loop 依赖第三例独立证伪":
+1. 起草器本身建在浅 loop 上——Inkling 浅 loop 无 readout 能力(bare1pass 0.0%/
+   shallow agreement 2.13%/passskip cos-gap 0.725 三重终证),扩散 LoRA 治标:
+   它蒸馏的是"浅 loop 的预测",而浅 loop 在 Inkling 里根本没有可读出的预测。
+   Ouro 可行是因 R=4 训练中变深度展开使浅 readout 有义。
+2. 早期退出 fallback branches(token-tree 的核心韧性)同样是 shallow-readout 依赖。
+3. 其"drafting 不占序列步"收益依赖 pipeline 跨深度并行——Inkling R=3 固定深度
+   加上 verify 窗结构,流水线深度预算几乎不存在(passes-timing p1/p3=0.843 实锤
+   decode 成本由 pass 不变权重流主导,流水线省的是不存在的串行 loop 税)。
+**可携带资产(登记,draft 阶段用)**:Eq.(1) 损失组合 = TV 距离(∥p−q∥₁,直接优化
+接受概率的补)+ λ_KL·KL + λ_CE·CE(greedy 教师),λ 均 0.1——比 LoopMax 的
+λCE+(1-λ)L1 多一个显式 TV 项,而 TV/2 正是接受率上界。**LoopMax-style parallel
+drafter(arm B/C)训练时建议用 LoopD 式三项损失替换/对照**,这是两篇独立论文在
+"以接受概率为目标函数"上的收敛证据。训练配方:rank-64 LoRA,3 epochs,
+教师 greedy 重生 24k 序列——数据量比 LoopMax(1.4M)小两个数量级,Kaggle T4
+预算友好,arm 设计应以此为下界参照。
+**draft 矩阵最终排序更新**:LoopMax 机制1(parallel block drafter + final-pass KV 直读)
+> DFlash2-ingestion(基线)> LoopD/Floodgates/LoopSpec/LoopAhead(全部 shallow-loop
+或 pipeline 依赖,REJECT/DEFER 归档,不重开)。
