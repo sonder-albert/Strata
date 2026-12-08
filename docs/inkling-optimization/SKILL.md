@@ -11220,3 +11220,34 @@ Kaggle 12-12 08:00 刷新前的准入复查:
 - 结论归并:FLM(Final-Loop Mixtures)/MoR 自适应深度方向的立项输入**不缺**这条
   probe——训练-free pass 削减已多重死刑,任何深度自适应都必须走训练系(loom v6
   判决后 v7 stage-2 分流时一并评估)。
+
+
+## 2026-12-09 00:05 arXiv 补扫(12-02→12-07 批次):四条新线索分级登记(全部一手摘要核验)
+
+1. **LoopMax(2612.11533,draft A/B 矩阵第四候选,优先级升至矩阵首位)**:复用 target
+   预训练权重 + **final-loop prefix KV cache** 在浅深度并行起草多 token,并引入
+   **跨循环深度的投机验证**(drafter 对单次 full-depth 验证提议多个 block)。自称
+   3 个 looped 模型 ×7 bench:平均 9.9× AR 加速(1.9× DFlash / 2.8× LoopSpec),
+   平均接受长 >16 token(2.8×/3.5×)。**判决纪律不变**:fixed-3-pass 适用性存疑
+   (同 LoopSpec/LoopAhead 教训),draft 阶段必须先用 spec-cost-table 校正;"复用
+   final-loop KV 做浅起草"与 Floodgates(2611.33896)思路同族,矩阵按接受长口径
+   排序时 LoopMax > Floodgates > LoopAhead。
+2. **CED-Loop(2612.07005,架构车道重要先例,depthkv 相关)**:CED 架构把 decoder
+   独立层合并为更少物理块 in-place 执行 r 次,**单次 encoder-decoder 边界的全局
+   KV projection 跨所有 block 和迭代复用**;防迭代坍缩靠 dedicated norms + residual
+   scalers + shared loop embedding。对 Inkling 的意义:**"跨迭代的共享全局 KV
+   projection"是工业生产先例**,直接利好 depthkv v7 的设计空间(我们已有跨-pass
+   KV 共享死刑先例在先——注意区分:CED-Loop 共享的是 projection 不是 cache 本体,
+   需精读正文确认)。mark:精读候选,loom v6 判决前不立项。
+3. **Memory-Based Steering(2612.08401,training-free 质量提升,监控级)**:latent
+   空间 push steering——逃离近期答案方向,修复"停止 refine"的失败尝试;Sudoku/
+   Maze 45 checkpoints 上单次 pushed attempt 42/45 胜随机方向,early training
+   +41pt。**直觉势(intuition potential):错误 token 的 logit margin 系统性地低于
+   正确 token,即便在几乎解不出题的 checkpoint**——这对 Inkling 的 loopstress/
+   复读病灶是可测试假设(我们的 unbound/noloop 系正是"内耗循环"问题)。适用性
+   存疑:他们的模型是 TRM 式全答案 refine,不是 AR token 生成;登记为 idea,
+   draft 阶段后若 loopstress 仍是病灶再做 probe。
+4. **LoopTransX(2612.08874,NPU 系统论文,低优先)**:检索已生成 token+中间循环
+   预测做无依赖起草 + confident token 延迟剩余循环,手机 NPU 3.30-5.72×。系统层
+   面 NPU 调度为主,与 Metal 路径正交;其"中间循环预测作为草稿源"与 LoopMax
+   同族,不单独立项。
