@@ -11140,3 +11140,17 @@ Kaggle 12-12 08:00 刷新前的准入复查:
 - 环境注意:系统 python3 无 numpy/torch,本机 torch 在 /opt/anaconda3/envs/RL_learn/bin/python
   (Kaggle 环境自带 torch,不影响云执行——此仅为本地测试环境备注)。
 - loomv6push watchdog 存活;kernel 点火链 = 配额刷新 → push → 自举 selftest → 六臂。
+
+
+## 2026-12-08 15:50 engram tables 20GB 死结解开:两 dataset 无损拆份方案执行中(Sagan 交付)
+
+- **路径判决**:压缩路线关闭(直压 0.757/位面 0.652 均超 20GB);选定**两 dataset 无损拆份 + zstd 容器**。
+- **重要数据质量发现**:原 `hy4-engram-tables-fp16` 是坏 staging(table06 抽样 98.4% 零行)——
+  已改从 ModelScope 重拉构建;若此前任何实验吃过坏 tables 需复核(在案)。
+- 构建:320/320 段、31.6789GB→23.9695GB(压缩后总盘),16/16 表源端抽样一致,
+  zstd 解压流 SHA256 全量一致(**无损实锤**);拆份 A 11.994GB / B 11.975GB 各 < 20GB。
+- kernel 挂载 diff 已产出且小夹具测试 PASS:`kaggle-datasets/engram-fp16-zst/kernel_main.fp16split.patch`
+  + `kernel-metadata.fp16split.patch`;未动运行中 kernel,点火前由 watchdog 重建链合入。
+- 上传 screen=`engram_fp16_upload` 进行中(table00/01/02 已传);完成后 engram 车道
+  在 Kaggle 12-12 刷新时与 loom v6 并列点火,15min fallback 税免除。
+- 全文 ~/dageno-modelbench/research/engram-tables-20gb-unlock.md。
