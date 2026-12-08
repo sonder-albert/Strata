@@ -11106,3 +11106,26 @@ expert 成本是 in-kernel 低 memory-level-parallelism 问题。
 剩余路线只剩 expert dedup(自然共享已高,空间有限)与接受现状。
 mm2/mm4 旁证:rows=4 重读两遍权重仅慢 19%——非 DRAM-bound 的直接证据,支持
 在飞字节不足假说。
+
+
+## 2026-12-08 14:25 expert kernel 线整体收官:C1 死刑,expert 成本定性为结构性固有流量(Leibniz,两轮逐 cell 复现)
+
+**C1(降寄存器抬 occupancy)判决:死刑,expert kernel 线关闭**。全文 research/sk23-c1-occupancy-verdict.md。
+1. occupancy 大幅上升(base 384 → mm2r 448 / mm1r 640,+17%/+67%)——寄存器压力链方向**证实**,
+   但第二死刑分支触发:主判 cell rows=2 ceiling 不达标(mm2r -1.5~-1.9% 净零、mm1r +9~14%,
+   无人达 +20% 集成线)。
+2. **机理闭合**:rows=1 纯 occupancy 对照 +44~49%(97-104GB/s)证明链条真实存在;
+   rows≥2 时 x-load 放大与重读惩罚反向吃掉收益,两方向互斥无配置双全——
+   **65-75GB/s 定性为"解包链 × x 放大 × 驻留"的结构性乘积上限**。
+3. ld16 附加点:hi/lo 寄存器内重排使 occupancy 448→384 跌回基线,micro 书写变换不可控,与 C2 同向关闭。
+4. rows=1 mm1r 数据点(97-104GB/s)留档:**若 expert dedup 未来改变 rows 分布(向 rows=1 集中),
+   mm1r 变体可按此重估**——这是 kernel 线留下的唯一条件性遗产。
+
+**infra 速度版图终审(2026-12-08 状态,全部实测证据链)**:
+- 字节流模型三次证伪(SF4 trunk/unembed/bf16ctrl);pass 成本完全线性(SLC 缓存死);
+  expert dedup 空间小(verify 窗内 distinct ratio 0.33-0.41 且 planner 本就去重,跨 pass 近随机);
+  kernel 内 ceiling 65-75GB/s 结构性封顶(C1/C2 双死);dispatch 缝隙仅 ~6%(megakernel 单槽上限)。
+- **单槽 decode 速度接近结构上限:~28-32 tok/s 区间就是 sq10+run10-step16 在 M1 Max 的
+  近终态**;剩余可动杠杆排序:(a) 架构魔改改变成本结构本身(loom/headattn/engram,云车道);
+  (b) draft 对齐加深接受率(每接受行省 ~4ms 的实测账本);(c) 多槽吞吐(CB server,
+  单用户延迟无关);(d) verify 窗真依赖合并(~4ms/row 结构开销,收益与 megakernel 同源同上限)。
