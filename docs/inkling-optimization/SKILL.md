@@ -11154,3 +11154,18 @@ Kaggle 12-12 08:00 刷新前的准入复查:
 - 上传 screen=`engram_fp16_upload` 进行中(table00/01/02 已传);完成后 engram 车道
   在 Kaggle 12-12 刷新时与 loom v6 并列点火,15min fallback 税免除。
 - 全文 ~/dageno-modelbench/research/engram-tables-20gb-unlock.md。
+
+
+## 2026-12-08 18:05 engram fp16 tables 拆份上线完成:两 dataset 远端核验 PASS(20GB 死结正式关闭)
+
+- `canhun2026/hy4-engram-tables-l1-fp16-a`(tables 00-07,18 文件)与 `-fp16-b`(tables 08-15)
+  均创建成功并远端 ListDatasetFiles 核验通过(zst×8+sha256×8+manifest+readme 每份)。
+- **两个真 bug 实录**(链式 watcher 单点失败传播的同类教训):
+  1. uploader 主循环的 `st` 只在启动时加载一次,table 传完后拿着陈旧快照——dataset
+     创建条件永假、进程静默空转(表面健康实为僵尸)。修复:每轮 reload。教训登记:
+     **长循环脚本的状态快照必须在循环内刷新,"进程活着"不等于"逻辑在前进"**。
+  2. `create_dataset` HTTP 200 ≠ 成功——内嵌 JSON `status:"Error"` 报"title cannot
+     exceed 50 characters",第一版标题 54 字符静默失败。修复:标题缩短+解析内嵌
+     status 字段。**REST 包装层必须检查 response body 的 status/error,不能只看 HTTP 码**。
+- 验收残留:kernel metadata 合入 fp16split patch 的时机=engram watchdog 点火前
+  (kernel_main.fp16split.patch 已就绪,小夹具 PASS);int8 mount 保留至 fp16 实机核验后。
