@@ -43,7 +43,7 @@ Environment: MacBook Pro M1 Max 32GB, macOS 26.6.2, branch = upstream/main
 - `strata-inkling-metal --lin-sf4-check --native sq10-sf4trunk.strata` —
   synthetic SF4 GEMV vs host double-precision dequant reference:
   **5/5 PASS bit-exact**, M=1/2/4/8/12 × N=129 × K=1152, max_abs ≤ 2.5e-7,
-  max_rel ≤ 2.7e-4, bad=0 in every shape. Re-verified post-reboot 2026-12-03.
+  max_rel ≤ 2.7e-4, bad=0 in every shape. Re-verified post-rebase 2026-12-07 (upstream/main 209be8e61 + cherry-pick, 5/5 PASS bit-exact).
 - `repack_gguf_nvfp4_row_to_sf4` host equivalence: 200 random rows ×
   {64,128,1152,2304,4608} cols bit-exact vs `dequant_nvfp4()` +
   `dot_sf4_f32_row` semantics.
