@@ -1764,3 +1764,27 @@ canonical math500(n500 cov1.0,chat effort 0.9 gen4096,串行 GPU 队列):
 - **loom v6 发射前全量复验 PASS**(12-12 配额倒计时):test_singleproc_logic 3/3(参数覆盖/
   forward patch 包裹/close 恢复)、headattn+topn smoke 4/4(gate grad 155/209>0、zero-init 不变性 0.0、
   扰动 diff 34.5>0)——v6 六臂实验的 payload 完整性在配额刷新前确认,无待发缺陷。
+
+## 2026-12-09 06:15 — quota-wall 空档总结算(loom v6 点火前最后状态板)
+
+**本次空档期(12-08 22:30 → 12-09 06:00,GPU 空闲)完成项**(全部已推上游,细节在 SKILL.md):
+1. bare-pass 速度锚长度偏差核销;pass-3 边际收益 probe 正式撤销(passskip HARD 判决已闭合)。
+2. arXiv 12-02→12-07 补扫:LoopMax/CED-Loop/Memory-Steering/LoopTransX 分级;LoopMax 精读
+   SPLIT 判决(机制1 ADOPT 候选=draft 矩阵首位/机制2 REJECT/机制3 DEFER),arms A/B/C 预注册;
+   CED-Loop 精读三条迁移入 depthkv v7 设计档;LoopD 精读 REJECT(shallow-loop 依赖第三例),
+   TV+KL+CE 接受率目标损失 salvaged;Memory-Steering 关闭(AR 无 re-decode 载体)。
+3. 基座三方对照判决 STAY-RUN10(math500 94.4/88.2/78.6,acc/min 1.31/0.69/0.44)——生产基座不变。
+4. 主流五件套指纹入库:bfcl 79.17/gpqa 49.75(noparse 14% 失分大户)/lcb pass1 24/ruler 87.39。
+5. nvfp4 Metal PR 最终验证门全绿(5/5 bit-exact),分支已推 origin,**等用户点头提交**。
+6. loom v5 法证(lora 臂 q/k/v 缺陷=死因,正被 v6 修复)+ v6 kernel blob 三重修复直验
+   + 收割链 parse_loom_verdict 五类输出契约端到端对齐——点火零已知接口缺口。
+7. engram fp16 拆份消费端端到端干跑 PASS(table06 SHA256 逐位一致、零行率 0.0%)。
+8. prefill-passskip payload leader 审核 PASS,点火 HOLD 至 12-19 配额周(第三顺位)。
+9. Inkling 跨 pass 检索=attention 机制修正登记:stock ckpt cross-pass/attn-res queries
+   全部训练激活(100% 非零)——headattn 在 Inkling 自身有原生同构先例。
+10. ink_serve pending_queue vector→deque 卫生修复(compile-verified,serve_pool 自动拾取)。
+
+**当前唯一等待链**:12-12 08:00 台北 Kaggle 配额刷新 → loom v6 六臂(~5h)→ depthkv v7 →
+lla-probe;engram fp16 无损随 engramrepush 并行。12-19 周:passskip(若配额余量)。
+**用户待办不变**:nvfp4 PR 提交点头/run16 Tinker 预算/魔搭控制台/百度滑块/hf auth login/
+distill-windows-out 27GB 删除确认。
