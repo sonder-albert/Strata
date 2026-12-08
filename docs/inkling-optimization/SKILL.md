@@ -11435,3 +11435,17 @@ drafter(arm B/C)训练时建议用 LoopD 式三项损失替换/对照**,这是�
 **顺序裁决:passskip 排架构车道第三顺位(engram 之后),12-19 配额周点火**;
 若 12-12 周 loom v6 提前完成且余量 ≥5h,watchdog 可顺延补位——但不得与
 loom v6/v7 同周竞争配额。预注册判决规则随本文生效,禁止点火前再改。
+
+
+## 2026-12-09 04:45 engram fp16 拆份消费端本地干跑核验:端到端 PASS(table06 零行率 0.0%,坏数据病灶实锤清除)
+
+- 消费契约三环节全部本地验证:①A/B manifest 拆分正确(A=tables 0-7 / B=8-15,
+  rows 连续递增 10,312,007→10,312,259,合计 ~165M 行无缺口);②压缩文件名解析
+  (`compressed_file` vs `file` 字段分开,zst 16/16 在场);③**table06 全量解压**:
+  1.98GB 字节数精确匹配、**SHA256 逐位一致**、fp16 shape (10312123, 96)、
+  **零行率 0.0%**——对照原 hy4-engram-tables-fp16 staging 的 98.4% 零行坏数据,
+  病灶实锤清除。
+- 解压速率实测 ~5.4s/table(M1 Max CPU):Kaggle 端 16 tables 全量解压预估
+  ~90-120s,相比 15min int8/in-stream fallback 税可忽略,fp16 split 路径成本确认。
+- kernel_main.py 消费逻辑无需再改:本地 staging 即上传源的逐字节副本,远端
+  ListDatasetFiles 已核(12-08)。**engram 车道点火障碍清零,纯等配额**。
