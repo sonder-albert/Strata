@@ -11129,3 +11129,14 @@ mm2/mm4 旁证:rows=4 重读两遍权重仅慢 19%——非 DRAM-bound 的直接
   近终态**;剩余可动杠杆排序:(a) 架构魔改改变成本结构本身(loom/headattn/engram,云车道);
   (b) draft 对齐加深接受率(每接受行省 ~4ms 的实测账本);(c) 多槽吞吐(CB server,
   单用户延迟无关);(d) verify 窗真依赖合并(~4ms/row 结构开销,收益与 megakernel 同源同上限)。
+
+
+## 2026-12-08 14:55 loom v6 点火前预飞检:payload 全绿(本地复验,零 quota 成本)
+
+Kaggle 12-12 08:00 刷新前的准入复查:
+- payload 四文件 py_compile PASS;singleproc 纪律测试 ALL PASS(patch 包装/恢复、
+  optimizer 参数覆盖);headattn/headattn-topn smoke ALL PASS(zero-init invariance == 0.0
+  精确、perturbation diff 10.8/34.5、gate_inject grad 非零)。
+- 环境注意:系统 python3 无 numpy/torch,本机 torch 在 /opt/anaconda3/envs/RL_learn/bin/python
+  (Kaggle 环境自带 torch,不影响云执行——此仅为本地测试环境备注)。
+- loomv6push watchdog 存活;kernel 点火链 = 配额刷新 → push → 自举 selftest → 六臂。
