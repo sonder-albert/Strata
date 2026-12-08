@@ -11030,3 +11030,20 @@ run10-step16,parallel-4 vs 串行 solo 基线,逐 token 比较:
    + 路由选择性假设(稀疏硬选择强迫 router 做出可判别决策,给坍缩检测留出信号)。
 5. 威胁登记在案:Depth-Attention(2606.05014)dense depth-mixing 已验证——我们的
    零命中维持区是 **trained-dense 之外的 exact-entity hard top-N post-hoc retrieval**。
+
+
+## 2026-12-08 12:30 arXiv 增量补扫:LoopAhead (2611.40037) 登记入 draft 矩阵
+
+一手核验(abstract 页 + PDF 首页):Wuhan Univ., 2026-11-29 v1。**training-free** looped 自投机,
+与 LoopD(2612.03418,diffusion 块起草)形态不同:用 early bonus logits 维持更长 draft 并以
+block 形态推进 pipeline;online draft automaton 在最终 verify 完成前吸收第一阶段 top-k 预测,
+为紧凑 draft tree 提供新鲜候选;浅层 verify 选出的 token 序列其状态以 block wavefront 一起
+推进剩余 loop——draft/verify 重叠。6 模型 5 benchmark greedy 3.75-7.97× over SGLang AR。
+代码 github.com/whucs21Mzy/loopahead。
+- 定位:draft 阶段 A/B 矩阵第三候选(Floodgates=训练系 LoRA 多 token、LoopD=diffusion 块、
+  LoopAhead=training-free 流水线)。**对 fixed 3-pass Inkling 的适用性存疑同 LoopSpec 教训**:
+  浅层 draft 依赖"少跑 pass 的 token 仍可用"假设,固定深度模型的边际成本结构不同(parscan:
+  边际 pass 8.5ms 完全线性);其 wavefront block 推进本质是 pass 间 pipelining,与我们
+  per-row 结构开销(~4ms/row)交互不明——draft 阶段开始时必须先用 spec-cost-table 拟合
+  校正其收益预期,禁止直接引用 7.97×。
+- 行动:无(draft 未启动)。登记防重扫。
