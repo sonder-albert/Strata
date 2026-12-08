@@ -10957,3 +10957,31 @@ inkling_sf4_gptq_repack)——若未来量化方向复活,管线零成本重启�
   即关闭)是检验"dispatch 开销主导"假说的最便宜判决性实验,GPU 空闲即可做。
 - expert dedup(verify 窗口内重复 expert 免重载)不受此模式影响(它省的是 verify
   行的真实边际字节),但预期收益也要按"字节≠时间"打折扣重估。
+
+
+## 2026-12-08 成本归因收官扫描:pass 线性无缓存 + 并发槽边际成本分解(passscan/parscan 实测)
+
+**per-pass 成本**(INK_DECODE_PASSES=1/2/3 × draft-off × run10-step16,gen96):
+- pass1 总 17.73ms(56.4 tok/s)/ pass2 26.27 / pass3 34.98(28.6 tok/s);
+- 边际 pass2=8.54ms、pass3=8.71ms,比值 1.02 **完全线性——SLC 跨 pass 缓存效应不存在**
+  (467MB/pass 无命中;nvfp4 判决中"缓存正反馈"念想正式死亡,勿再计入任何路线收益)。
+- pass1 固定成本(core 之外)≈9.2ms:prelude+coda+unembed+MoE-prelude 等。
+
+**并发槽缩放**(coalesced decode 路径,draft-off,96tok/req):
+- 1 槽 12.7-13.1 / 2 槽 18.7-22.0 / 4 槽 29.0 wallclock tok/s aggregate;
+  每槽 13.1→11.0→7.3 tok/s 递减,**边际行成本 ~8ms/row**(M+1 行只省 16%)。
+- **INK_SKIP_MOE 判别腿(2 槽):18.7 → 25.0 tok/s(+33%)——MoE expert 占边际行成本
+  约一半(~4ms/row/token,与 verify probe 的 ~420MB/token expert 流量吻合);
+  其余 ~4ms/row 是逐行 kernel 序列化/attention/sconv/scratch 结构开销。**
+
+**路线推论(覆盖此前所有字节模型直觉)**:
+1. **expert dedup(verify 窗口内重复 expert 免重载)升为第一杠杆**——它砍的正是
+   边际行成本的最大成分,且是真实 DRAM 流量(不是字节模型幻觉区)。
+2. draft-on 之所以值 +42%(28.6→41)而"理论上应更多":verify 边际行成本 8ms 里
+   只有 ~4ms(expert)可摊,trunk 权重摊薄收益已被 per-row 结构开销吃掉一半。
+   spec 深度的边际收益应按"每接受行省 ~4ms 而非 8ms"重估。
+3. 逐行结构开销 ~4ms/row 的分解(50+ kernel/层-visit × 36 层-pass × 行)是 CB-server
+   megakernel 合并的正当性所在,但 T4-P0 已证明假 barrier 不是成本大头——
+   剩下的合井收益必须来自真依赖合并,不是去同步。
+4. unembed sk6 单流 ~2.4ms/token(358MB/300GB/s 的 2 倍)说明大 GEMV 也未达 roofline,
+   但占比小不值得单独攻。
