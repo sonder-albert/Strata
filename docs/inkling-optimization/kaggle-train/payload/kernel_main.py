@@ -25,6 +25,115 @@ def log(*a):
     print(*a, flush=True)
 
 
+def _find_split_fp16_roots():
+    """Mounted lossless split datasets hy4-engram-tables-l1-fp16-{a,b}."""
+    import glob as _glob
+    roots = []
+    for cand in sorted(_glob.glob('/kaggle/input/hy4-engram-tables-l1-fp16-*')):
+        zsts = _glob.glob(os.path.join(cand, '*.zst'))
+        mans = _glob.glob(os.path.join(cand, 'fp16_zst_manifest*.json'))
+        if zsts or mans:
+            roots.append(cand)
+    return roots
+
+
+def _decompress_zst(src, dst):
+    """Decompress one .zst table. Prefer the zstd CLI; fall back to python-zstandard."""
+    import subprocess
+    try:
+        subprocess.run(['zstd', '-q', '-f', '-d', src, '-o', dst], check=True)
+        return
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        pass
+    try:
+        import zstandard as zstd
+    except ImportError:
+        import subprocess as _sp
+        _sp.run([sys.executable, '-m', 'pip', 'install', '-q', 'zstandard'], check=False)
+        import zstandard as zstd
+    dctx = zstd.ZstdDecompressor()
+    with open(src, 'rb') as fin, open(dst, 'wb') as fout:
+        dctx.copy_stream(fin, fout)
+
+
+def _stage_split_fp16_tables(roots):
+    """Materialize the two split zstd datasets into the legacy fp16 table layout.
+
+    Output contract is unchanged: /tmp/tables-fp16/fp16_manifest.json plus
+    layer1_tableNN.f16.npy files consumable by EngramTablesFp16. This confines
+    the new artifact format to kernel_main; the trainer and table reader do not change.
+    """
+    import glob as _glob
+    import subprocess
+    if not roots:
+        return None
+    zfiles = {}
+    for root in roots:
+        for z in _glob.glob(os.path.join(root, 'layer1_table*.f16.npy.zst')):
+            zfiles[os.path.basename(z)] = z
+    want = [f'layer1_table{ti:02d}.f16.npy.zst' for ti in range(16)]
+    missing = [x for x in want if x not in zfiles]
+    if missing:
+        log(f'fp16 split mounts incomplete ({len(zfiles)}/16 tables; missing {missing[:3]}) — trying other table sources')
+        return None
+
+    out = '/tmp/tables-fp16'
+    os.makedirs(out, exist_ok=True)
+    done = os.path.join(out, '.split_fp16_extract.done')
+    if os.path.exists(done):
+        log('fp16 split tables already extracted, reusing')
+    else:
+        t0 = time.time()
+        log('fp16 split tables: decompressing 16 zstd tables to /tmp (lossless .npy bytes)...')
+        # Parallel decompression is CPU- and SSD-friendly; four workers avoid
+        # thrashing while keeping this startup phase in the few-minute range.
+        import concurrent.futures
+        def one(name):
+            src = zfiles[name]
+            dst = os.path.join(out, name[:-4])
+            _decompress_zst(src, dst)
+            return name
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+            for i, name in enumerate(ex.map(one, want), 1):
+                if i % 4 == 0 or i == len(want):
+                    log(f'  decompressed {i}/16 tables ({time.time()-t0:.0f}s)')
+        open(done, 'w').write('ok\n')
+
+    # Recreate the exact manifest schema expected by train_engram_cloud.EngramTablesFp16.
+    rows = None
+    for root in roots:
+        for mp in sorted(_glob.glob(os.path.join(root, 'fp16_zst_manifest*.json'))):
+            try:
+                man = json.load(open(mp))
+                rows = {int(t['index']): int(t['rows']) for t in man.get('tables', [])}
+                if len(rows) == 16:
+                    break
+            except Exception:
+                pass
+        if rows and len(rows) == 16:
+            break
+    if rows is None or len(rows) != 16:
+        # Hard fallback: infer rows from decompressed .npy shapes via numpy headers.
+        import numpy as np
+        rows = {}
+        for ti in range(16):
+            arr = np.load(os.path.join(out, f'layer1_table{ti:02d}.f16.npy'), mmap_mode='r')
+            rows[ti] = int(arr.shape[0])
+    man = {'format': 'ngram-fp16', 'layer': 1, 'dim': 96, 'tables': []}
+    for ti in range(16):
+        man['tables'].append({
+            'index': ti,
+            'rows': rows[ti],
+            'file': f'layer1_table{ti:02d}.f16.npy',
+            'head': ti % 8,
+            'ngram_order': 2 if ti < 8 else 3,
+        })
+    with open(os.path.join(out, 'fp16_manifest.json'), 'w') as f:
+        json.dump(man, f, indent=1)
+    log(f'fp16 split tables ready at {out}; exact fp16 .npy bytes restored')
+    return out
+
+
 def phase_checkpoint():
     """Raw quantized checkpoint is the training artifact (native memmap load).
     No bf16 conversion -- it was re-dequantized per step at runtime anyway."""
@@ -69,8 +178,11 @@ def phase_tables():
     # Tables are immutable donor data — they must be a Kaggle DATASET mount, not a
     # per-run download (the 12-05 quota massacre: the kernel burned its whole 5.3h
     # GPU session re-streaming 32GB at 2MB/s and died before training step 1).
-    # Preference order: int8 dataset (~15.9GB, engram-hy4-int8) > fp16 dataset
-    # (~31.6GB) > in-VM stream (explicit opt-in only).
+    # Preference order: lossless fp16 split datasets (zstd parts A+B) > legacy fp16
+    # single-mount layout > int8 fallback > in-VM stream (explicit opt-in only).
+    split = _stage_split_fp16_tables(_find_split_fp16_roots())
+    if split:
+        return split
     import glob as _glob
     for cand in sorted(_glob.glob('/kaggle/input/*engram*') + _glob.glob('/kaggle/input/*tables*') + _glob.glob('/kaggle/input/*int8*')):
         for root in [cand] + sorted(_glob.glob(os.path.join(cand, '*'))):
