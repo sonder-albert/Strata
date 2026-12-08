@@ -11181,3 +11181,20 @@ Kaggle 12-12 08:00 刷新前的准入复查:
   ceiling 65-75GB/s——差距来自 sk23 的 LUT-decode 字节装载+x 放大+分派结构,
   不是简单"4bit kernel 就该这个速度"。此张力不影响任何在役判决(两者各自
   的死刑/收官都已按其自身证据链闭合),仅作为未来 kernel 写作的对照基线档案。
+
+
+## 2026-12-08 22:35 sampled-spec 温度网格终审:非贪心开放生成流量上 spec 全线净亏损,sharpness/温度校准方向关闭(wave72 行动项结案)
+
+98-sampled-spec-grid 实测(run10-format-step16-sq10repack,gen128,5 开放生成 prompts
+×3 温度 ×3 模式,cov 1.0):
+- off 23.9-24.4 / greedy-spec 18.6-19.0 / sampled-spec 17.8-19.3 tok/s——**两种 spec
+  模式在生产温度区间全线净亏损 20-24%**,sampled 与 greedy 差异 <5%(噪声内)。
+- 接受率 0.21-0.26(chain 1.26-1.35):T=0.6 sampled 略优(0.261)符合低温更确定性直觉,
+  但**温度轴对接受率的影响 ≤5pp,救不回 20%+ 的净亏损**。
+- 判决:**β sharpness 校准(CE-rate 2612.04869)方向关闭**——与 11-30 draft-temp-calibration
+  离线扫描("病灶是分布形状不是尺度")互相独立同向,接受率提升唯一通路是训练系
+  (HSM/HSGD/NarrowSpec,draft 阶段)而非标定。生产配置不变:greedy-spec 维持,
+  由 adapt governor 在开放流量自动关闭(~correct behavior);sampled-spec(INK_SPEC_SAMPLED)
+  不进生产矩阵,保留为 mock/research 平面。
+- 方法学正面事件:本 leg 是 eval 链清空后首个利用 GPU 空档的"不插队"实验——
+  pool shim 复用引擎 5.3min 完成 9 cells(对照冷启动 ~1h+),验证空档编排模式可行。
