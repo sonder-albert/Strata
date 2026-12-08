@@ -11486,3 +11486,19 @@ loom v6/v7 同周竞争配额。预注册判决规则随本文生效,禁止点�
 答案进一步加固——模型自己就在做,headattn 是把这个机制推广到 head 粒度实体注册表。
 推论二:LoopMax arm B 的消息检索欠拟合风险下调(attention-only 冻结不再明显欠覆盖),
 arm C 的可训范围仍保留(部署面适配)但归因优先级后移。
+
+
+## 2026-12-09 05:40 loom v6 收割链端到端核验:parse_loom_verdict 对 v5 真日志 + v6 输出契约全对齐(收割零缺口)
+
+- **parser 实弹演习**:对重组的 v5 完整日志(868K 字符)跑 parse_loom_verdict——
+  正确识别 base TRUNCATED(steps=75 < 60% 阈值)/lora 缺失 NO-CONTROL/kernel 未完成,
+  判决输出与人工法证结论逐点一致。截尾-不判死的预注册纪律在代码里兑现
+  ("NOT a mechanism kill; confirm with 500-step round after 12-12")。
+- **v6 输出契约逐字段对齐**(payload 发射端 vs parser 正则):
+  ① arm 头 `== phase 1: training arm=X policy=shared steps=N ==` ✓(singleproc 镜像)②
+  step 行 `step N: loss X[.4f]{extra}` 前缀锚定 ✓ ③ mem 行 `peak XGB ... headroom XGB` ✓ ④
+  diversity 行五字段命名/顺序一致,尾部 probe_batches 缀余不影响非锚定正则 ✓ ⑤
+  selftest PASS/FAIL 双通道 ✓。
+- **结论:12-12 点火到判决的全链路上不存在已知的接口缺口**——剩下的风险
+  全部在训练动力学本身(v6 六臂 250 步收不收敛、T4 反向内存),那是实验要回答的
+  问题,不是工程缺陷。
