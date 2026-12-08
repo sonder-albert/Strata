@@ -11319,3 +11319,14 @@ target 重生数据 ~1.4M 会话),三机制可分拆:
 - mtbench:80/80 export 完成,**judge 打分未跑**——export-only,成绩待定
   (需要 judge 模型;是否用云端免费额度补判待 draft 阶段后排期,非阻塞项)。
 - 用途:run10-step16 作为生产基座的主流 bench 指纹存档,run12+ rebase 对照基线。
+
+### 附:Memory-Based Steering(2612.08401)精读终审——对 Inkling 不可移植,关闭
+- 机制核验:push 作用于"全答案 latent state"——loop 每次重新解码同一批 answer
+  positions,把 latent 推离该 position 历史展示过的 token。Inkling 是 AR token 生成,
+  token 一旦提交不可修订,**没有"同一 position 被反复重解码"的载体**,机制无附着点。
+- 与 SeLaR 的区分(论文自己划出):SeLaR 改单个 input embedding,是 AR 可行的最近
+  亲缘——但这正是 LoopCD 的 logit/hidden 负引导家族,**已死刑**(p2-lcd0.5 fact 4/8
+  WORSE,放大 pass1-vs-pass2 噪声),不重新开门。
+- 唯一可携带资产:intuition potential(错误 token 的 logit margin 系统性低于正确 token,
+  即使在几乎解不出题的 checkpoint)——若未来做 loopstress 训练系修复,这是**无需
+  外部 verifier 的自监督信号候选**(margin-as-confidence);仅登记,不立项。
