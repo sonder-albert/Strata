@@ -10939,3 +10939,21 @@ kernel 5/5 bit-exact、tok/s -1% trunk-only 噪声内、requant 质量 caveat �
 独立存在);MoE expert 侧 sk23 200GB/s 冷读是否可提;expert dedup(verify 窗口内
 重复 expert 免重载,字节侧真收益)。GPTQ 工具链保留(quant_hessian_collect/acc/
 inkling_sf4_gptq_repack)——若未来量化方向复活,管线零成本重启。
+
+
+## 2026-12-08 VSL speedab 终审 + 字节流模型第二次失效:时间大头不在 DRAM 流(重要模式)
+
+46-vsl-speedab 出数(draft-on 生产口径+ draft-off 判别口径双腿):
+- draft-on:full 30.94 vs vsl 29.49 tok/s = **0.953× 倒退**(cond_acc 0.676 vs 0.510 混杂,
+  draft-on 下 VSL 改变 verify 窗口成本结构,口径不纯);draft-off:28.41 vs 29.69 = **+4.5%**。
+- 采纳门 1.10 两口径全失败,**vsl24k 进生产否决**;pack 与工具保留(若质量门未来显示
+  多语言零损,边缘场景可再议,但无速度收益就没有动机)。
+- **字节流模型第二次预测失败**:unembed 314MB/token(总字节 15%)实测只值 4.5%;
+  叠加 SF4 trunk 260MB 零收益——两条独立证据同向:**decode 时间不按 DRAM 字节缩放**。
+  verify-kernel-utilization-probe 的"字节流硬约束"叙事需要下修:带宽流是真成本但
+  不是边际成本的主成分;串行 dispatch/launch/barrier 开销(每 token ~2000+ kernel
+  dispatch、层内强制序列化)与 kernel 内部指令吞吐更可能是时间大头。
+- 直接推论:**T4 single-sync/去假 barrier 方向的优先级上调**——P0 实验(±2% 判平
+  即关闭)是检验"dispatch 开销主导"假说的最便宜判决性实验,GPU 空闲即可做。
+- expert dedup(verify 窗口内重复 expert 免重载)不受此模式影响(它省的是 verify
+  行的真实边际字节),但预期收益也要按"字节≠时间"打折扣重估。

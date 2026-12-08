@@ -35,7 +35,7 @@ def leg(model, gen):
     env = dict(os.environ)
     env['STRATA_METAL_KEEPALIVE_MS'] = '0'
     cli = [EXE] if os.access(EXE, os.X_OK) and not EXE.endswith('.py') else [sys.executable, EXE]
-    p = subprocess.Popen(cli + ['--serve', '--native', model, '--draft', 'on',
+    p = subprocess.Popen(cli + ['--serve', '--native', model, '--draft', os.environ.get('PACK_AB_DRAFT','on'),
                           '--parallel', '1', '--max-context', '4096'],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=open('/tmp/pack_ab_stderr.log', 'w'), text=True, env=env)
