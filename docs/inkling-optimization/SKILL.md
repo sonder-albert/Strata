@@ -11400,3 +11400,38 @@ drafter(arm B/C)训练时建议用 LoopD 式三项损失替换/对照**,这是�
   类总量 ~0.2% CPU,此项占其中一部分,属"便宜的卫生修复"非收益项,但零风险零成本。
 - 验证:build tree(engine/build/inkling-mac)target strata-inkling 重编译+链接 PASS——
   serve_pool 下次 spawn engine 自动拾取新二进制(路径不变,无需重启池)。
+
+
+## 2026-12-09 04:15 prefill-passskip payload leader 审核完成:机制审计 PASS,点火暂缓(配额会计否决)
+
+对 research/passskip/train_passskip_cloud.py(417 行)+ prefill-passskip-design.md 的逐行审核:
+
+### 机制核验 PASS 项
+1. **两段式 teacher forcing 部署复刻正确**:段 P 无梯度浅 prefill(config monkey-patch
+   精确对应 HF forward 的 pass 循环)+ cache 手术零填未执行 pass 槽位(24-35/36-47),
+   形状模板取 pass-0(6-17)plen 匹配有 surgery-witness vacuity 门;段 D 全 3-pass
+   answer 前向带梯度,n_cond 按 prefill 采样条件——与部署"prefill 静态 N、decode 全 pass"
+   语义逐点对应。零面是输入条件非梯度路径的处理正确(detached 常数)。
+2. **pass_slot 复用论证成立**:counter mod 2 在 decode 前向内完整重建,prefill 段的
+   触发在 reset 后无残留;pass_slot 0 的梯度由 decode 段 pass-1 firing 承载,无梯度饥饿。
+3. **死亡装载路径已规避**:native streaming loader,无 bnb NF4 直载(depthkv v2 同款
+   事故已在前置修复中规避);JIT expert wcache wipe 在 per-row 循环内(T4 内存纪律)。
+4. **AdamW 而非 Muon 正确**(纯向量参数,Muon 无矩阵可正交化,hillclimb iter-039 教训);
+   ctrlgate init-bias-from 组合契约形状断言在位。
+
+### 设计层风险登记(不阻塞,但判决解读时必须带着)
+- **被治疗的病面严格劣于未病面**:bias 能教 decode"在被稀释的 prompt 上下文下工作",
+  但浅 prefill 的 prompt 从未经 pass-1/2 加工是表征缺陷而非注意力分布缺陷——
+  门控偏置的上限是"学会绕开",不是"补回信息"。判决门槛因此必须是
+  **shallow+N 相对 full-3 的质量保留率**(预注册建议:niah/qa 保持 ≥95%、
+  gsm8k 不降超过 1pp),而不是绝对质量提升;收益账全部在 prefill wall-clock
+  (1.36-2.40× CED-LoRA 区间是上限参照)。
+- 1500 步 × bs2 × 两行独立 batch-1 forward,~12-15s/step → **4.5-6.5h T4**,
+  与 loom v6(5h)同量级。
+
+### 点火裁决:HOLD,不进 12-12 首轮队列
+配额会计:loom v6(~5h)+ depthkv v7 + lla-probe(~0.7h)+ engram 已逼近 21600s/周
+预算;passskip 再加 5h 必然挤占 loom v6 的确认轮(v7 stage-2 触发依赖)。
+**顺序裁决:passskip 排架构车道第三顺位(engram 之后),12-19 配额周点火**;
+若 12-12 周 loom v6 提前完成且余量 ≥5h,watchdog 可顺延补位——但不得与
+loom v6/v7 同周竞争配额。预注册判决规则随本文生效,禁止点火前再改。
