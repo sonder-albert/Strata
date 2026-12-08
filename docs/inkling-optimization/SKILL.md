@@ -11347,3 +11347,20 @@ target 重生数据 ~1.4M 会话),三机制可分拆:
 - 教训登记:kaggle SSE stream 碎片重组方法(`data:` 事件正则+json 逐事件解析)可复用,
   loomstream screen 产物不是垃圾是完整法证源;"kernel.py 明文 grep 验证"对 gzip blob
   无效,必须解码内嵌 payload。
+
+
+## 2026-12-09 02:57 nvfp4 Metal PR 最终验证门通过:PR 全绿待提交(用户指令"开 nvfp4 PR"就绪)
+
+- **lin-sf4-check 复核解码**:eval state 里的 finished_at=2026-12-07 21:44 并非陈腿——
+  `/tmp/sf4check_result.log` 内容实锤:rebased upstream build(209be8e61+cherry-pick)
+  5/5 shapes(M=1/2/4/8/12 × N=129 × K=1152)**全部 PASS bit-exact**,
+  max_abs ≤2.5e-7/max_rel ≤2.7e-4/bad=0。12-09 重投 dropfile 被 orchestrator 按
+  already-ok 正确跳过(幂等语义),无需重跑。
+- **chain3 死等修复**:chain3 watcher 等的是 megakernel A/B 日志(INK_MOE_FUSE 已死刑,
+  该日志永远不会出现)——人工释放(sf4check_fired.marker),92 腿状态核验后结案。
+  教训:链式 watcher 的触发条件必须随判决死亡同步退役,否则会形成永久挂起的僵尸链。
+- **提交就绪状态**:分支 `nvfp4-pr-rebase`(b4cadb30b)已推 origin;upstream/main
+  (3c18849d1)未移动,rebase base 仍是 ancestor;PR body v2 日期勘误已修正。
+  **剩余唯一步骤 = 向 Niko1221/Strata 开 PR**(单 commit,Metal-only,验证二进制为
+  metal CLI 需在 body 注明——已含)。等用户点头后提交,遵循上游 PR 不打扰 maintainer
+  纪律(#7458/#7750 同仓在审)。
