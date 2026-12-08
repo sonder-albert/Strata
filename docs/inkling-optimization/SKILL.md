@@ -11047,3 +11047,32 @@ block 形态推进 pipeline;online draft automaton 在最终 verify 完成前吸
   per-row 结构开销(~4ms/row)交互不明——draft 阶段开始时必须先用 spec-cost-table 拟合
   校正其收益预期,禁止直接引用 7.97×。
 - 行动:无(draft 未启动)。登记防重扫。
+
+
+## 2026-12-08 13:10 sk23 expert kernel 归因突破:occupancy 探针证实寄存器压力链(Epicurus 分析 + leader 判决性测量落地)
+
+**分析交付**(research/sk23-expert-kernel-analysis.md,Epicurus subagent,25min):
+1. sk23 冷读 ~200GB/s 不是未跑满的 DRAM 带宽,是 LUT-decode 字节粒度装载(uchar2/ld16
+   每权重 3-5 条非乘加指令)下的指令/MSHR ceiling——微基准 slimming 只剩 1.2-1.4×,与
+   SF4 mv1 死刑同族,**微结构打磨方向关闭(第七次重复禁令加固)**。
+2. 生产侧真正的问题:M1 decode 有效 ~107GB/s、M8 verify ~40GB/s,离 ceiling 2-5×,
+   WONLY 消融(<5%)证明生产**不是**指令受限——瓶颈是寄存器压力压低的驻留并行度+短
+   kernel 串行链。
+
+**判决性测量落地**(tools/ink_occ_probe.mm,host 零 GPU 成本,M1 Max 实测):
+- `ink_moe_gu_sk23` maxTT=**384**/1024(37.5% 驻留,3×128 线程组)、`ink_moe_dn_sk23`
+  576(56%);`_mm` 变体 gu 384(无线程组内存仍同值——排除 threadgroup memory 为约束,
+  **寄存器是唯一解释**)。
+- §3.3 寄存器压力链**方向证实**:gu 是更胖的累加路径(F=3+mm4 累加器)且驻留更低,
+  与 M8 40GB/s vs M1 107GB/s 反差一致。
+- **重要事实修正**:生产 verify 路径已是 t0+=4/mm≤4 分块(C1 设想的"8→4"早已落地),
+  C1 收窄为"继续降 per-thread 寄存器负载(mm2/重构累加器)";`sk_w13_chunk_mm<F,8>`
+  仅存在于 `_mm` tile 入口,verify 主路径不走它。
+
+**下一步判决链**(GPU 空闲时序):
+1. C2 payload 宽载化 microbench 单变量(ushort/uint 对齐装载替代 uchar2 字节对——
+   注意 j>>2 对齐性已证,microbench 必须纳入生产形状 n_uniq=8-24 防 E=48 并行度水分);
+2. kernel 内 vs 缝隙分离(TPROF/passlog):若 kernel 内已 ~170GB/s,C1-C3 全部降档,
+   重心转串行链融合;
+3. C1 mm2 变体只有在 1/2 之后仍指向寄存器才动手。
+- nano pair/quad、FUSE/MMA/mpp 维持死刑;expert dedup 与本线正交。
