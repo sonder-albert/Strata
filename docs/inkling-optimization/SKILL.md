@@ -11390,3 +11390,13 @@ drafter(arm B/C)训练时建议用 LoopD 式三项损失替换/对照**,这是�
 **draft 矩阵最终排序更新**:LoopMax 机制1(parallel block drafter + final-pass KV 直读)
 > DFlash2-ingestion(基线)> LoopD/Floodgates/LoopSpec/LoopAhead(全部 shallow-loop
 或 pipeline 依赖,REJECT/DEFER 归档,不重开)。
+
+
+## 2026-12-09 03:40 ink_serve pending_queue O(n)→O(1) 修复落地(host 热路径,compile-verified)
+
+- cb-server-v2-design 审计登记的 pending_queue front-erase O(n) 修复:`std::vector` →
+  `std::deque` + `erase(begin())` → `pop_front()`(engine/src/inkling2/ink_serve.h,
+  2 行)。影响面:CB 饱和时每个 admission 少一次全队列 memmove——审计实测 memmove
+  类总量 ~0.2% CPU,此项占其中一部分,属"便宜的卫生修复"非收益项,但零风险零成本。
+- 验证:build tree(engine/build/inkling-mac)target strata-inkling 重编译+链接 PASS——
+  serve_pool 下次 spawn engine 自动拾取新二进制(路径不变,无需重启池)。

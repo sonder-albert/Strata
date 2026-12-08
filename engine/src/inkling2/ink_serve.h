@@ -1420,7 +1420,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         // the other in turn) and no prefill ever completes.
         bool rescued = false;
     };
-    std::vector<PendingReq> pending_queue;
+    std::deque<PendingReq> pending_queue;  // 2026-12-09: was vector — front-erase was O(n) memmove per admission
     static const bool preempt_on = [] {
         const char* e = std::getenv("INK_PREEMPT");
         return !(e && e[0] == '0');
@@ -2188,7 +2188,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
             }
             if (free_s < 0) break;
             PendingReq pr = pending_queue.front();
-            pending_queue.erase(pending_queue.begin());
+            pending_queue.pop_front();  // O(1) with deque
             handle_line(pr.line);
         }
 
