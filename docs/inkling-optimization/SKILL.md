@@ -11251,3 +11251,29 @@ Kaggle 12-12 08:00 刷新前的准入复查:
    预测做无依赖起草 + confident token 延迟剩余循环,手机 NPU 3.30-5.72×。系统层
    面 NPU 调度为主,与 Metal 路径正交;其"中间循环预测作为草稿源"与 LoopMax
    同族,不单独立项。
+
+
+## 2026-12-09 00:20 CED-Loop(2612.07005)精读:对 depthkv v7 的三条设计迁移(一手正文核验)
+
+精读后纠正摘要直觉——CED-Loop 共享的是 **projection 输出(全局 K/V 张量本体)而不仅是
+projection 权重**:全局 Kg/Vg 从 encoder 终态 H 投影一次,跨全部 m 个物理 block × r 次
+迭代复用("Recomputing it per block or per iteration with the same input and weights would be
+mathematically identical but yields no new information"——注意这句的成立前提是输入相同,
+即全局 KV 的源是冻结的 encoder 态而非演化的 decoder 态)。同时**局部 SWA 的 Ks/Vs 是
+逐迭代重算的**(X_p,t 在演化)。这正是 TALA(2611.39694)"全局共享 Base + 逐 stage 低维
+增量"的同构工业实现:
+- **融合设计模板(depthkv v7 直接输入)**:跨 pass 可共享的不是全部 KV,而是"token 级
+  静态匹配分量"(CED-Loop 的全局支路 / TALA 的 embedding Base);逐 pass 必须重算的
+  是"上下文敏感的局部增量"(CED-Loop 的 SWA 支路 / TALA 的 Stage)。Inkling 无
+  encoder 边界,CED-Loop 式 hoisting 的直接对应物不存在——**TALA 的"未经上下文建模的
+  token embedding 作全局 Base"才是 Inkling 可移植形态**,CED-Loop 是其成立边界的证据。
+- **防坍缩配方对照**:CED-Loop 三件套 = per-loop pre-attn RMSNorm(仅 γ 解耦,O(d)
+  参数)+ per-loop 残差标量 α/β(初始 1)+ 跨 block 共享的 loop embedding e_t
+  (attn/MLP 权重严格共享)。Inkling 的对应物是 message-passing block_states 而非显式
+  loop embedding——**loom v6 sidecar/headcar 臂本质就是消息通道**,若 v6 显示消息通道
+  有效而 CED-Loop 三件套更便宜,v7 stage-2 可把"per-pass γ/scaler/embedding"作为
+  零消息传递的对照臂(参数开销极小:rd+2r per block)。
+- **成本账警示**:CED-Loop 明文承认 looping 不减 block-application FLOPs,只压参数
+  存储/权重读取流量;全局 attention 仍 O(n·N²·d) worst-case。对 Inkling decode 的意义:
+  depthkv 的收益必须走 **decode 期 KV 字节/读取**路径(我们 memory-bound),而不是
+  训练 FLOPs——与 TALA 的 12× KV 压缩主张方向一致。
