@@ -10879,3 +10879,33 @@ kernel 5/5 bit-exact、tok/s -1% trunk-only 噪声内、requant 质量 caveat �
   SLC 射程可能触发跨 pass 缓存正反馈;passcache 标定探针形态已证无效勿重复。
 - 微基准工具入库:ink_verify_kernel_bench/ink_sk23_gemv_bench/ink_q8gemv_bench/
   ink_roofline+segprof_probe.py。
+
+
+## 2026-12-08 nvfp4 phase-1/2: GPTQ 管线落地 + strict 基线数字修正(phase1/phase2-progress 文档)
+
+- phase-1 判决:cross-pass cos mean 0.962(L11/L17,剔除构造性相同的 pass-entry tap)
+  > 0.9 → **单 pass 校准足够**;动态范围 absmax/p999≈2.6-2.8 ≪ 50 → nvfp4 groupwise 可行。
+  L17 幅度漂移 p2/p0 median 1.74 记录为 caveat,Hessian 用 pass0+pass2 合并保险。
+- INK_HTAP 语义陷阱(勿再踩):pass 边界 b_cur 被 bank 机制重置为 prelude 输出,
+  pass-entry visit-start tap(v6/v18/v30)逐位相同是构造性必然;真 pass 输出在 tag 4/5/6。
+- GPTQ(LDLQ)正确实现:per-group 边界重分解 Cholesky + 权重单位补偿;
+  真实 wq_du 激活加权误差 naive 0.682% → GPTQ 0.074%(9.19×)。
+- **判决翻转:nvfp4-validation-verdict 的 "baseline strict 0.933" 是错引数字**。
+  同协议实测 sq10 baseline strict=0.60:gsm8k strict 被 boxed 格式噪声(单位/文本混入,
+  ~30/100)主导,不是质量敏感口径。naive/GPTQ/nowo strict 0.66-0.68 全部不低于 baseline,
+  number_acc 0.94-0.96 与 baseline 0.95 持平——**SF4 trunk 量化对 gsm8k 零损伤,
+  "requant 质量不可接受"判决失效**,真正质量门=math500(baseline 0.944,在跑)。
+- 权重身份教训:stock sq10 ≠ run10-step16(trunk attn 差 1.8-6.3%,微调动了 trunk);
+  校准采集用错权重 Hessian 可复用(激活分布对 2% 扰动稳定),但量化必须对生产权重重做。
+- wo_ud naive fallback 无罪(nowo≡full);wo Hessian 捕获降级为完备性工作。
+- 工具入库:quant_hessian_collect/quant_hessian_acc/inkling_sf4_gptq_repack;
+  生产 pack:run10-step16-sf4gptq.strata(134.9MB/token 节省,与 sq10 core 覆盖一致)。
+
+## 2026-12-08 arXiv 扫描(12-05 批次后补)
+
+- LoopD(2612.03418,12-02):looped 自投机新框架——浅层 loop + LoRA 做 diffusion 式
+  并行块起草,token-tree 调度器把起草嵌入深层 verify 同一步(起草不占串行步),
+  Ouro-1.4B 五 bench 最高 5.76× bitwise-identical。与 Floodgates(2611.33896)/LoopDuet
+  同属 draft 阶段 A/B 矩阵候选项;**draft 阶段未启动,仅登记不行动**。
+- CED-Loop(2612.07005,12-04):prefill-decode 解耦场景的 CED+loop 混合架构,
+  单机 M1 Max 推理不适用(PD disaggregation 非本地形态),MONITOR 不投入。
