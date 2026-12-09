@@ -11538,3 +11538,13 @@ H200 口径:外部 DFlash-2 单请求最高 2.37×;**内置 MTP head 零外部�
 HeadStart(2612.06227)登记 draft 参照:probe 预测拒绝位置+条件化打包续写,解决起草-验证串行化。
 LoopTransX/SPIRIT/Bi-SSD 登记 defer/monitor。loom v6 新颖性窗口零威胁。
 详见 research/wave80-scan.md。
+
+## 2026-12-09 12:05 wave80 补扫:Frozen-KV 表达力理论(2612.12433)给 depthkv v7 理论托底
+
+**2612.12433 一手核验**:冻结未上下文化的输入 KV ⇒ 多跳推理可证有害(k-hop 指针追踪至少 k 个 loop vs LT 的 log);
+**先用初始 LT loop 上下文化 cache 再冻结,每个初始 loop 使剩余串行 loop 需求减半**——depthkv v7 的
+"contextualize-then-freeze"形态正是理论上唯一可行的冻结形态,预发射 GO 信心升级;raw-freeze 变体失败已被理论预言。
+跨-pass KV 共享死刑获独立理论支撑(RULER-NIAH=k 跳指针追踪家族),勿重开。
+**2612.12889**:looped 组合泛化失败主因是 syntax inference(操作数定位)非执行——attention 强制对齐操作数即修复;
+规模/CoT/位置编码均不能弥合。若 headattn win,机制叙事获独立任务族支撑。loom v6 新颖性窗口零威胁。
+详见 research/wave80-scan.md §四。

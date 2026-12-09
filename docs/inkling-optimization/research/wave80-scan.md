@@ -60,3 +60,38 @@
 - Atlas3D exl3/fp8 系(12-08 多个)与 mradermacher abliterated GGUF 系:量化/abliteration 生态持续,无新机制;EXL3 路线已在册。
 - Inferact/reload-ci-Inkling-NVFP4-L6E16(12-09):nvfp4 CI 工件——**社区 nvfp4 兴趣旁证**,支持我们 nvfp4 Metal PR 的上游价值。
 - 零命中维持:无第二个 head 级垂直路由/深度轴稀疏工作。
+
+
+## 四、12-08 批次补扫(2026-12-09 12:00 台北,arXiv API 一手核验)
+
+### 1. Frozen-KV 表达力理论(2612.12433)——depthkv v7 的理论托底,预发射判决升级
+
+**论文事实**:looped transformer 每 loop 刷新全部 KV 的成本是 O(Tn²) attention + KV 内存 ×T;
+冻结 KV(FLT)线性化但常掉精度。本文给出表达力边界的精确刻画:
+- LT(不冻结)通过并行跨 loop 上下文更新,匹配同深度非共享 transformer,两 loop 解 parity;
+- **冻结未上下文化的输入 KV** ⇒ T-loop FLT 归约为 T 轮两方通信协议:多层指针追踪至少需要 k 个 loop
+  (LT 只要 ⌈log₂(k+1)⌉),集合不交集需要线性多 loop(LT 只要 2)——**原始 KV 冻结在多跳推理上是可证有害的**;
+- **关键正面结果:先用初始 LT loop 上下文化 cache 再冻结,每多一个初始 loop,剩余 FLT 串行 loop 需求减半**——
+  contextualize-then-freeze 是理论上有保证的形态。
+
+**对管线的意义**:
+1. depthkv v7 的设计形态(前段 loop 全量建 KV,后段冻结复用)正是该论文证明**唯一可行**的冻结形态——
+   预发射判决从"工程试探"升级为"理论托底方向",GO 维持且信心增强;
+2. 反面对照同样明确:**任何"从 token embedding 直接冻结"(零上下文化)变体在多跳任务上理论必死**——
+   v7 臂设计中若存在 raw-freeze 对照臂,其预期失败已被理论预言,失败不构成新信息,成功才是异常;
+3. RULER-NIAH 本质是 k 跳指针追踪家族——这解释了跨-pass KV 共享系死刑(settle 清单)的理论根因,
+   该 settle 获独立理论支撑,勿重开。
+
+### 2. 组合泛化失败归因(2612.12889)——loom/headattn 方向的间接佐证
+
+任务阶梯(prefix scan → 序列化算术树)实验证明:looped 模型训练范围内全部拟合,
+但仅当操作数与操作符距离固定时才能外推;**失败主因是 syntax inference(定位操作数)而非执行**——
+把冻结模型的 attention 强制限制到真实操作数位置即可修复外推(scan 全修复,树在训练深度+1 大部分修复)。
+**对 v6 的解读价值**:内容寻址检索是 looped 模型的能力瓶颈所在——若 headattn 臂 win,
+"跨层实体检索"提供的是模型自身缺失的操作数定位能力,机制叙事获独立任务族支撑。
+本文也含反面事实:更大模型/其他位置编码/CoT/3.5B 预训练 looped 模型**均不能**弥合该差距——
+规模不是解,路由机制才有可能是。
+
+### 3. 零命中维持
+
+12-08 批次无 head 级垂直路由/深度轴稀疏/跨 pass 实体注册表新提交——loom v6 新颖性窗口继续零威胁。
