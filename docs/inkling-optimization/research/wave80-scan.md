@@ -1,0 +1,53 @@
+# wave80 侦察+精读:LoopSeer 首发日收割(2026-12-09,12-07→12-09 窗口)
+
+日期:2026-12-09 · 一手来源:arXiv API + abs/html 全文页逐篇核验 + 本地 checkpoint/engine 直读
+触发:heartbeat 例行补扫(wave79 止于 12-07);12-07 批 arXiv(台北 12-08 09:00 后可见)首次入库。
+
+---
+
+## 一、arXiv 窗口增量(looped transformer 轴,12-07→12-09)
+
+| ID | 标题 | 一手核验 | 处置 |
+|---|---|---|---|
+| 2612.10513 | **LoopSeer: Budgeted Forest Verification for Looped MoE** | abs+html 全文 | **精读,ADOPT**(见§二) |
+| 2612.11533 | LoopMax | 已读(v16) | 维持 SPLIT |
+| 2612.11715 | LoopViM(视觉) | abs | 无关,跳过 |
+| 2612.09152 | LoopHR(图像生成) | abs | 无关,跳过 |
+| 2612.08874 | LoopTransX(移动 NPU 无损加速) | abs | **登记**:检索+中间 loop 预测混合起草 + confident token 延迟剩余 loop;机制面与 LoopMax/selfspec 家族重叠,移动 NPU 语境,优先级低于 LoopSeer;defer 至 draft 阶段参照 |
+| 2612.08211 | SPIRIT(速度驱动在线自适应 layer-skip) | abs | skip-ratio 一阶控制变量思想登记;自投机通用件,非 looped 专属,MONITOR |
+| 2612.05672 | Bi-SSD(verifier-aligned draft subnets,training-free) | abs | MLP channel 级 draft 瘦身思路登记,MONITOR |
+| 2612.06227 | **HeadStart**(verifier-guided parallel drafting) | abs | **draft 期吸收**:解决 DFlash/DSpark 系"起草-验证串行化"——轻量 probe 用 verifier 中间表征预测首个拒绝位置+修正 token,frozen drafter 单 pass 打包产出条件化续写;H200 实测对 DFlash 再 +54pp、DSpark +44pp AR-normalized speedup。进 draft 矩阵设计参照表 |
+| 2612.10981 | Constant-Memory Hybrid Reasoning audit | abs | 非 looped 直接相关,跳过 |
+| 2612.11575 | SamePath(跨 GPU 代际确定性推理) | abs | 工程参考,无关主线 |
+
+**loom v6 新颖性窗口核查:零威胁**——无任何 head 粒度跨层实体检索/深度轴 top-N 新提交。
+
+## 二、LoopSeer(2612.10513)精读——判决 ADOPT(verify 框架层),三项已内部化/两项新增
+
+### 论文事实(全文一手核验)
+
+- 对象就是 **Inkling 2 Mini 家族(两个 checkpoint)**:6 prelude + 12 core(top-8/128 experts)×R passes + 6 coda,attention 与 width-4 ShortConv 交错。
+- **训练免费**;单请求 H200:外部 DFlash-2 起草最高 **2.37×**;**内置 MTP head(零外部权重)>2×**;batched 1.47–2.22×,峰值 1837 tok/s。
+- 三个机制:
+  1. **stage-aligned feature extraction**:drafter 特征层按 prelude/core/coda 分段映射,core 内位置按 pass 保偏移映射(公式 1),换 loop 数 R 不失效——参数无关;
+  2. **lazy global best-first forest**:硬件匹配预算 T 锁定专家带宽上限,槽位按 survival score(路径累计 draft 概率)**跨请求全局分配**;前缀闭包性质 ⇒ 全局 top-(T−B) 排序即最优(Prop.1);**固定预算下验证延迟对 draft 拓扑近似不变**(routing 波动按 O(1/√(L·R)) 自平均)——专家流量吞吐在 width 8 见顶;
+  3. **pass-synchronized path verification**:每个节点沿 root-to-node 链 gather width-4 ShortConv 窗口,**跳过 sibling**;同步逐 pass 验证,Thm.1 因果等价(贪心/目标采样下与 AR 逐位一致)。
+
+### 与 strata 现状对照(直读 engine 源码实测)
+
+1. **ShortConv sibling 污染:我们已经是对的**。`ink_sconv4_tree`(ink_metal_ops.metal:2113)沿 parent_buf 链 p1/p2/p3 回溯 gather,兄弟节点不进入窗口——与 LoopSeer path-only 语义**独立收敛**。此项不构成差距,但 LoopSeer 的 Thm.1 首次给出该设计的形式化正确性背书(此前我们只有 byte-identical 实测)。
+2. **Inkling 的 MTP head 是训练好的官方组件**——build-model/config.json `mtp_config` 直读实证:3 hidden layers、block_size 8、markov_rank 256、target_layer_ids [5,23,41,48]。engine 早已集成(batched MTP #6547/#6578/#6582 等上游提交)。LoopSeer 的 ">2× 零外部权重"数字证明:**该路径的成熟 verify 框架价值高于此前 draft 矩阵的内部评估**——draft 阶段预算分配时 MTP-first 的优先级上调,LoopMax arm A/B/C 预注册需加一条对照:MTP+LoopSeer-式 verify 是 training-free 基线,训练型 drafter 必须显著赢过它才立项。
+3. **新增吸收项 A(stage-aligned 提取公式)**:若未来 R 可变或 drafter 特征层跨配置迁移,按公式 1 分段映射。当前 R=3 固定,登记为设计约束即可。
+4. **新增吸收项 B(全局 survival-score 槽位分配)**:这是 CB server 多槽直接可用的调度升级——预算 T 固定时把 verify 槽从"每请求均分"改为"按路径存活概率全局分配",论文报告 batched 1.47–2.22×。**这是我们的 infra 重构(CB server)阶段应吸收的排名第一的调度思想**。
+5. **新增吸收项 C(宽度-专家流量标定)**:H200 bf16 下 width 8 见顶;**M1 Max + sq10 的专家字节成本结构不同,width-scan 必须本地实测重标定**——登记为 draft/verify 阶段 A/B 实验( harness 已具备 tree M≤32 能力)。
+
+### 判决边界(防止范围蔓延)
+
+- LoopSeer 是 **verify 框架+drafter 无关调度**,不改变"draft 对齐最后"的优先级排序;其调度思想(B)属 infra/CB 范畴可提前吸收,但 MTP/tree-verify 全链实测仍排在架构魔改(loom v6 等)之后。
+- 论文代码未随 v1 发布(html 未见仓库链接);数字为 H200 bf16 口径,**不可外推到 M1 Max sq10**——所有本地结论以实测为准。
+- 与 LoopMax SPLIT 判决不冲突:LoopMax 机制 1(并行块起草)是 drafter 侧,LoopSeer 是 verify/调度侧,两者可组合。
+
+## 三、其余维持
+
+- TALA/MoLT/Floodgates/LoopD 等既有判决无一被本轮新文献推翻。
+- 社区面(HF/GitHub)本轮未扫——上一扫 wave79 止于 12-07,nanoattention/InkSplash 等参照口径不变。

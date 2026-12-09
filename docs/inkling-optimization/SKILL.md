@@ -11519,3 +11519,22 @@ watcher 活着,推上去的也是老链路。已同步:strata-fork 现行 kernel
 screen 已重 arm(pid 97713)。教训归档:**长等待 watcher 一律用事件触发+无限地平线,
 禁止次数/时长预算**;pushdir 快照漂移检查列入点火前审计清单(与 kernel.py blob 解码
 直验同项)。
+
+## 2026-12-09 08:10 wave80 扫描:LoopSeer(2612.10513)精读 ADOPT——Inkling 原生 MTP verify 框架,三项对照两项吸收
+
+**论文**:LoopSeer,Budgeted Forest Verification for Looped MoE,训练免费,对象就是 Inkling 2 Mini 家族。
+H200 口径:外部 DFlash-2 单请求最高 2.37×;**内置 MTP head 零外部权重 >2×**;batched 1.47-2.22× 峰值 1837 tok/s。
+**与 strata 对照(源码直读)**:
+1. ShortConv sibling 污染——我们已经是对的:`ink_sconv4_tree`(ops.metal:2113)沿 parent 链回溯 gather,
+   与 LoopSeer path-only 语义独立收敛;其价值是给出 Thm.1 形式化背书。
+2. **MTP head 是官方训练好组件**(config.json mtp_config:3 层/block 8/markov_rank 256/target [5,23,41,48])——
+   LoopSeer 证明零训练 MTP+成熟 verify 框架可 >2×,**draft 阶段 MTP-first 优先级上调**;
+   LoopMax arm A/B/C 预注册增加对照:训练型 drafter 必须显著赢过 training-free MTP+LoopSeer-式 verify 基线才立项。
+3. 吸收项 A:stage-aligned 特征提取公式(prelude/core/coda 分段,换 R 不失效)——登记为设计约束。
+4. 吸收项 B:**全局 survival-score 槽位分配**——CB server 调度升级首选思想(verify 槽按路径存活概率
+   跨请求全局分配而非均分,batched 1.47-2.22× 的来源),infra 阶段吸收。
+5. 吸收项 C:H200 bf16 width-8 见顶不适用于 M1 Max sq10——verify width scan 必须本地实测重标定。
+**边界**:verify 框架不提前 draft 阶段优先级;论文代码未发布;H200 数字禁外推。
+HeadStart(2612.06227)登记 draft 参照:probe 预测拒绝位置+条件化打包续写,解决起草-验证串行化。
+LoopTransX/SPIRIT/Bi-SSD 登记 defer/monitor。loom v6 新颖性窗口零威胁。
+详见 research/wave80-scan.md。
