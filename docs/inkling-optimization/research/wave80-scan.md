@@ -51,3 +51,12 @@
 
 - TALA/MoLT/Floodgates/LoopD 等既有判决无一被本轮新文献推翻。
 - 社区面(HF/GitHub)本轮未扫——上一扫 wave79 止于 12-07,nanoattention/InkSplash 等参照口径不变。
+
+
+## 三-b、社区面补扫(2026-12-09 08:30,HF API 按 lastModified)
+
+- **sliderforthewin/inkling-2-mini-metal-loop-r6**(12-08 发布,已有一手 README 核验):**首个社区可变深度 LoRA 适配器**——36.8M 参数单 adapter 跨 {3,6,9,12} passes 课程训练,serve 时可按 t=3/6/9/12 导出;val NLL t=3 0.3043 / t=12 0.2919。任务面是 Metal kernel 合成(392 条硬件验证语料),报告 t=3 达其 Metal-4 纪录 80% final-fast、~103 tok/s aggregate(mlx-serve x4 并发口径,非 strata)。
+  **登记**:pass 数可变(τ 变)是社区已走通的服务形态——draft 矩阵中"τ≥4 翻正 spec/τ≤2 关闭"的判据不能假设固定 τ;可变深度训练配方(recurrent-controller + 多深度课程 + 深 loop LoopCD 回蒸浅 loop)进架构车道参照表。注意其训练目标是 kernel 合成窄域,通用域质量未测。
+- Atlas3D exl3/fp8 系(12-08 多个)与 mradermacher abliterated GGUF 系:量化/abliteration 生态持续,无新机制;EXL3 路线已在册。
+- Inferact/reload-ci-Inkling-NVFP4-L6E16(12-09):nvfp4 CI 工件——**社区 nvfp4 兴趣旁证**,支持我们 nvfp4 Metal PR 的上游价值。
+- 零命中维持:无第二个 head 级垂直路由/深度轴稀疏工作。
