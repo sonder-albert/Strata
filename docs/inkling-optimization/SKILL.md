@@ -11597,3 +11597,20 @@ screen `llapush` 已重启(51427),arm 日志确认 12-10 14:56。
   开 dcut 后 geomean 94.8)——verify 宽度动态化第三份独立证据;give-up guard 同录。
 - CB server 输入:统一内存 f32 cartridge 会话缓存(4K 切换 0.3s vs 冷 6.8s,bit-exact;
   注意 token-id bitcast 必须 f32 的坑)。
+
+## 2026-12-10 17:45 — wave82 后续 P1 静态审计结果(TG 档 + spill 数组)
+
+1. **TG-memory 三档对照(Apple7:>16KB→1TG/core,10-14KB→2,≤9.2KB→3)**:
+   - 热点 decode GEMV 系(ink_moe_gu/dn_sk23_mm 非 xstg/mma 变体)无大 TG 数组,落档健康;
+   - **临界件**:`ink_moe_gu/dn_sk23_mma` sW=16.0KB 整——恰在 1TG/core 悬崖边缘
+     (16KB 本身是否触发 cliff 取决于编译器分配的精确值,超 16KB 即 1TG/core);
+     `ink_moe_gu_sk23_mm_xstg` sX=18KB 明确 1TG/core、`ink_moe_gu_sk23_stg` 14.4KB→2TG/core。
+     sf4/mx8/gen mm 变体 sB=8KB 健康(2-3 档)。**mma 变体的 TG 档是 C1 死刑未覆盖的独立因素**——
+     C1 判的是降寄存器,若 mma 路径要做实应先把 sW 砍进 14KB 档再测,而不是重开寄存器轴。
+     但 mma 变体本身不在生产 decode 路径(sk23_mm GEMV 系是),此项登记为"verify/mma 路线重启时的前置约束"。
+   - `ink_unembed_topk_merge` s_key 8KB、mpp prefill sKV 16KB——登记备查,非 decode 热点。
+2. **动态索引 spill 数组审计**:codecs 系 GEMV 的 a0[8]/a1[8] 累加器是编译期常量数组,
+   循环全展开时为静态索引,不构成 mrexodia 日志中的"动态索引落栈" pattern;
+   无 float rl[R]/ptrs[NT] 类声明。**本项免疫,关闭**。
+3. 结论修正:wave82 行动项 3 关闭;行动项 2 降级为"mma/verify 路线重启前置约束"备查,
+   当前生产 decode 路径无 TG 档问题——**decode 主线瓶颈仍按既有判决归字节流,无新开门**。
