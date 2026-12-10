@@ -11581,3 +11581,19 @@ screen `llapush` 已重启(51427),arm 日志确认 12-10 14:56。
 **教训追加**:次数/时长预算 watcher 的死亡点必须对照事件日历计算——"300 次很多"在
 30min cadence × 必然失败重试下只有 6 天,穿越配额周界必死。所有长等待 watcher 审计时
 第一问就是"预算/地平线是否覆盖到事件之后"。
+
+## 2026-12-10 17:10 — wave82:mrexodia/nanoattention M1 Max 工程日志精读(同硬件第一份)
+
+详见 research/wave82-mrexodia-m1max-scan.md。要点:
+- **同硬件(24-core M1 Max Apple7)深度 kernel 日志**:Qwen4 口径 raw decode 35.2→78.2 tok/s
+  (arch 不同严禁直接对比;可比的是硬件 roofline 400GB/s 与微观病因学)。
+- 可迁移事实:Apple7 TG-memory 三档悬崖(≤9.2KB→3TG/core)、register spill 是头号单 kernel
+  杀手(1.2-5.4×,动态索引数组/16 累加器必爆)、1024.0f dequant 偏移陷阱、half 激活在循环层
+  复利爆炸(mean_KL 0.88 vs FP32 0.016——48-pass loop 下任何激活降精度提案直接拒)。
+- **两项零成本免疫审计已做:1024 偏移 pattern 与 simdgroup_barrier 在我们四个 .metal 均零命中。**
+- 新增 P1 审计项(纯静态零 GPU):TG-memory 三档对照 + 动态索引数组——C1 死刑判的是寄存器轴,
+  TG 档与 spill 数组是未覆盖的独立轴。
+- draft 矩阵输入:dflash_dcut 动态截断(无 dcut 时 verify_max=8 真实编码会话反退化 87.8→74.5,
+  开 dcut 后 geomean 94.8)——verify 宽度动态化第三份独立证据;give-up guard 同录。
+- CB server 输入:统一内存 f32 cartridge 会话缓存(4K 切换 0.3s vs 冷 6.8s,bit-exact;
+  注意 token-id bitcast 必须 f32 的坑)。
