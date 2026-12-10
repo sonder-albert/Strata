@@ -11548,3 +11548,16 @@ LoopTransX/SPIRIT/Bi-SSD 登记 defer/monitor。loom v6 新颖性窗口零威胁
 **2612.12889**:looped 组合泛化失败主因是 syntax inference(操作数定位)非执行——attention 强制对齐操作数即修复;
 规模/CoT/位置编码均不能弥合。若 headattn win,机制叙事获独立任务族支撑。loom v6 新颖性窗口零威胁。
 详见 research/wave80-scan.md §四。
+
+## 2026-12-10 12:55 — wave81 扫描(12-09 arXiv 批次):LoopDAS 关闭 / LoopDistill ADOPT / HiDraft ADOPT
+
+详见 research/wave81-scan.md。三条判决:
+1. **LoopDAS(2612.15005)CLOSE-BY-PHYSICS**:activation sparsity 砍 FLOPs 不砍权重字节流,
+   我们 M=1 GEMV decode 是字节 bound 非 compute bound;动态稀疏 pattern 无法 packed layout,
+   gather 读与 dense 流读同字节成本(与 LUT dequant gather 死刑同构)。batch-bound 形态出现时登记重估。
+2. **LoopDistill(2612.12385)ADOPT 进训练配方**:depth-specific supervision 解决中间 pass readout
+   无教师信号的结构问题,是 loom v6/depthkv v7 蒸馏阶段的直接输入;阶段归属训练系不进 12-12 点火序列。
+3. **HiDraft(2612.14420)ADOPT 进 draft 矩阵**:training-free lossless,DFlash2 加速 2.82×→4.04×
+   (直接点名我们在用的 drafter);target attention 选页+verify 期异步 fetch 与统一内存形态天然契合;
+   与 LoopSeer 的 verify 调度正交可叠加。draft 阶段未开,仅登记。
+loom v6 新颖性窗口零威胁(连续第三个批次)。
