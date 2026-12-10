@@ -11561,3 +11561,23 @@ LoopTransX/SPIRIT/Bi-SSD 登记 defer/monitor。loom v6 新颖性窗口零威胁
    (直接点名我们在用的 drafter);target attention 选页+verify 期异步 fetch 与统一内存形态天然契合;
    与 LoopSeer 的 verify 调度正交可叠加。draft 阶段未开,仅登记。
 loom v6 新颖性窗口零威胁(连续第三个批次)。
+
+## 2026-12-10 15:00 — lla-probe 点火链断裂拦截(watchdog v1 将在配额刷新前 24h 自杀)+ v2 修复
+
+**故障**:lla watchdog v1 是"按次数预算重试"(seq 1 300、quota 错误 30min/次)——它把
+必然失败的 quota 错误当可重试事件,每 30 分钟烧一次 attempt。12-10 14:31 已到 attempt 175,
+按速率 **12-11 ~08:30 耗尽 300 次 "gave up" 退出——恰在 12-12 08:00 配额刷新前 24 小时死亡**,
+lla-probe 会无声缺席点火编队。与 engram v2 固定地平线死亡同型故障(设计错误:
+对日历门控事件用次数预算的 watcher)。
+
+**修复**:v2 quota-window 门控(与 loom v6/depthkv v7/engram v3 同构:used<6000 或
+UTC mmdd≥1212 且 <20000)+ 无限地平线 + 槽位冲突 15min 退避 + quota 耗尽退回外环等待。
+screen `llapush` 已重启(51427),arm 日志确认 12-10 14:56。
+
+**审计结论更新**:四条点火链现在全部 quota-window 同构——loom v6/depthkv v7/engram v3/lla v2,
+12-12 点火无已知编排层缺口。剩余风险仅在 kernel 运行时本身(weights load/内存/D0 probe),
+点火后 10-15min 死亡点检查不变。
+
+**教训追加**:次数/时长预算 watcher 的死亡点必须对照事件日历计算——"300 次很多"在
+30min cadence × 必然失败重试下只有 6 天,穿越配额周界必死。所有长等待 watcher 审计时
+第一问就是"预算/地平线是否覆盖到事件之后"。
