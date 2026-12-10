@@ -11614,3 +11614,22 @@ screen `llapush` 已重启(51427),arm 日志确认 12-10 14:56。
    无 float rl[R]/ptrs[NT] 类声明。**本项免疫,关闭**。
 3. 结论修正:wave82 行动项 3 关闭;行动项 2 降级为"mma/verify 路线重启前置约束"备查,
    当前生产 decode 路径无 TG 档问题——**decode 主线瓶颈仍按既有判决归字节流,无新开门**。
+
+## 2026-12-11 00:35 — wave81 补遗:MixLoop(2612.15467,12-09 批次漏网,摘要一手核验)
+
+**论文**:mixed-depth serving of LoopLMs——深度特化的 low-rank adapters(每个目标总 recurrence
+深度独立训一套,共享 recurrent backbone)+ loop-level 调度 + depth-aware 内存管理;
+理论给出 depth-specific adaptation 在固定深度降 cross-entropy 的充分条件;
+吞吐最高 2.36×(异构 compute budget 混合 serving,摘要口径)。
+
+**判决:ADOPT 登记进 passskip/可变深度参照表,三条直接输入:**
+1. **"每个深度独立训 adapter"正是我们 passskip 预注册里质量门的最强外部队形**——他们证明该
+   路线在异构 budget serving 下吞吐占优,反向印证训练-free pass 削减死刑(混合深度只有靠
+   训练对齐才有意义,与我们 bare1pass 0%/cos-gap 0.725 一致)。
+2. **looped 社区 r6 适配器({3,6,9,12} passes 课程训练)与此同构**——MixLoop 给了理论支撑
+   (充分条件存在)和系统侧参照(loop-level 调度/d depth-aware 内存),draft 矩阵"τ 可变"
+   判据获第二份独立证据。
+3. serving 形态前瞻:若将来 CB server 要服务异构预算请求,mixed-depth 是天然的
+   batching 维度;当前 M=1 单机形态无直接落地项,登记不开工。
+**边界**:摘要未提模型规模/具体 adapter rank/训练成本;精读候选(passskip 点火前若时间允许)。
+loom v6 新颖性窗口无冲突(headattn 是跨 head 通信不是深度适配,机制正交)。
