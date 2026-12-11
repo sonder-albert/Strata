@@ -11699,3 +11699,10 @@ depthkv v7 在 loom v6 之后点火,开局即面对 loom 占住两个并发槽�
 **操作教训(追加)**:同类 watcher 修复必须横向审计所有兄弟链——lla v1 修复时只修了 lla 自己,
 loom/dkv 的同构缺陷在点火前夜才被发现;这类缺陷的检查器一句话:grep 'gave up' push_watchdog*.sh
 命中即嫌疑人。
+
+## 2026-12-11 22:30 — 点火前夜内核构建预检全绿(loom/dkv/lla 三链)
+
+三条链 build_*.py 点火时重建路径全部可执行:loom v6 65KB/dkv v7 54KB/lla 50KB kernel.py
+重建成功;loom 重建产物与已提交版逐行 diff 仅 gzip 头部时间戳差异,**gunzip 后 6/6 内嵌
+payload 字节一致、零解码失败**——snapshot-drift 规则在点火前夜闭环验证,明早重建推送
+不会出现载荷漂移。注意:此后凡修改 payload/*.py 都自动进入下次重建,无需手工同步 kernel.py。
