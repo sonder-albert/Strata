@@ -11633,3 +11633,20 @@ screen `llapush` 已重启(51427),arm 日志确认 12-10 14:56。
    batching 维度;当前 M=1 单机形态无直接落地项,登记不开工。
 **边界**:摘要未提模型规模/具体 adapter rank/训练成本;精读候选(passskip 点火前若时间允许)。
 loom v6 新颖性窗口无冲突(headattn 是跨 head 通信不是深度适配,机制正交)。
+
+## 2026-12-11 12:45 — wave83 扫描(12-10 arXiv 批次):LoopExit/TwoHops ADOPT,loom v6 第四批次零威胁
+
+详见 research/wave83-scan.md。判决:
+1. **LoopExit(2612.17080)ADOPT 登记 prefill 参照**:prefill 中途退出+midpoint KV 共享,
+   decode 保留全 R rounds——与我们 decode 期跨-pass KV 共享死刑不冲突反而互相印证
+   (训练对齐拓扑重构是唯一合法出口的又一实例);retrofit 仅 2-10% token;128K TTFT 1.92-1.98×。
+   登记为长上下文形态的 retrofit 候选,当前 4-8K 形态不立项。
+2. **When Do Two Hops Suffice(2612.15632)ADOPT 进训练配方——本批最重要**:
+   深推崩溃精确机制=waiting-state drift(未执行操作跨 loop 漂移被污染),Wait-CS 自监督目标
+   ≤2-hop 监督外推 1024×(合成域口径)。**passskip 12-19 点火前必须精读**评估并入损失;
+   loom v6 v7 stage-2 预注册增补考虑:新通道训练的 waiting-state 一致性正则;
+   ρ<1 read-tolerance 阈值可作为 v6 收割探针的解读框架。
+3. **Thinking is Talking(2612.16395)MONITOR**:实例间 latent 通信非跨 head,机制划界登记。
+4. **OPQSpec(2612.16478)ADOPT-methodology**:draft 量化双轴评估(acceptance×cost)三件套
+   打分函数可移植;**drafter 量化不在 trunk 量化死刑范围**,draft 阶段合法优化轴。
+loom v6 新颖性窗口连续第四批次零威胁(12-10 三件 looped 全机制正交)。
