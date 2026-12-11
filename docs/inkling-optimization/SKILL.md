@@ -11685,3 +11685,17 @@ prefill-passskip-design.md 增补附录:浅 prefill 跳过段 = Two Hops 框架�
 主实验(gate bias only)不变,**质量门不达标且失败归因显示漂移特征时** Wait-CS denoising
 一致性臂才升级为第一修补方向(判据已预登记,防配方膨胀);lla-probe 收割时可用
 ρ<1 read-tolerance 框架提前零成本初判。附录已随设计文档 cp 入 research/ 并 push。
+
+## 2026-12-11 21:20 — loom v6/depthkv v7 push watchdog 无限地平线修复(点火前夜拦截)
+
+**缺陷**:loom v6 与 depthkv v7 的 push 内循环均为 24 次有界预算(撞 quota/槽位 ~15min×24≈6h)。
+depthkv v7 在 loom v6 之后点火,开局即面对 loom 占住两个并发槽的 ~5h 必然 "Maximum batch GPU session"
+竞争——预算耗尽即 exit 2 永久退出,depthkv 链可能永远点不着火。与 engram v2/lla v1 同类
+(日历门控事件配固定重试预算=设计错误,预算死亡点必穿越事件窗口)。
+**修复**:两条链内循环镜像 lla v2 模式——"Maximum batch GPU session" 15min 无限重试;
+纯 quota 错误退回外层配额等待;网络错误 5min 重试。loom v6 附带修正:原 "session|quota"
+混合分支使 quota 语义永远无法触发退回外环,已拆分为独立分支。screen loomv6push/dkvv7push
+已用修复后脚本重启(armed 状态未消耗任何尝试,重启零损失)。lla v2 与 engram v3 已审计无需修改。
+**操作教训(追加)**:同类 watcher 修复必须横向审计所有兄弟链——lla v1 修复时只修了 lla 自己,
+loom/dkv 的同构缺陷在点火前夜才被发现;这类缺陷的检查器一句话:grep 'gave up' push_watchdog*.sh
+命中即嫌疑人。
