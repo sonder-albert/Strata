@@ -31,7 +31,7 @@ namespace {
 using namespace strata::inkling2;
 using namespace strata::quant::sk;
 
-// Decode any Section 1 trunk/DSpark tensor format (F32, BF16, F16, Q8_ROW, S2_K..S8_K) into FP32
+// Decode any Section 1 trunk/DSpark tensor format (F32, BF16, BF16X, F16, Q8_ROW, S2_K..S8_K) into FP32
 std::vector<float> decode_section1_tensor(const uint8_t* sec1, const TInfo& ti) {
     const size_t n = static_cast<size_t>(ti.numel());
     std::vector<float> out(n, 0.0f);
@@ -39,6 +39,12 @@ std::vector<float> decode_section1_tensor(const uint8_t* sec1, const TInfo& ti) 
     if (ti.fmt == F_F32) {
         std::memcpy(out.data(), src, n * sizeof(float));
     } else if (ti.fmt == F_BF16) {
+        const uint16_t* p = reinterpret_cast<const uint16_t*>(src);
+        for (size_t i = 0; i < n; ++i) out[i] = bf16_to_f32(p[i]);
+    } else if (ti.fmt == F_BF16X) {
+        // Same bf16 payload layout as F_BF16 (the X tag only constrains GPU kernel
+        // selection for exact-order bit-identity); host decode is the same exact
+        // widening bf16 -> f32.
         const uint16_t* p = reinterpret_cast<const uint16_t*>(src);
         for (size_t i = 0; i < n; ++i) out[i] = bf16_to_f32(p[i]);
     } else if (ti.fmt == F_F16) {
@@ -1096,8 +1102,10 @@ public:
             for (int i = 0; i < B; ++i) {
                 for (int hh = 0; hh < H; ++hh) rms_norm_f32(q.data() + (i * H + hh) * hd, qnw, q.data() + (i * H + hh) * hd, hd, dspark_cfg_.rms_eps);
                 for (int kh = 0; kh < KV; ++kh) rms_norm_f32(kd.data() + (i * KV + kh) * hd, knw, kd.data() + (i * KV + kh) * hd, hd, dspark_cfg_.rms_eps);
-                apply_half_rope_vec(q.data() + i * q_dim, H, hd, anchor_pos + i, dspark_cfg_.rope_theta);
-                apply_half_rope_vec(kd.data() + i * kv_dim, KV, hd, anchor_pos + i, dspark_cfg_.rope_theta);
+                // INK_DSPARK_ROPE_PLUS1: same experiment switch as the Metal runner (vendor convention).
+                static const int dsp_bias = std::getenv("INK_DSPARK_ROPE_PLUS1") ? 1 : 0;
+                apply_half_rope_vec(q.data() + i * q_dim, H, hd, anchor_pos + dsp_bias + i, dspark_cfg_.rope_theta);
+                apply_half_rope_vec(kd.data() + i * kv_dim, KV, hd, anchor_pos + dsp_bias + i, dspark_cfg_.rope_theta);
             }
 
             const int c0 = dspark_cfg_.is_swa[il] ? std::max(0, anchor_pos - dspark_cfg_.swa_win + 1) : 0;
@@ -1327,6 +1335,9 @@ private:
         const size_t cols = static_cast<size_t>(pk.info.cols());
         const uint8_t* base = pk.bytes.data();
         if (pk.info.fmt == F_BF16) {
+            const uint16_t* p = reinterpret_cast<const uint16_t*>(base) + static_cast<size_t>(row) * cols;
+            for (size_t c = 0; c < cols; ++c) dst[c] = bf16_to_f32(p[c]);
+        } else if (pk.info.fmt == F_BF16X) {
             const uint16_t* p = reinterpret_cast<const uint16_t*>(base) + static_cast<size_t>(row) * cols;
             for (size_t c = 0; c < cols; ++c) dst[c] = bf16_to_f32(p[c]);
         } else if (pk.info.fmt == F_F32) {

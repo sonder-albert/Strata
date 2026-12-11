@@ -46,6 +46,14 @@ enum InkFmt : int32_t {
     FMT_F32   = 101,
     FMT_BF16  = 102,
     FMT_F16   = 103,
+    FMT_BF16X = 104,  // BF16 payload (same layout as FMT_BF16) that MUST be read by
+                      // exact-order BF16W kernels: widening bf16->f32 is exact, so the
+                      // kernels replicate the F32 kernels' lane assignment and reduction
+                      // order bit-for-bit. Used for SQ10 tensors that were originally BF16
+                      // in the checkpoint but widened to F32 at transcode time
+                      // (controllers.*, mlp.gate.weight). Never dispatch this format to the
+                      // tuned ink_linear_bf16_mv1/mm8/mm family: their accumulation order
+                      // differs from the F32 reference and would break bit-identity.
 };
 
 inline bool gguf_type_has_metal_kernel(uint32_t t) noexcept {
@@ -62,6 +70,7 @@ inline bool gguf_type_has_metal_kernel(uint32_t t) noexcept {
 inline int fmt_from_name(const std::string& s) {
     if (s == "F32" || s == "float32") return FMT_F32;
     if (s == "BF16" || s == "bfloat16") return FMT_BF16;
+    if (s == "BF16X") return FMT_BF16X;
     if (s == "F16" || s == "float16") return FMT_F16;
     if (s == "Q8_ROW") return FMT_Q8ROW;
     if (s == "S1_25" || s == "S1.25") return FMT_S1_25;
@@ -94,6 +103,7 @@ inline const char* fmt_name(int fmt) {
         case FMT_Q8ROW: return "Q8_ROW";
         case FMT_F32:   return "F32";
         case FMT_BF16:  return "BF16";
+        case FMT_BF16X: return "BF16X";
         case FMT_F16:   return "F16";
         default:        return "?";
     }
@@ -128,6 +138,13 @@ struct InkCfg {
     int core_start = 6;
     int core_end = 18;
     int num_passes = 3;
+    // Allocation-time loop-pass ceiling. The model is trained with num_passes,
+    // but INK_PASSES / INK_MAX_PASSES may run MORE loop iterations than trained
+    // (FP-Solve-style edited-KV experiments, arXiv-quality pass-count probes).
+    // Every per-visit allocation (KV, ShortConv pools, snapshots, checkpoint
+    // state) must be sized for alloc_passes, not num_passes, or the extra core
+    // visits index past the end of the per-visit arrays.
+    int alloc_passes = 3;
     int gate_rank = 64;
     int sconv_k = 4;
     int eos_id = 200006;
@@ -156,16 +173,37 @@ struct InkCfg {
 
     int phys_for_visit(int v) const {
         const int clen = core_end - core_start;
+        const int ap = alloc_passes > num_passes ? alloc_passes : num_passes;
         if (v < core_start) return v;
-        if (v < core_start + num_passes * clen) return core_start + ((v - core_start) % clen);
-        return core_end + (v - core_start - num_passes * clen);
+        if (v < core_start + ap * clen) return core_start + ((v - core_start) % clen);
+        return core_end + (v - core_start - ap * clen);
     }
     int pass_for_visit(int v) const {
         const int clen = core_end - core_start;
-        if (v < core_start || v >= core_start + num_passes * clen) return 0;
+        const int ap = alloc_passes > num_passes ? alloc_passes : num_passes;
+        if (v < core_start || v >= core_start + ap * clen) return 0;
         return (v - core_start) / clen;
     }
 };
+
+// Raise alloc_passes/n_visits when an env override asks for more loop passes
+// than the checkpoint was trained with. INK_PASSES is the per-run override;
+// INK_MAX_PASSES only widens the allocation ceiling. Both are clamped to 16
+// as a sanity bound. Costs: +12 core visits per extra pass (KV + ShortConv),
+// which fp8 KV (--kv fp8) roughly halves back.
+inline void ink_apply_pass_overrides(InkCfg& c) {
+    int want = c.num_passes;
+    if (const char* e = std::getenv("INK_PASSES")) {
+        const int v = std::atoi(e);
+        if (v >= 1 && v <= 16) want = v > want ? v : want;
+    }
+    if (const char* e = std::getenv("INK_MAX_PASSES")) {
+        const int v = std::atoi(e);
+        if (v >= 1 && v <= 16) want = v > want ? v : want;
+    }
+    c.alloc_passes = want;
+    c.n_visits = c.core_start + want * (c.core_end - c.core_start) + (c.n_phys - c.core_end);
+}
 
 struct InkManifest {
     InkCfg c;
@@ -174,6 +212,9 @@ struct InkManifest {
     std::string tokenizer_json;
     std::unordered_map<std::string, InkTensorInfo> T;
     std::unordered_map<std::string, InkTensorInfo> D;  // dspark tensors
+    // vocab_shortlist (additive manifest key of the vocab-shortlist repack): original token ids
+    // in cropped-unembed row order. Empty on non-repacked files. Resolution: ink_vsl.h.
+    std::vector<int32_t> vocab_shortlist;
 
     bool has(const std::string& n) const { return T.count(n) > 0; }
     const InkTensorInfo& get(const std::string& n) const {
@@ -218,6 +259,16 @@ struct InkAttnArgs {
 };
 static_assert(sizeof(InkAttnArgs) == 32, "InkAttnArgs must be 32 B");
 
+// INK_ZSLOOM loom-zeroshot probe injection params — layout must match ink_metal_ops.metal.
+struct InkZsloomArgs {
+    int32_t pass_idx;
+    int32_t ll;          // current loop-core layer (1..11 injects; 0 is never dispatched)
+    int32_t mode;        // 1 identity, 2 scalar, 3 rmsnorm
+    int32_t pick;        // 0 middle head 12, 1 deterministic-uniform per (pos, pass, ll, hq)
+    float alpha;         // already mode-adjusted host-side (identity == 1.0)
+};
+static_assert(sizeof(InkZsloomArgs) == 20, "InkZsloomArgs must be 20 B");
+
 // Parse Section 0 JSON of Inkling-2-Mini .strata v1.1
 inline bool parse_ink_manifest(const std::string& json_text, InkManifest& m, std::string& err) {
     try {
@@ -225,6 +276,10 @@ inline bool parse_ink_manifest(const std::string& json_text, InkManifest& m, std
         if (const auto* b = root.get("build")) m.build = b->str();
         if (const auto* ct = root.get("chat_template")) m.chat_template = ct->str();
         if (const auto* tj = root.get("tokenizer_json")) m.tokenizer_json = tj->str();
+        if (const auto* vsl = root.get("vocab_shortlist"); vsl && vsl->t == hy4::JVal::Arr) {
+            m.vocab_shortlist.reserve(vsl->a.size());
+            for (const auto& x : vsl->a) m.vocab_shortlist.push_back((int32_t)x.i());
+        }
 
         const hy4::JVal& cfg = root.at("config");
         const hy4::JVal& tc = cfg.at("text_config");
@@ -267,7 +322,7 @@ inline bool parse_ink_manifest(const std::string& json_text, InkManifest& m, std
             c.num_passes = (int)lc->at("num_passes").i();
             c.gate_rank = (int)lc->at("gate_rank").i();
         }
-        c.n_visits = c.core_start + c.num_passes * (c.core_end - c.core_start) + (c.n_phys - c.core_end);
+        ink_apply_pass_overrides(c);
 
         if (const auto* mc = cfg.get("mtp_config")) {
             c.dspark_layers = (int)mc->at("num_hidden_layers").i();
@@ -583,6 +638,7 @@ struct InkMetalModel {
         man.build = mf.m.build;
         man.chat_template = mf.m.chat_template;
         man.tokenizer_json = mf.m.tokenizer_json;
+        man.vocab_shortlist = mf.m.vocab_shortlist;
         const auto& sc = mf.m.c;
         InkCfg& c = man.c;
         c.n_phys = sc.n_phys;
@@ -618,6 +674,7 @@ struct InkMetalModel {
         c.route_scale = sc.route_scale;
         c.is_swa.assign(c.n_phys, 0);
         for (int i = 0; i < c.n_phys && i < (int)sc.is_swa.size(); ++i) c.is_swa[i] = sc.is_swa[i] ? 1 : 0;
+        ink_apply_pass_overrides(c);
 
         c.has_dspark = mf.m.dspark.present && !mf.m.dspark_tensors.empty();
         c.dspark_layers = mf.m.dspark.n_layers;

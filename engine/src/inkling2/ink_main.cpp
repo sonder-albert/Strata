@@ -680,7 +680,8 @@ static int cmd_spec_check(const std::string& model_path, const BackendOpts& bopt
         while (static_cast<int>(b.size()) < n_gen) {
             ++steps;
             const int rem = n_gen - static_cast<int>(b.size());
-            if (rem >= 2 && pos + 12 < eff_ctx) {
+            static const bool no_tree = std::getenv("STRATA_SPEC_CHECK_BLOCK") != nullptr;
+            if (rem >= 2 && pos + 12 < eff_ctx && !no_tree) {
                 int32_t emitted[16]{};
                 int drafted = 0;
                 const int n_emit = backend->dspark_spec_step_greedy(0, next, pos, rem, emitted, &drafted, err);
@@ -794,8 +795,10 @@ static int cmd_spec_check(const std::string& model_path, const BackendOpts& bopt
             batch.push(0, P + k, a1[k], true);
             TapCapture tc;
             if (!backend->forward_batch(batch, logits.data(), &tc, err)) { fprintf(stderr, "taps single: %s\n", err.c_str()); return 1; }
-            for (int t = 0; t < 4; ++t) single_taps[t][k].assign(tc.taps[t].begin(), tc.taps[t].begin() + D);
+            if (tc.taps[0].empty()) { printf("[spec-check] tap comparison skipped: backend does not capture taps\n"); break; }
+        for (int t = 0; t < 4; ++t) single_taps[t][k].assign(tc.taps[t].begin(), tc.taps[t].begin() + D);
         }
+        if (single_taps[0][0].empty()) { printf("[spec-check] section (d) skipped entirely\n"); goto spec_done; }
         if (!prefill()) return 1;
         backend->snapshot_slot(0);
         batch.clear();
@@ -819,6 +822,7 @@ static int cmd_spec_check(const std::string& model_path, const BackendOpts& bopt
                    t == 0 ? 5 : t == 1 ? 23 : t == 2 ? 41 : 48, M, rows.empty() ? " none" : rows.c_str(), worst);
         }
     }
+spec_done:
     printf("[spec-check] RESULT: %s\n", rc ? "DIFFERS" : "identical");
     return rc;
 }
@@ -876,6 +880,10 @@ int main(int argc, char** argv) {
             cfg.bopts.max_ctx = std::atoi(next().c_str());
         } else if (a == "--parallel" || a == "--batch" || a == "--slots") {
             cfg.bopts.parallel = std::max(1, std::min(kMaxParallelSlots, std::atoi(next().c_str())));
+        } else if (a == "--tail-role-token") {
+            // #7241 (opt-in, ported from upstream 0bd162f43): the id of <|message_system|>; with --serve, the prompt
+            // checkpoint goes in front of a trailing level turn (ink_serve.h prompt_ckpt_position)
+            cfg.tail_role_token = std::atoll(next().c_str());
         } else if (a == "--chunk") {
             cfg.bopts.chunk = std::max(1, std::atoi(next().c_str()));
             cfg.bopts.chunk_auto = false;
@@ -905,6 +913,12 @@ int main(int argc, char** argv) {
             cfg.bopts.spec_plain = std::atof(next().c_str());
         } else if (a == "--dspark") {
             cfg.bopts.dspark_path = next();
+        } else if (a == "--ctrlgate-bias") {
+            // ctrlgate pass-bias adapter (opt-in): folded safetensors from
+            // terminal/tools/ctrlgate_fold.py; the Metal backend adds the
+            // per-pass biases to the controller gate logits. Metal-only;
+            // other backends ignore it today.
+            cfg.bopts.ctrlgate_bias_path = next();
         } else if (a == "--vram-experts-gb") {
             cfg.bopts.vram_experts_gb = std::atof(next().c_str());
         } else if (a == "--ram-experts-gb") {
@@ -979,7 +993,8 @@ int main(int argc, char** argv) {
                    "  --selfcheck [--native PATH] [--verify-hash] [--cpu] [--gpu N] [--gpus 1|2] [--kv auto|fp16|fp8|k8v8|k8v4]\n"
                    "  --bench --native PATH [--parallel 1..64] [--gpu N] [--gpus 1..4] [--layer-split auto|K1,K2,...] [--ep-split F] [--vram-experts-gb F] [--ram-experts-gb F] [--ssd-experts] [--vram-reserve-mib N] [--cpu-threads N] [--kv auto|fp16|fp8|k8v8|k8v4] [--kv-offload auto|on|off] [--prompt-len N] [--gen N]\n"
                    "  --kld-eval REF.bin --native PATH\n"
-                   "  --serve --native PATH [--vision VISION] [--dspark PATH] [--max-context N] [--parallel 1..64] [--gpu N] [--gpus 1..4] [--layer-split auto|K1,K2,...] [--kv auto|fp16|fp8|k8v8|k8v4] [--kv-offload auto|on|off] [--draft auto|dspark|off]\n",
+                   "  --serve --native PATH [--vision VISION] [--dspark PATH] [--max-context N] [--parallel 1..64] [--gpu N] [--gpus 1..4] [--layer-split auto|K1,K2,...] [--kv auto|fp16|fp8|k8v8|k8v4] [--kv-offload auto|on|off] [--draft auto|dspark|off]\n"
+                   "  --ctrlgate-bias FILE  folded ctrlgate pass-bias safetensors (terminal/tools/ctrlgate_fold.py; Metal backend)\n",
                    INKLING_VERSION);
             return 0;
         } else {

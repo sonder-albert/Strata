@@ -40,6 +40,7 @@ struct BackendOpts {
     bool spec_adapt = false;     // --draft-adapt: per request, drafting goes off for 40 steps when its measured gain falls below 0.93 (all backends, see ink_serve.h)
     std::string dspark_path;     // optional external mtp.safetensors or dspark-*.gguf
     std::string vision_path;
+    std::string ctrlgate_bias_path; // --ctrlgate-bias: folded pass-bias safetensors (ctrlgate_fold.py); Metal backend only, opt-in
 };
 
 struct BackendStats {
@@ -53,6 +54,12 @@ struct BackendStats {
     KvDtype kv_dtype = KvDtype::FP16;
     uint64_t expert_selections = 0;   // routed experts counted on the batched path (decode), 0 when the backend does not count
     uint64_t expert_misses = 0;       // of those, the ones not in the card
+    // LoopSpec-style early-exit counters (INK_EE): single-row decode forwards that skipped the remaining
+    // passes vs the total early-exit-eligible forwards, and how many loop passes were actually executed.
+    // ee_passes_run / ee_total is the mean pass count per eligible token; 0 when the backend has no early exit.
+    uint64_t ee_fired = 0;
+    uint64_t ee_total = 0;
+    uint64_t ee_passes_run = 0;
 };
 
 // Candidate rows of forward_batch_cand: row r (in the order of the wanted-logits rows) holds `k` = min(kInkCandidates, vocab)
@@ -79,8 +86,21 @@ public:
     virtual bool last_failure_is_kv_growth() const { return false; }
     virtual int kv_capacity_tokens() const { return 0; }
 
+    // Many prompts queued at once (a burst of simultaneous users): the serve loop splits its per-step token budget over
+    // every prefilling slot, which leaves a few tokens per slot, and a backend that runs one forward per slot pays its
+    // whole fixed cost (every layer's weights read once) for each of those few tokens.  A backend returns N > 0 here to
+    // have the loop serve fewer slots per step, oldest first, with at least N prompt tokens each (0 = the budget is
+    // split over all of them, as before).  Ported from upstream e473dc980 (was CUDA-only there).
+    virtual int min_prefill_tokens_per_slot() const noexcept { return 0; }
+
     // Load Section 1 trunk + DSpark + 3x loop-weighted Section 4 experts into device/host memory
     virtual bool init(const InkModelFile& model, const BackendOpts& opts, std::string& err) = 0;
+
+    // vocab-shortlist mode (ink_vsl.h): true when the backend computes its unembed in the cropped
+    // space and returns crop-width logits rows under INK_VOCAB_SHORTLIST=1. Backends that always
+    // produce full-width rows (CPU) must NOT claim it: the serve loop hard-errors the combination
+    // instead of corrupting crop-sized host buffers.
+    virtual bool supports_vocab_shortlist() const noexcept { return false; }
 
     // Slot lifecycle (0 <= slot < opts.parallel)
     virtual bool alloc_slot(int slot, int max_ctx, KvDtype kv_dtype, std::string& err) = 0;
@@ -112,8 +132,33 @@ public:
         return false;
     }
 
+    // Cross-slot prefix cache primitives (CB-server cut 4): export the prompt-checkpoint state
+    // at seq_len into a heap-owned blob that outlives the slot, and import it into a fresh
+    // (just reset) slot. The blob carries whatever generation overwrites: SWA rings, ShortConv
+    // histories, DSpark state. Global KV at positions < seq_len is read-only for a given token
+    // prefix, so the importer re-runs nothing; the serve layer guarantees the same tokens.
+    // The handle is opaque to the serve loop; the backend decides the serialization.
+    virtual bool export_prompt_state(int slot, int seq_len, std::vector<uint8_t>& out) {
+        (void)slot; (void)seq_len; (void)out;
+        return false;
+    }
+    virtual bool import_prompt_state(int slot, int seq_len, const std::vector<uint8_t>& blob) {
+        (void)slot; (void)seq_len; (void)blob;
+        return false;
+    }
+    // Bytes an export at seq_len will occupy (0 when unsupported) - the cache budget uses it.
+    virtual size_t prompt_state_bytes(int seq_len) const {
+        (void)seq_len;
+        return 0;
+    }
+
     // Returns true when the on-device DSpark drafter is initialized and ready to serve drafts (#6633).
     virtual bool dspark_ready() const { return false; }
+
+    // The serve loop tells the backend where a request's prompt ends (called once per request after reset_slot, before
+    // the first prefill batch). A drafter that keeps a sliding window of the context (DFlash 2) can skip the prompt rows
+    // older than its window; default: ignored. Ported from upstream 28666d64d.
+    virtual void hint_prompt_len(int slot, int prompt_len) { (void)slot; (void)prompt_len; }
 
     // Batched 48-visit forward across 1..64 active slots!
     // logits_out: [batch.count_logits(), vocab_unpadded] FP32 (already softcapped by 30*tanh(z/30) and sliced to 200058).
@@ -136,6 +181,17 @@ public:
         return false;
     }
 
+    // Greedy-only extreme of the candidate rows: only the argmax id per wanted row comes back, the unembed is
+    // fused with argmax on the GPU and the full logits never exist anywhere (not even in device memory).
+    // out is resized to count_logits rows, in the order of the wanted rows. Exact: same reduction order the
+    // full-row host argmax uses (first max wins).
+    virtual bool supports_greedy_argmax() const noexcept { return false; }
+    virtual bool forward_batch_argmax(const StepBatch& batch, std::vector<int32_t>& out_ids, std::string& err) {
+        (void)batch; (void)out_ids;
+        err = "this backend does not return greedy argmax rows";
+        return false;
+    }
+
     // On-device DSpark Block-8 Recurrent Markov drafting for one slot.
     // Returns number of drafted tokens (0..max_draft, typically up to 7); returns 0 if unavailable/disabled.
     virtual int dspark_draft(
@@ -149,6 +205,74 @@ public:
         return 0;
     }
 
+    // Outcome-probe join-key plumbing (INK_DRAFT_TOP8_DUMP): the serve layer reports the
+    // prompt_len of the request occupying `slot` right before each draft call so the
+    // backend-side dump rows can carry the same plen key as INK_VERROW_DUMP rows (the
+    // fg-probe P1-1 cross-request slot-reuse guard). Non-pure default no-op: backends
+    // without the top8 instrumentation ignore it. Pure annotation — never affects compute.
+    virtual void dspark_note_plen(int slot, int prompt_len) {
+        (void)slot; (void)prompt_len;
+    }
+
+    // Sampled-draft annotations (nongreedy-spec-decoding-spec.md, full Leviathan chain verify).
+    //
+    // `dspark_note_sampling` is the backend-facing contract for INK_SPEC_SAMPLED=1: called
+    // once per slot right before its dspark_draft call with the requesting sampling options.
+    // Semantics: when the backend implements sampled drafting (INK_DSPARK_SAMPLED=1) AND
+    // `greedy()` is false AND no penalties are set, the next dspark_draft call on this slot
+    // produces a chain SAMPLED from the drafter distribution q (dense-probability rows are
+    // then available through dspark_sampled_row) instead of the argmax chain. When greedy()
+    // is true or penalties are set the draft stays the argmax chain — the fused tree/copy
+    // verify handles greedy and penalties are excluded from non-greedy speculation
+    // (independence violation, exllamav3 lesson). Pure annotation default no-op: backends
+    // without sampled drafting ignore it and their argmax chain keeps the legacy exact
+    // one-hot-q verify semantics.
+    virtual void dspark_note_sampling(int slot, bool greedy, bool penalties, float temperature) {
+        (void)slot; (void)greedy; (void)penalties; (void)temperature;
+    }
+
+    // True when the backend can produce sampled chains + dense q rows (INK_DSPARK_SAMPLED=1
+    // wired end to end). The serve layer uses this to open the merged-verify gate for
+    // non-greedy requests: greedy slots are unaffected (their chains stay argmax and the
+    // one-hot verify path is exact for them).
+    virtual bool dspark_sampled_capable() const noexcept { return false; }
+
+    // Dense drafter probability row q_i(.) of chain position i (0-based, the i-th draft
+    // token) from the most recent dspark_draft call on `slot`, in the same indexing space
+    // the backend's logits rows use (crop rows under vocab shortlist). q is the EXACT
+    // normalized distribution the chain token was sampled from (Gumbel-softmax sampling on
+    // device, host-normalized dense row — mathematically identical, fp32-write rounding
+    // only). Returns nullptr when the last draft on this slot was an argmax chain or the
+    // backend does not sample: callers treat nullptr as the one-hot q of the legacy path,
+    // for which accept-with-p(d) verify is the exact Leviathan special case. The pointer is
+    // owned by the backend and stays valid until the next dspark_draft call on the slot.
+    virtual const float* dspark_sampled_row(int slot, int i) const noexcept {
+        (void)slot; (void)i;
+        return nullptr;
+    }
+
+    // D-cut observability of the MOST RECENT dspark_draft call on this slot
+    // (dcut-port-spec.md §2/§4). gpu_ms is the draft forward's own GPU time (run_graph
+    // is synchronous and the draft graph is one call), 0 when the backend has no GPU
+    // timing — the caller then falls back to wall time. margins[i] is the chain step
+    // (i+1) top1-top2 margin (0 when unsupported / D-cut disabled).
+    struct DraftFeedback {
+        float margins[8] = {};
+        double gpu_ms = 0.0;
+    };
+    virtual void dspark_draft_feedback(int slot, DraftFeedback& out) const {
+        (void)slot; (void)out;
+    }
+    // GPU ms of the most recent forward_batch / forward_batch_cand / forward_batch_argmax
+    // (the verify pass in the spec loop), 0 when the backend cannot time it.
+    virtual double last_forward_gpu_ms() const { return 0.0; }
+
+    // The one drafter rule (strata/core/ink_draft_rule.hpp, ported from upstream 50d9661d2): true when the step at
+    // `ctx_pos` is a plain step (no drafting at all — neither the fused tree step nor the dspark_draft + forward_batch
+    // path). The serve loop skips its whole single-stream drafting block on it. Default false (no rule; Metal keeps
+    // the governor as the only per-step decider until M1 Max long-context numbers say otherwise).
+    virtual bool draft_plain_now(int ctx_pos) const { (void)ctx_pos; return false; }
+
     // Optional fused on-device greedy speculative step (W=4 Adaptive Beam Tree + zero-logits-D2H verify + commit).
     // Returns n_emit in 1..min(8, max_emit) on success, 0 to fall back to dspark_draft + forward_batch, or -1 on error.
     virtual int dspark_spec_step_greedy(
@@ -160,6 +284,24 @@ public:
         int* out_drafted,
         std::string& err) {
         (void)slot; (void)anchor_tok; (void)anchor_pos; (void)max_emit;
+        (void)out_emitted; (void)out_drafted; (void)err;
+        return 0;
+    }
+
+    // Optional fused greedy speculative step for COPY proposals (a linear
+    // chain of n_prop host-supplied tokens verified inside the same K-row
+    // pass as DSpark rows). Default: unsupported -> caller falls back.
+    virtual int copy_spec_step_greedy(
+        int slot,
+        int32_t anchor_tok,
+        int anchor_pos,
+        const int32_t* proposals, int n_prop,
+        int max_emit,
+        int32_t* out_emitted,
+        int* out_drafted,
+        std::string& err) {
+        (void)slot; (void)anchor_tok; (void)anchor_pos;
+        (void)proposals; (void)n_prop; (void)max_emit;
         (void)out_emitted; (void)out_drafted; (void)err;
         return 0;
     }

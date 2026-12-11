@@ -389,15 +389,30 @@ struct SafetensorsAdapter {
 
             uint64_t off = align64(sec1_total_bytes);
             uint64_t sz  = st_t.end - st_t.begin;
+            // The Metal/CUDA runners read every rank-1 norm/bias-scale vector as raw F32
+            // (ink_embed_bf16/ink_rms_norm/... all declare `device const float*`), while the
+            // official HF checkpoint stores them BF16 — the squant packer upgrades them to
+            // FP32 (tools/squant/pipeline.py: "Exact FP32 for tiny sensitive control tensors,
+            // norms, routers, biases, sinks"), so .strata packs were correct and raw safetensors
+            // were not: feeding BF16 bytes to an F32 read poisons the very first embedding and
+            // every norm downstream (the all-garbage-generations bug). Reuse the drafter
+            // widening path: rank<=1 (and anything named *norm*/bias) in BF16/F16 is widened
+            // to F32 in place in the virtual Section 1 image; fmt becomes 101 (F_F32).
+            uint64_t nel = 1;
+            for (uint64_t d : st_t.shape) nel *= (d ? d : 1);
+            const bool clip_scale = name.find("l2_clip.scale") != std::string::npos;
+            const bool widen = strata::core::ink_dspark_wants_f32(name, st_t.shape.size(), wfmt) ||
+                               (clip_scale && wfmt != 101 && nel <= 16384);
+            const uint64_t dst_bytes = widen ? sz * 2 : sz;
             TInfoT ti;
             ti.name = name;
-            ti.fmt = wfmt;
+            ti.fmt = widen ? 101 : wfmt;
             ti.shape = st_t.shape;
             ti.off = off;
-            ti.bytes = sz;
+            ti.bytes = dst_bytes;
             m.trunk[name] = std::move(ti);
-            sec1_items.push_back({name, false, kv.second.first, &st_t, off, sz});
-            sec1_total_bytes = off + sz;
+            sec1_items.push_back({name, false, kv.second.first, &st_t, off, sz, widen ? wfmt : 0});
+            sec1_total_bytes = off + dst_bytes;
         }
 
         if (has_mtp) {
