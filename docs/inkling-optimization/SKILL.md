@@ -11650,3 +11650,31 @@ loom v6 新颖性窗口无冲突(headattn 是跨 head 通信不是深度适配,�
 4. **OPQSpec(2612.16478)ADOPT-methodology**:draft 量化双轴评估(acceptance×cost)三件套
    打分函数可移植;**drafter 量化不在 trunk 量化死刑范围**,draft 阶段合法优化轴。
 loom v6 新颖性窗口连续第四批次零威胁(12-10 三件 looped 全机制正交)。
+
+## 2026-12-11 13:20 — Two Hops(2612.15632)全文精读:Wait-CS 机制细节与移植映射
+
+37 页全文已读(/tmp/papers/twohops.pdf)。关键增量(超出摘要):
+1. **目标函数结构**:三项式——shallow anchor CE(≤2-hop 答案)+ CS 一致性 + 归一化。
+   CS 构造:**detached 合成状态 S**,waiting 位置 i>q+1 的 clean target 就是实体嵌入本身
+   E(r_i)(无标签自监督);ROOT/HOLD/执行 FRONTIER 不加约束(Full-CS 才加)。
+   L = mean δ(F_θ(S̃)_i, S_i) over waiting positions。
+2. **Denoising 是成败分水岭**:σ=0 Clean 版只钉住 clean point(任务变难即崩:in-context tables
+   d=128 仅 12.4%);σ≤0.1 高斯噪声注入 HOLD&WAIT 状态的 Denoising 版训练**局部收缩**
+   F_θ(S+ε)→S,非双射导航/in-context tables d=128 全部 98.5-100%。**任何移植必须用
+   denoising 变体,clean 版是假成功。**
+3. **ablation 精确归因**:root+wait=100%,root-only 两种子成功,root+hold=0.24%——
+   **约束 waiting 是充分条件中最简项,hold(已计算结果)反而不需要额外保护**。
+4. **state restoration 诊断**(analysis-only):loop 间把 waiting relations 重置回输入嵌入+
+   新 predecessor 投影到最近实体嵌入,5k 步即恢复 depth-128 的 94.33%(natural 0%)——
+   证明漂移污染的位置就在 waiting states,不在执行机制。
+5. **训练时序**:组成性泛化是"晚发"现象——read-tolerance ρ<1 阈值以下突然开启并饱和
+   (6.2 节),这解释了为什么短训练看不到深度泛化就误判不可能。
+**对 Inkling 的移植映射(登记,passskip/v7 设计用)**:
+- 合成链世界的 waiting positions ↔ 真实 LM 中**依赖前序 pass 计算结果的位置**;
+  Inkling 是 full-sequence parallel passes,没有显式 frontier——**移植时需要重新定义
+  "哪些位置的跨 pass 表征应保持收缩"**,候选:长程依赖目标的 key/value 位置、
+  或 prefill 后半段 token 的中间表征。这是设计问题不是阻挡,12-19 passskip 点火前
+  需在设计文档中给出具体构造。
+- **噪声注入位置**(HOLD&WAIT 状态而非输入)与 σ 上限 0.1 是直接可移植的超参起点。
+- 域警示:全部证据为合成 hop/navigation/table 任务+小模型(4 shared blocks),真实 LM
+  分布无证据;1024× 数字严禁引用到 LM 语境。
