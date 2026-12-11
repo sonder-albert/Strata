@@ -11706,3 +11706,10 @@ loom/dkv 的同构缺陷在点火前夜才被发现;这类缺陷的检查器一�
 重建成功;loom 重建产物与已提交版逐行 diff 仅 gzip 头部时间戳差异,**gunzip 后 6/6 内嵌
 payload 字节一致、零解码失败**——snapshot-drift 规则在点火前夜闭环验证,明早重建推送
 不会出现载荷漂移。注意:此后凡修改 payload/*.py 都自动进入下次重建,无需手工同步 kernel.py。
+
+## 2026-12-11 23:30 — 点火前夜资源链预检全绿(kernel-metadata+数据集)
+
+四条链 kernel-metadata.json 审计:loom v6/depthkv/lla 三数据集挂载正确(nvfp4 权重+ckpt-config+
+train-texts),engram fp16 七挂载正确(追加 hy4-engram-kit/int8/fp16-a/fp16-b),enable_gpu/internet
+均正确。Kaggle API 实测七个 dataset 全部 status=ready。点火前夜资源侧零缺口:
+重建路径可执行(上一条)+载荷零漂移+元数据正确+数据集就绪,剩余唯一变量是配额刷新本身。
