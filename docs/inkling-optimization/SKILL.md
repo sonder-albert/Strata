@@ -11678,3 +11678,10 @@ loom v6 新颖性窗口连续第四批次零威胁(12-10 三件 looped 全机制
 - **噪声注入位置**(HOLD&WAIT 状态而非输入)与 σ 上限 0.1 是直接可移植的超参起点。
 - 域警示:全部证据为合成 hop/navigation/table 任务+小模型(4 shared blocks),真实 LM
   分布无证据;1024× 数字严禁引用到 LM 语境。
+
+## 2026-12-11 13:55 — passskip 设计文档附录 A:Wait-CS 复核(预登记后备臂,不开工)
+
+prefill-passskip-design.md 增补附录:浅 prefill 跳过段 = Two Hops 框架下的 waiting states;
+主实验(gate bias only)不变,**质量门不达标且失败归因显示漂移特征时** Wait-CS denoising
+一致性臂才升级为第一修补方向(判据已预登记,防配方膨胀);lla-probe 收割时可用
+ρ<1 read-tolerance 框架提前零成本初判。附录已随设计文档 cp 入 research/ 并 push。

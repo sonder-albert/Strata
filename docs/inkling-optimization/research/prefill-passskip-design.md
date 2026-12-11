@@ -187,3 +187,41 @@ payload 草案 `research/passskip/train_passskip_cloud.py`，入队序列第三�
 9h 窗口内 1000 步 × 2 行/step 预算约 5-7.5h，留 eval/保存余量。
 数据管线直接复用 `build_train_data.py` 产物（plain text 随机切分，
 不需要 q/a 结构——v2 可加 gsm8k 风格 qa 切分作消融）。
+
+---
+
+## 附录 A(2026-12-11):Wait-CS 视角的复核 —— 一致性辅助损失的立项评估
+
+**触发**:2612.15632《When Do Two Hops Suffice》全文精读(wave83,SKILL.md 12-11 13:20 条目)。
+该文证明 looped 架构深推崩溃的精确机制是 **waiting-state drift**——未执行/等待位置
+的表征跨 loop 漂移被污染,即使执行机制本身完好;修复手段是对 waiting 状态加
+label-free 一致性目标(且必须 denoising 变体,clean 版在难任务上是假成功)。
+
+**映射到本设计**:prefill 浅 pass 的"跳过段"在 deploy 面是精确零的 KV(§1.1),
+在训练复刻面是"从未被 pass-2/3 写入的状态"。从 Wait-CS 视角重新描述本问题:
+
+1. **被跳过的 prompt 段中间表征就是 waiting states**——它们等待的"输入"是
+   永远不会到来的 pass-2/3 写入。gate bias 适配的是"如何解读被衰减的上下文",
+   但没有任何东西训练这些位置周围的表征**不漂移**——按 Two Hops 的归因,
+   这正是组成性失败滋生的位置。
+2. **好消息**:本设计与合成链世界有一个关键差别——我们的 waiting 状态是
+   **静态确定的零面**,不随 decode 步数演化(decode 每 pass 重写自己的槽位,
+   零区只在 prompt 段)。漂移的时间维度(跨 loop 迭代)在 prefill 场景压缩成了
+   固定的三轮 prefill 内,远比 2048-hop 链温和。gate bias 很可能足够——
+   **但这正是 12-19 实验要回答的,不能预设。**
+3. **Wait-CS 类辅助损失的候选构造**(若主实验质量门不达标时的后备臂,
+   预登记不开工):
+   - 对象位置:浅 prefill 下被跳过写入的 prompt 段位置(pass-2/3 槽位);
+   - 目标:这些位置在 pass-1 写出的表征应在后续 pass 保持不变(收缩);
+   - denoising 变体:对 hold/wait 状态注入 σ≤0.1 高斯噪声后要求 loop 映射
+     收缩回 clean 表征(F_θ(S+ε)→S);
+   - 成本:一次额外前向(denoise 副本),训练成本 +30-50%,Kaggle 配额会计
+     需重估——**这是不默认开启的理由**。
+4. **判据(预登记)**:主实验(gate bias only)若 gsm8k strict 降 <1pp 且 niah
+   保留 ≥95% 则 Wait-CS 臂永久关闭;若质量门不达标且失败模式分析显示
+   漂移特征(长程依赖错误率不成比例地高、随上下文长度恶化),则 Wait-CS 臂
+   升级为第一优先修补方向——**禁止在失败归因完成前直接加项**(防"什么火都
+   往上浇"的配方膨胀)。
+5. **探针复用**:lla-probe(12-12 点火第三顺位)的 loop/head/layer 三轴谱
+   天然包含跨 pass 表征漂移测量面——收割时对照 ρ<1 read-tolerance 框架解读,
+   可提前给出 waiting-drift 是否存在的零成本证据。
