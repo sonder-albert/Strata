@@ -11866,3 +11866,20 @@ gate 字段解读——两腿落地 4 天无人分析（配额墙注意力垄断
   诚实披露与我们的 T4 步时教训同类。M1 Max 统一内存下 SSD-KV 无带宽意义。评级 CLOSED-NOACTION。
 - **loop 轴压缩的文献空白维持**:本周仍无任何论文做跨 recurrent pass 的 KV 压缩——
   lla-spectrum-probe 的 e1=0.868 证据 + codec probe 管线保持独有位置,发表价值不降。
+
+## 2026-12-13 stepattrib 判决：T4 bf16 GEMM 25× 退化实锤（H1 CONFIRMED）——云训练迁移令
+
+**测量必须实测禁止外推的又一次兑现**：loom v6 154s/step 的死因不是 compile 失效（H2 REJECTED，
+eager/compiled 只差 5%）而是 **T4 的 bf16 GEMM 比 fp16 慢 25.6×**（1.58 vs 40.5 TFLOPS，
+甚至低于 fp32 的 4.9——cuBLAS 走了最差 fallback）。详见 research/stepattrib-verdict.md。
+
+- H1 CONFIRMED：bf16 dense GEMM 死刑 → **loom/depthkv/engram 云训练全部迁移 bf16 原生卡
+  （魔搭 V100/百度 A800，待用户解锁）**,T4 只剩 forward-only 探针合法用途。
+- fp16-on-T4 变体不做：nvfp4 dequant 是 bf16-exact 代数，fp16 中间体双舍入破坏逐位，
+  且 V100 严格占优，不值一个实验维度。
+- H4 CONFIRMED:H2D pageable 4.7GB/s 是第二大罪犯（~5-7s/step),pinned 修复 2.6× 零风险
+  （迁移后顺带做）。
+- H3 MINOR:causal-conv reference 3.6× 但 ~1s/step 量级，conv1d native 零成本替换。
+- engram fp16 跑完为止（沉没成本），不在 T4 重推任何训练 kernel；loom v6 六臂无限期冻结，
+  V100 解锁后重估（步时或落到 10-20s/step,64h+ → 单周可行）。
+- 12-19 Kaggle 配额用途重排：codec probe 2h + hfcapture 1h（均 forward-only，受 H1 影响小）。
