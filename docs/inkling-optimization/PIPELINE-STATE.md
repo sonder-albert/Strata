@@ -1,3 +1,15 @@
+## 2026-12-13 05:00 — 双槽并行实况 + 配额燃烧预警(resume 能力核验 PASS)
+
+- depthkv-adapt-v2 僵尸排队 12h 后于 ~04:30 进槽 RUNNING(无需重 push,平台侧排队毛刺);
+  engram fp16(v13)已跑 4h+。双 kernel 并行 = 配额 2× 燃烧,实测 23.02/30h——按当前速率
+  **09:00-10:00 台北撞周配额墙**,两者都会被平台 kill。
+- 截断代价核验(engram):grep kernel.py 未见 resume 是假阴性——train_engram_cloud.py:1260-1270
+  每 eval-every 步保存 adapter blob(args.out)+json journal,resume 装载在 1197-1204;loom/depthkv
+  均有 crash-resume journaling。**截断≠报废,仅损失重启装载 ~15-20min/次**。
+- 配额纪律:不再推任何第三 kernel;12-19 08:00 刷新后按序 resume——depthkv(若截断)→
+  engram(若截断)→ stepattrib 探针 0.5h(loom v7 重设计的闸门)→ dflash2-hfcapture 1h → codec probe 2h。
+- 上传线:DFlash2 target_embed_head(1.85GB)screen 化重传中(前台 curl 曾在 45% 静默死亡,
+  大文件上传必须 screen 化教训入档)。
 ## 2026-12-13 03:10 — dflash2 hf-capture 实验卡预注册 + DFlash2 权重 dataset 化完成
 
 - 实验卡(research/dflash2-hfcapture-experiment-card.md):H-Q(量化特征移位)vs H-T(tap 语义错位)
