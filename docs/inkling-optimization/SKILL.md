@@ -11791,3 +11791,14 @@ base+lora+部分 headattn;depthkv v7 1500 优化步 × 4 micro = 6000 micro-step
 - loom v6 下周续训切片由 harvest 的 ckpt resume 链承载,不需要本周挤入。
 - **根因纪律:任何云训练的步时估计必须有实测锚,没有实测锚的预算表写"第一周=标定轮"
   并在队列排序时按标定轮对待**——这条已三次回本(ctrlgate/depthkv v5/loom v6)。
+
+## 2026-12-12 15:45 — depthkv v8 重设计完成+点火链武装;lla v3 已进槽 RUNNING
+
+**v8 预算修正**(替代被删的 v7):150 优化步(原 1500)+ 退火压缩 100→40 步,
+成本 5.5-6.5h vs v7 的 18-25h。依据:v7 审计自认"恢复曲线前 1/3 段已含判决信息",
+288 标量收敛快;150 步 = 原设计的"前 1/3 段"的 3 倍预算,判决信息密度不降。
+退火同比压缩保 post-anneal 观测窗不被压到 10%。token 预算/seq/accum 不变(设计内核)。
+run.py 默认值已改、rebuild 验证、dkvv8push watchdog 无限地平线挂槽。
+**lla v3 PUSHED 15:12**(撞槽 15min 后成功进槽,loom v6 占第二槽)。
+排队现状:loom v6 RUNNING(session cap ~20:00)+ lla v3 RUNNING(~0.7h);
+lla 完成后 engram 与 depthkv v8 竞争第三槽——本周 GPU 总需求封顶 ~20h,30h 预算无挤压。
