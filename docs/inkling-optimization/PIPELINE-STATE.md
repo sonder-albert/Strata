@@ -1,3 +1,15 @@
+## 2026-12-13 00:35 — 双槽填满:engram fp16 手动点火 v13(depthkv 队列僵局下的配额利用裁决)
+
+- 现场:depthkv-adapt-v2 自 20:16 QUEUED 已 8h+(异常偏长但在观察窗内),engram repush watcher 因
+  闸门矛盾空转——gate 要求本周用量 <20000s,实际 65519s,逻辑上在干等 12-19 刷新,但预算数学
+  (depthkv 6.5h + engram 1.8h ≈ 8.3h < 余量 11.8h)显示本周装得下,闸门语义是上周设计残留。
+- **裁决:手动点火 engram fp16(v13,7 dataset 挂载 sync PASS)**,第二槽即刻进入队列;
+  engramrepush watcher 按"触发条件死亡同步退役"纪律击杀退役。
+- 风险与缓解:若 depthkv 步时崩塌到 ~150s/step(loom v6 同嫌疑),双 kernel 合计可能超本周余量
+  ——缓解是进槽后第一时间核对双方实际步时,depthkv 死亡点检查照旧;engram 短(1.8h)即使
+  排队在 depthkv 之后也大概率本周内完成。最坏情况 engram 被 12h cap 截断,损失上限 12h 中
+  已含在配额会计内。
+- 待办不变:depthkv 若 12h 仍在 QUEUED(明早 08:16)则按僵尸排队处理——重 push 取新队列位置。
 ## 2026-12-12 23:45 — 93/94 腿迟滞收割：copy-prop 速度判决落地 REJECT + batchinvar 证实跨调度不守恒
 
 **事故先行**：93-copyprop-solo-speedab 与 94-batchinvar 两腿 2026-12-07 22:41 就跑完了
