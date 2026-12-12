@@ -11847,3 +11847,22 @@ oracle 命中率健康≠端到端收益（86d probe 的 100% 接受率是教科
 
 **运营教训**：orchestrator verdict=ok 只代表 harness 跑完，speedab 类腿的收割必须包含
 gate 字段解读——两腿落地 4 天无人分析（配额墙注意力垄断），收割链断头事故入档。
+
+## 2026-12-13 arXiv 补扫(12-08→12-13):KV 压缩新文献分级——loop 轴空白确认+两基线入库
+
+- **AttSVD(2610.06927)**:prompt-adaptive 在线截断 SVD,每 prompt 自己的注意力几何定基——
+  与 codec probe 的 V3(rank16 校准)直接同族,但压缩轴是**序列轴 token 维**。入库为 codec probe
+  V3 臂的**文献对照基线**:若我们的 pass 轴 rank16 赢不了 AttSVD 式序列轴同秩压缩,pass 轴的
+  溢价主张失效。评级 MONITOR-REFERENCE。
+- **LowRAM(2611.07025)**:head 内"V 可由 K 预测"——test-time 4× 压缩 5× 峰值吞吐。这是
+  **特征轴 K→V 交叉预测**,与 codec probe 的 pass 轴 ΔV 压缩正交可复合(先 K→V 预测 V,
+  再压 pass 间残差)。入库为 codec V 臂设计修正输入:v3q 复合臂应考虑 K→V 重建作为 base
+  而非 pass-1 V。评级 ADAPT-CANDIDATE(codec probe 点火前的设计修订项,不重开已 freeze 的臂梯,
+  作为 v3q 变体记录)。
+- **NCA(2612.00550)**:trainable chunkwise 压缩 attention,短微调适配现有模型——训练型,
+  属远期架构适配线(depthkv 家族),当前不动作。评级 MONITOR。
+- **MiniMax M4 flash-KV 引擎**(12-09 开源):SSD 直接供 KV 且接近 HBM 速度,关键技巧是
+  indexer 提前两层选块制造 prefetch 窗口,且**不训练直接提前会掉 RULER 11pp**——训练依赖的
+  诚实披露与我们的 T4 步时教训同类。M1 Max 统一内存下 SSD-KV 无带宽意义。评级 CLOSED-NOACTION。
+- **loop 轴压缩的文献空白维持**:本周仍无任何论文做跨 recurrent pass 的 KV 压缩——
+  lla-spectrum-probe 的 e1=0.868 证据 + codec probe 管线保持独有位置,发表价值不降。
