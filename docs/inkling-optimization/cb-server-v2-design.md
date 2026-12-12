@@ -777,3 +777,38 @@ survives; EcoSpec (design/ecospec-port-design.md) attacks the same bytes from th
 draft-selection side regardless of batching; nvfp4/TALA/CED compression multiplies
 all of the above. None of the reordering changes the pass-composition architecture —
 it changes what we claim and what we measure when validating it.
+
+## Amendment 2026-12-13: byte-exactness target formally re-scoped — per-request conservation, not cross-schedule identity
+
+**Evidence now closed (three independent legs converging)**:
+1. 86c-bpdiag: vmerge(B) catastrophic vs both-off(A), but sbp-only(C) also diverges from A
+   — both batched variants depart from the serial reference.
+2. 94-batchinvar: with draft entirely OFF, cross-schedule identity still breaks in 3/4 rows
+   (first_diff as early as position 2 on the repeat row). The non-conservation lives in the
+   batched prefill/decode kernel numerics themselves, not in speculation.
+3. 93-copyprop-solo: copy-prop REJECTED on speed economics (0.821x, -14.5pp) — one of the
+   two features that most needed cross-slot byte-exactness is dead anyway.
+
+**Design consequence (binding for all v2 cuts)**:
+- The acceptance criterion "byte-identical across arbitrary merge orders" is ABANDONED as
+  a v2 gate. It is not achievable on this engine without a kernel-level batch-invariance
+  project (fixed reduction orders, batch-size-invariant tiling) that is out of scope and
+  out of budget.
+- Replacement policy — **per-request semantic conservation**: each request's greedy stream
+  must be correct *as if it had run alone with the same numerics*; scheduling variants may
+  differ from each other within numerical noise, but no scheduling decision may change a
+  request's OWN stream relative to its solo run under identical kernel configuration.
+  Verification protocol: same-config-repeat legs (solo-vs-solo, batch-vs-batch) must be
+  byte-stable; cross-config comparisons use distributional quality metrics, not byte gates.
+- vmerge stays default-OFF not because "it diverges" (everything batched diverges) but
+  because its C-vs-A signature was catastrophic-early (0-6 tokens) — a correctness bug
+  class, distinct from numerical noise. Retrying vmerge requires the row-ordering fix
+  plus a *catastrophic-signature* test, not a byte-identity test.
+- copy-prop is dead on economics regardless of exactness; no resurrection path through
+  the exactness re-scoping.
+
+**What this changes in the payoff table**: nothing in the 2026-12-07 reordering — dense
+weight amortization, dispatch amortization, pipeline overlap remain the income streams.
+What changes is the validation harness economics: we stop paying GPU time for
+cross-config byte gates that cannot pass, and start paying for solo-stability gates
+that actually protect users.
