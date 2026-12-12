@@ -11814,3 +11814,11 @@ lla 已推进到 v3 链——两处标记永不出现,收割链会无限挂起,�
 screen 管理覆盖了进程**。当前进程级审计结果:loom harvest 1 链、dkv/lla harvest 1 链
 (含两个并行 subshell)、loom push 已退出(推送成功)、dkv v8 push 1 链、lla v3 push 已退出、
 engram repush 1 链、engramrearm 已退出(使命完成)。
+
+## 2026-12-12 loom v6 session-1 收割:12h cap 截断,步时标定 154s/step,配额物理数学重写
+
+- 收割完成(手工,harvest watcher 已退役):**只有 base 臂跑了 225/250 步**,其余五臂未开始;判决 NO-CONTROL——标定轮非失败轮。base 曲线 step125 后进 2.34-2.47 噪声带(forward-only anchor 预期形态);selftest 三臂 PASS 载荷无损。
+- **步时实测 154 s/step**(bs4×seq512,T4)——设计假设 12s 与 v7 审计 69s 均被推翻。嫌疑:T4 不支持 bf16 编译(log 明写 skipping)、causal_conv1d reference fallback、JIT native-quant experts 开销。单臂 250 步=10.7h,六臂串行 ≈64h+,任何单周 30h 预算物理装不下。
+- 重设计草案(research/loom-v6-s1-harvest-analysis.md):base 臂已有数据砍掉、首轮 lora+headattn+headattn-topn 各 100 步拆两 kernel 并行 ≈14-15h;**更优先的是步时归因微探针(~0.5h)**——若 bf16→fp16/conv 修复能压到 <80s/step,全部预算数学重写;魔搭/百度解锁后 bf16 原生卡是零配额选项。
+- 收割链两个坑已修:harvest 终态集合缺 `cancelAcknowledged`(Kaggle 取消的实际终态字符串);fetch 的 kernel.log 是 JSON 事件流,parse 前必须 unwrap data 字段(loom_v6_harvest.sh 已 patch 两者)。
+- 纪律:云训练 kernel 设计必须用实测步时做配额物理数学——本周第二次步时崩塌(12s→69s→154s),根因 T4 bf16 不可编译到实跑才暴露。
