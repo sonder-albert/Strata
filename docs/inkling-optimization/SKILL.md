@@ -11831,3 +11831,19 @@ lla v3(前两个版本死于输出序列化 bug)完成,110 分钟探针,判决�
 - **pass-margin 判决**:margin23_mean +0.696 NLL(p10 0.45/p90 0.99)——pass-3 相对 pass-2 有实质正贡献,**固定 3-pass 未进入边际收益递减区**,FLM 式宽度重分配通道对 Inkling 关闭(与 pass 削减死刑链同向)。margin12 = -0.45 说明 pass-1→2 的 logit-lens 读数倒挂(协议偏差:跳过 18-23 非共享输出层,读数低估浅 pass——不作负面解读)。
 - **depth 对比谱**(跨 pass 对比度的谱结构):V 对比度 eff_rank_norm 仅 0.20-0.24、top16 能量 0.58——V 的跨 pass 差分是低秩可压的;K 对比度 eff_rank 0.38-0.58 更分散——压缩 codec 设计应 V-first。
 - 配额账:v1+v2 两次输出 bug 损失 ~3h 换来的教训已固化(探针主路径 dry-run 必须覆盖到报告序列化);v3 修复后一次通过。
+
+## 2026-12-12 copy-prop solo 速度判决落地：REJECT（双轴全败）+ batchinvar 跨调度不守恒证实（93/94 腿迟滞收割）
+
+**copy-prop 在当前实现形态下 REJECT，停止后续投资**（细节 PIPELINE-STATE 2026-12-12 23:45）：
+solo 单槽实测 copy-on vs copy-off——speedup **0.821×**（34.7 vs 42.2 tok/s）、
+acceptance_gain **-14.5pp**、byte-identity FAIL 4/8。B 臂 copy 真实激活（paths=88/accepted=452）
+非空转。机制：match≥10 的长拷贝置换掉本来接受更长的 MTP 链（wave38 预判坐实），
+oracle 命中率健康≠端到端收益（86d probe 的 100% 接受率是教科书分离案例）。
+默认 off 无需变更；上游材料不得列其为收益项。重启前提：置换经济学重设计+逐位守恒修复。
+
+**batchinvar（94）**：draft-off 下跨调度仍有 3/4 行发散——不守恒根源在 batch 组成路径
+数值顺序本身，与投机无关。CB server v2 设计目标修正：放弃"任意合并顺序逐位"，
+改为 per-request 贪心语义守恒 + 调度变体间允许数值噪声分歧的显式政策。
+
+**运营教训**：orchestrator verdict=ok 只代表 harness 跑完，speedab 类腿的收割必须包含
+gate 字段解读——两腿落地 4 天无人分析（配额墙注意力垄断），收割链断头事故入档。

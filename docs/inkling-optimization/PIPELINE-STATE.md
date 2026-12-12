@@ -1,3 +1,44 @@
+## 2026-12-12 23:45 — 93/94 腿迟滞收割：copy-prop 速度判决落地 REJECT + batchinvar 证实跨调度不守恒
+
+**事故先行**：93-copyprop-solo-speedab 与 94-batchinvar 两腿 2026-12-07 22:41 就跑完了
+（cov 1.0, rc 0, wall 150s），但 orchestrator verdict=ok 只代表 harness 跑完——
+**gate 内容 4 天无人分析**，配额墙注意力垄断导致收割链断头。教训入档：
+speedab 类腿的"收割"必须包含 gate 字段解读步，orchestrator 绿灯不等于判决落地。
+
+### copyprop-solo-ab（93）gate 实测：双轴全败，copy-prop REJECT
+
+| 指标 | copy-off (A) | copy-on (B) |
+|---|---|---|
+| tok/s | **42.2** | 34.7（speedup **0.821×**）|
+| n-gram 接受率 | 83.9% | 69.4%（acceptance_gain **-14.5pp**）|
+| byte-identity | — | **FAIL：8 请求 4 条发散**（r0_math@177/r1_essay@210/r1_math@170/r1_code@278）|
+
+- B 臂 copy 路径真实激活：copy_paths=88, offered=645, accepted=452（70% 接受）——非空转。
+- **速度负收益的机制**（与 wave38 预判一致）：copy 行接纳的是长拷贝（match≥10），
+  它们挤占/置换的 MTP 链本来接受更长——净接受 token 数下降，verify 成本照付。
+  acceptance_gain -14.5pp 与速度 0.821× 同向互证。
+- **逐位发散的归因诚实边界**：solo 单槽两臂调度完全一致，唯一变量是 copy-prop；
+  发散意味着 copy 路径的 KV/shortconv 状态修复或部分接纳回滚不守恒（lossy）。
+  但缺 copy-off-vs-copy-off 同配置对照腿，不能把发散 100% 定罪给 copy-prop——
+  **不过这不影响判决**：单速度轴 already terminal-negative，不值得再花 GPU 定罪。
+- **判决：copy-prop 在当前实现形态下 REJECT，停止一切后续投资**。
+  默认值本来就是 off（INK_COPY_PROP=1 显式开启），生产路径无需变更；
+  上游 PR 材料不得把 copy-prop 列为收益项。若未来重启，前提是重新设计
+  拷贝长度-vs-MTP 置换经济学 + 逐位守恒修复证据。
+- 早前"copy-prop 100% 接受率 WORKS"（86d probe）的正确解读：周期文本 oracle 场景
+  matcher 命中率本身健康，但 oracle 接受率≠端到端收益——本案是
+  "feature works, economics negative" 的教科书分离。
+
+### batchinvar-probe（94）：跨调度逐位不守恒与 draft 无关
+
+- draft-off：4 行 3 条发散（repeat@2, math@125, code@171）；draft-on：2 条发散。
+- **draft 关掉也救不回来** ⇒ 不守恒根源在 batch 组成路径本身（batched prefill/decode
+  kernel 的数值顺序），不是投机机制。与 12-07 bpdiag 的"B/C 双臂皆偏离 A"互证闭环：
+  **这台引擎跨调度变体的逐位一致性当前不可达成**——CB server v2 设计必须放弃
+  "任意合并顺序下逐位"的目标，改为 per-request 语义守恒（每请求自身贪心流正确）
+  + 调度变体间允许数值噪声级分歧的显式政策。verdict_input 结论原文存档：
+  "cross-variant identity BROKEN -> per-request-vs-serial policy required"。
+
 ## 2026-12-07 15:25 mainstream bench 全绿 + CB 激活 A/B 一红两绿
 
 **run10-step16 mainstream 全部落地**(cov 全 1.0):mmlu 0.868 / math500 0.944 / humaneval 0.866 /
