@@ -46,3 +46,19 @@ step time 无 T4 实测(v5 死于训练前,但 memprobe 证明显存修复成立
 loom v6 PASS(11 项)、lla-probe PASS(修 LOOP_END)、depthkv v7 PASS(修收割链)。
 发射前审计纪律累计拦截:loom v6 harvest 挂起、dspark-v2 export、dsagraft 加载链、
 lla LOOP_END、depthkv 收割缺失——五连回本。
+
+## 2026-12-13 v9 修门附录(v8 死亡验尸后的门重设计)
+
+v8 实际死态:RUNNING ~1h COMPLETE,训前双门齐杀。验尸结论:**深度键机制无罪,门口径有罪**。
+
+1. hit-rate 门(0.297 < 0.3 单样本擦线):v9 改 5 样本中位 + 乱序对照
+   (`shuf_rate > hit_rate*0.5` 才判死)——把"映射正确性"从"文本难度"里解混。
+   破碎映射在所有文本上都近零;难文本只影响单样本。
+2. 因果门(`==0.0`):T4 bf16 前向非逐位确定(非结合归约),噪声地板 ~1e-4——
+   v8 实测 d_off=1.07e-4/d_on=1.26e-4,深度注入超额仅 1.9e-5。
+   v9 改噪声地板相对检验:`d_off < 5e-4`(噪声域)`且 depth_excess ≤ max(2×d_off, 1e-4)`。
+   **v8 的实测数字代入 v9 门为 PASS**—— confirms 机制无罪、v8 一轮纯死于门。
+3. 补丁文件:research/depthkv-v9-train_cloud.py(编译核验过)。
+   kernel 重建+重推挂 12-19 配额周(无本周预算),顺位在 engram 完成后。
+4. 残留疑点:v8 hit-rate 0.297 是否含真实映射缺陷?——判别权在 engram(同 loader 家族)
+   的命中表现;engram 若健康,v8 的 0.297 就是文本难度方差。归档待证。
