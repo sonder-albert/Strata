@@ -1,3 +1,21 @@
+## 2026-12-13 05:45 — depthkv v8 死亡验尸:双重门拒训(gate 设计缺陷嫌疑),stepattrib 探针点火
+
+**现场**:depthkv-adapt-v2 RUNNING 仅 ~1h 即 COMPLETE——不是训练完成,是训前两门齐杀:
+1. teacher-forced hit rate **0.297 < 0.3**(擦线 1 位):19/64 位置命中——破碎映射应是近零,
+   这个量级更像"单文本样本硬度方差+门设计混合了映射正确性与文本难度"的边界案例;
+2. 因果截断校验 depth-off maxdiff 1.07e-4 / depth-on 1.26e-4 对 `== 0.0` 硬门——
+   但 T4 bf16 GPU 前向不保证逐位确定性,1e-4 量级就是 dtype/bf16 噪声地板,**该门在此硬件上
+   从设计上不可能通过**(与 v7 审计"PASS"的预期相悖,审计验证的是 probe selftest 逻辑
+   不是 T4 实测噪声)。深度键自身两值几乎相等(1.07 vs 1.26e-4),说明 depth 注入没有引入
+   超噪声的额外因果泄漏——机制本身无罪,死的是门的口径。
+**判决**:v8 一轮报废 ~1h 配额(排队 12h 无消耗)。修复方向明确:v9 改门——
+(a) hit-rate 门多样本化(≥5 文本取中位)或降阈至 0.2 并附加对照(乱序权重应近零);
+(b) 因果门从 `==0` 改为噪声地板相对检验(d_on/d_off ≤ 2× 且 d_off ≤ 5e-4)。
+修复前不重推 depthkv——先等 stepattrib/更硬的证据,且 12-19 配额周后才有预算。
+**stepattrib 探针已点火**(05:40 push accepted,队列中;harvest watcher armed):
+T4 原语级微基准(~15min),回答 bf16-GEMM/compile-skip/causal-conv/H2D 四嫌疑,
+loom v7 重设计与 depthkv 步时重估的公共闸门。
+engram fp16 仍 RUNNING(5.7h+),成为唯一训练槽。
 ## 2026-12-13 05:30 — DFlash2 dataset 完整化闭环
 
 target_embed_head.safetensors(1.85GB)上传成功(exit=0),canhun2026/inkling-dflash2-official
