@@ -11822,3 +11822,12 @@ engram repush 1 链、engramrearm 已退出(使命完成)。
 - 重设计草案(research/loom-v6-s1-harvest-analysis.md):base 臂已有数据砍掉、首轮 lora+headattn+headattn-topn 各 100 步拆两 kernel 并行 ≈14-15h;**更优先的是步时归因微探针(~0.5h)**——若 bf16→fp16/conv 修复能压到 <80s/step,全部预算数学重写;魔搭/百度解锁后 bf16 原生卡是零配额选项。
 - 收割链两个坑已修:harvest 终态集合缺 `cancelAcknowledged`(Kaggle 取消的实际终态字符串);fetch 的 kernel.log 是 JSON 事件流,parse 前必须 unwrap data 字段(loom_v6_harvest.sh 已 patch 两者)。
 - 纪律:云训练 kernel 设计必须用实测步时做配额物理数学——本周第二次步时崩塌(12s→69s→154s),根因 T4 bf16 不可编译到实跑才暴露。
+
+## 2026-12-12 lla-spectrum-probe 收割:PREMISE HOLDS——loop 轴压缩通道 OPEN(三次点火终成正果)
+
+lla v3(前两个版本死于输出序列化 bug)完成,110 分钟探针,判决落地:
+
+- **e1_mean = 0.868**(K 0.882 / V 0.853),iid 随机 chance band ~0.39——loop 轴(pass 间)K/V 冗余度是噪声底的 2.2 倍,**loop-axis compression lane 正式 OPEN**,下一步 codec-fitting probe(LLA/LoopVQ 编解码器适配)。注意区分:TALA 已死刑(其机制),但 loop 轴 KV 压缩这个**前提本身**被我们自己的探针证实——压缩通道成立不等于任何特定论文方案成立。
+- **pass-margin 判决**:margin23_mean +0.696 NLL(p10 0.45/p90 0.99)——pass-3 相对 pass-2 有实质正贡献,**固定 3-pass 未进入边际收益递减区**,FLM 式宽度重分配通道对 Inkling 关闭(与 pass 削减死刑链同向)。margin12 = -0.45 说明 pass-1→2 的 logit-lens 读数倒挂(协议偏差:跳过 18-23 非共享输出层,读数低估浅 pass——不作负面解读)。
+- **depth 对比谱**(跨 pass 对比度的谱结构):V 对比度 eff_rank_norm 仅 0.20-0.24、top16 能量 0.58——V 的跨 pass 差分是低秩可压的;K 对比度 eff_rank 0.38-0.58 更分散——压缩 codec 设计应 V-first。
+- 配额账:v1+v2 两次输出 bug 损失 ~3h 换来的教训已固化(探针主路径 dry-run 必须覆盖到报告序列化);v3 修复后一次通过。
