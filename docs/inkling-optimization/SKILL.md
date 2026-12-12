@@ -11752,3 +11752,18 @@ engramrearm watcher:检测到 depthkv push 成功后自动删 flag 并重启 eng
 全程无人值守。依赖序现在由编排保证而非运气。
 操作教训:多条独立 watcher 抢同一资源槽,优先级不能靠"重试节拍相位"这种隐性机制,
 必须显式仲裁;凡"概率上迟早对"的调度都是错的。
+
+## 2026-12-12 13:05 — depthkv v7 进槽+lla v3 修复链武装+engram 自动复位
+
+- **depthkv v7 PUSHED 12:37:37**(lla v2 ERROR 释放槽位后 15min 内补位,仲裁链工作正常);
+  engram repush 已由 engramrearm 在 12:42 自动复位启动——**复位链端到端验证通过**。
+- **lla v2 第二轮 ERROR 根因**:torch.cat 批次拼接时文本 n_tok 不等(14 vs 58),
+  位置在 three-axis 段 line 840/859;v1 的 unpack bug 修好后才走到这里——**两个 bug 在同一
+  输出写入路径前后脚**,印证昨天"输出路径必须 dry-run 到序列化"的教训。已修(对齐最小
+  ntok 截断),rebuild+内嵌验证,lla v3 watchdog(llav3push screen)无限地平线 15min
+  节拍挂槽位重试,quota 耗尽自动退回等待。
+- 槽位现状:loom v6(预计 ~13:00-15:00 完成)+ depthkv v7(~12:37 起 ~5.4h);
+  下一释放槽位的竞争者为 lla v3 与 engram,谁先进均可——已 settle 的硬依赖
+  (loom+dkv 先撞线)已满足,不再仲裁,避免仲裁链层数膨胀。
+- **周配额会计修正**:loom v6 ~5h + depthkv v7 ~5.4h + lla v1+v2 损失 ~3h + lla v3 ~0.7h
+  + engram ~1.8h ≈ 15.9h,30h 预算内仍有 ~14h 余量,无缺口。
