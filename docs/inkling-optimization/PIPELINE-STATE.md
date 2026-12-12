@@ -1,3 +1,9 @@
+## 2026-12-13 05:30 — DFlash2 dataset 完整化闭环
+
+target_embed_head.safetensors(1.85GB)上传成功(exit=0),canhun2026/inkling-dflash2-official
+现为完整四件套(config+model+sglang 参考+embed_head)。hfcapture 实验所有外部依赖就位:
+loader(depthkv_common)、capture runner(单测过)、acceptance glue(协议复刻)、权重数据集、
+判决门预注册。剩余唯一工作=kernel.py 装配(blob 打包+metadata),点火触发时执行。
 ## 2026-12-13 05:00 — 双槽并行实况 + 配额燃烧预警(resume 能力核验 PASS)
 
 - depthkv-adapt-v2 僵尸排队 12h 后于 ~04:30 进槽 RUNNING(无需重 push,平台侧排队毛刺);
