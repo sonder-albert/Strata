@@ -1,3 +1,12 @@
+## 2026-12-13 03:10 — dflash2 hf-capture 实验卡预注册 + DFlash2 权重 dataset 化完成
+
+- 实验卡(research/dflash2-hfcapture-experiment-card.md):H-Q(量化特征移位)vs H-T(tap 语义错位)
+  判别实验预注册——bf16 原生精度重采 tap 重跑同一接受率协议,这是 draft 阶段总开关级判决
+  (两出路工作量差一个数量级)。本地物理不可行(专家 JIT dequant CPU 流量数小时级),Kaggle-only,
+  fwd-only ~1h 成本,队列为 depthkv 之后、codec probe 之前。
+- 缺口关闭一项:incoai DFlash2 官方权重已打包上传 canhun2026/inkling-dflash2-official
+  (model.safetensors 989,975,616B + config + sglang 参考实现),kernel 可直接 dataset 挂载。
+  剩余唯一缺口=kernel 骨架组装(~150 行 glue),按纪律点火触发时再做防设计漂移。
 ## 2026-12-13 00:35 — 双槽填满:engram fp16 手动点火 v13(depthkv 队列僵局下的配额利用裁决)
 
 - 现场:depthkv-adapt-v2 自 20:16 QUEUED 已 8h+(异常偏长但在观察窗内),engram repush watcher 因
