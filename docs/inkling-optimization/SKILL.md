@@ -11713,3 +11713,20 @@ payload 字节一致、零解码失败**——snapshot-drift 规则在点火前�
 train-texts),engram fp16 七挂载正确(追加 hy4-engram-kit/int8/fp16-a/fp16-b),enable_gpu/internet
 均正确。Kaggle API 实测七个 dataset 全部 status=ready。点火前夜资源侧零缺口:
 重建路径可执行(上一条)+载荷零漂移+元数据正确+数据集就绪,剩余唯一变量是配额刷新本身。
+
+## 2026-12-12 09:10 — 配额刷新点火执行:loom v6+lla RUNNING,僵尸 watchdog 清理
+
+- **loom v6 已点火**:12-12 08:01:17 push 成功(配额 0s 窗口准点打开),KernelWorkerStatus.RUNNING;
+  死亡点初检通过——selftest admission gates 阶段、Tesla T4 cc7.5 识别、empty skeleton materialized on gpu,
+  数据集 symlink 挂载路径生效(零下载)。点火到 RUNNING 延迟 <30s,无编排层损耗。
+- **lla-probe 同步 RUNNING**(08:01:10 窗口同开即推)。
+- **depthkv v7/engram 正确排队**:2 并发槽被 loom v6+lla 占满,两条链无限地平线 15min 节拍重试,
+  loom v6(~5h)完成后自动补位——这是修复后设计行为,非故障。
+- **僵尸 watchdog 险情已处置(09:05)**:screen quit 只杀窗口不杀 shell 进程,12-11 修复时旧版
+  loom v6/dkv v7/lla v1 三个 shell 链存活,点火后与新版并行重试(旧版内存中是修复前的有界预算
+  和重复推送逻辑——loom v6 完成后会再次推送重复内核烧 5h 配额)。已全部按 pid 击杀,
+  存活链=loom v6(exit 正常)/dkv v7 修复版/lla(已推送退出)/engram v3。
+  **操作教训**:重启 screen 托管的 bash 循环脚本,必须先按 pid 杀旧 shell 链再启新 screen,
+  不能只 screen -X quit;审计命令 ps aux|grep push_watchdog,一行一链为健康。
+- **loom log streamer 复职**:旧 streamer 死于 12-09(colab supervisor 屏幕同名混淆,loomv6sv 是
+  colab 车道不是 kaggle 流),已重启 screen loomstream,v6 会话流确认在收。
