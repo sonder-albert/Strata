@@ -11767,3 +11767,27 @@ engramrearm watcher:检测到 depthkv push 成功后自动删 flag 并重启 eng
   (loom+dkv 先撞线)已满足,不再仲裁,避免仲裁链层数膨胀。
 - **周配额会计修正**:loom v6 ~5h + depthkv v7 ~5.4h + lla v1+v2 损失 ~3h + lla v3 ~0.7h
   + engram ~1.8h ≈ 15.9h,30h 预算内仍有 ~14h 余量,无缺口。
+
+## 2026-12-12 15:20 — 配额数学崩塌实测:69s/步(估 12s),depthkv v7 止损删除,重设计立项
+
+**实测**:loom v6 base 臂 250 步 wall 282 min = **68-69s/步**(prelaunch audit 按 12s 无实证基线
+估计,最坏情形翻倍实锤)。含义:loom v6 六臂总成本 ~28.8h,单 12h session cap 只能装
+base+lora+部分 headattn;depthkv v7 1500 优化步 × 4 micro = 6000 micro-step × seq1024 在
+同速率下需 **18-25h**,本周预算(30h)物理不可能。**全周未修正需求 63h vs 预算 30h**。
+
+**已执行的止损**:
+1. depthkv v7 kernel 在 QUEUED 状态(零秒训练消耗)即删除——delete_kernel API 路径
+   (cancel_kernel_session 需要 numeric session id,QUEUED 态无 session id 可寻址;
+   教训登记:杀 queued kernel 的可用路径是 delete,不是 cancel)。v7 push watchdog 已击杀,
+   不再重推——**按原设计点火=确定性浪费**。
+2. loom v6 继续跑完本周:session cap 内落 base+lora 完整曲线+部分 headattn,
+   journal/ckpt 已设计成 cancel 可收割——本周定位转为**判决数据的第一 partial 切片**,
+   与预注册"第一周沦为步时标定轮"的最坏剧本一致,不算额外失败。
+
+**配额重设计立项(本周余量 ~22h 扣除 loom v6 ~12h 后 ~10h 可用)**:
+- depthkv v8:预算压到 ~5h = 步数削减(收敛证据在 val_every=250 checkpoint 的前 1/3 段
+  已有判决信息,审计原文承认)+ seq/accum 复核;新步数按实测速率反推,不再用无基线估计。
+- lla v3 (~0.7h) 与 engram (~1.8h) 小而美,本周必保。
+- loom v6 下周续训切片由 harvest 的 ckpt resume 链承载,不需要本周挤入。
+- **根因纪律:任何云训练的步时估计必须有实测锚,没有实测锚的预算表写"第一周=标定轮"
+  并在队列排序时按标定轮对待**——这条已三次回本(ctrlgate/depthkv v5/loom v6)。
