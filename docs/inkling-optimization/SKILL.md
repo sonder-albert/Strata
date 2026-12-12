@@ -11730,3 +11730,14 @@ train-texts),engram fp16 七挂载正确(追加 hy4-engram-kit/int8/fp16-a/fp16-
   不能只 screen -X quit;审计命令 ps aux|grep push_watchdog,一行一链为健康。
 - **loom log streamer 复职**:旧 streamer 死于 12-09(colab supervisor 屏幕同名混淆,loomv6sv 是
   colab 车道不是 kaggle 流),已重启 screen loomstream,v6 会话流确认在收。
+
+## 2026-12-12 10:40 — lla-probe 首轮 ERROR 修复重推 RUNNING(摘要在写入前一刻崩)
+
+首轮 lla-probe(08:01 点火)在 2.3h 处 ERROR:频谱采集全部完成(6 文本 × 36 (pass,ll) 对),
+但报告写入前的 compressibility digest 触发 `ValueError: too many values to unpack`——
+contrast_report 键是 'll{n}/{name}' 字符串,代码按元组解包。教训:这类"采集完死在输出
+写入前"的 bug 最贵,GPU 时间全烧。已修复(keystr.split('/')[-1] 取值),rebuild+payload
+内嵌验证+repush,Kernel version 2 RUNNING(10:37)。首轮 v1 频谱采集数字(ll0-11 的
+K/V e1 与 cos01)已落盘 /tmp/lla_err 可资对照但报告未成形,不作判决依据。
+操作教训追加:Kaggle 探针脚本的主路径 dry-run 必须覆盖到"报告序列化"这一行——
+采集循环正确不代表输出路径正确,输出路径 bug 的成本=整轮配额。
