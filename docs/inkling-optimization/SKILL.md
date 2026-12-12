@@ -11802,3 +11802,15 @@ run.py 默认值已改、rebuild 验证、dkvv8push watchdog 无限地平线挂�
 **lla v3 PUSHED 15:12**(撞槽 15min 后成功进槽,loom v6 占第二槽)。
 排队现状:loom v6 RUNNING(session cap ~20:00)+ lla v3 RUNNING(~0.7h);
 lla 完成后 engram 与 depthkv v8 竞争第三槽——本周 GPU 总需求封顶 ~20h,30h 预算无挤压。
+
+## 2026-12-12 19:00 — 收割链断点修复:depthkv/lla harvest 标记与 v8/v3 对齐 + 僵尸收割者清理
+
+**断点**:depthkv_lla_harvest.sh 盯 push_watchdog_v7.log 的 "DEPTHKV PUSHED" 与 v1 时代的
+push_watchdog.log 的 "LLA PUSHED"——v7 kernel 已删、v8 用 v8 日志与 "DEPTHKV V8 PUSHED" 标记,
+lla 已推进到 v3 链——两处标记永不出现,收割链会无限挂起,产出搁浅服务器端(正是该 harvest
+脚本当初要解决的问题本身)。已对齐 v8/v3 标记并重启单例。
+**僵尸收割者清理**:loom v6 harvest 发现第二份僵尸拷贝(5266/5267,12-07 残留)已击杀;
+教训与 push watchdog 同类——**watcher 链换版时,旧版进程必须用 ps 审计击杀,不能假设
+screen 管理覆盖了进程**。当前进程级审计结果:loom harvest 1 链、dkv/lla harvest 1 链
+(含两个并行 subshell)、loom push 已退出(推送成功)、dkv v8 push 1 链、lla v3 push 已退出、
+engram repush 1 链、engramrearm 已退出(使命完成)。
