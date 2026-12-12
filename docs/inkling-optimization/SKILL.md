@@ -11741,3 +11741,14 @@ contrast_report 键是 'll{n}/{name}' 字符串,代码按元组解包。教训:�
 K/V e1 与 cos01)已落盘 /tmp/lla_err 可资对照但报告未成形,不作判决依据。
 操作教训追加:Kaggle 探针脚本的主路径 dry-run 必须覆盖到"报告序列化"这一行——
 采集循环正确不代表输出路径正确,输出路径 bug 的成本=整轮配额。
+
+## 2026-12-12 12:00 — 槽位优先级仲裁:engram 停让 depthkv v7,自动复位链已武装
+
+**问题**:lla v2 完成释放槽位时,depthkv v7 与 engram fp16 两条独立 watcher 同节拍竞争,
+约 50% 概率 engram 先抢到——违反"loom v6+depthkv 先撞线"的已 settle 依赖序,且
+dkv 被推后 1.8h 会压缩周配额尾部余量。
+**处置**:engram repush 已停(stop flag+pkill,在其 15min sleep 中无害化),新建
+engramrearm watcher:检测到 depthkv push 成功后自动删 flag 并重启 engramrepush screen,
+全程无人值守。依赖序现在由编排保证而非运气。
+操作教训:多条独立 watcher 抢同一资源槽,优先级不能靠"重试节拍相位"这种隐性机制,
+必须显式仲裁;凡"概率上迟早对"的调度都是错的。
