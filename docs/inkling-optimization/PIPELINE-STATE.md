@@ -1,3 +1,27 @@
+## 2026-12-13 19:25 — EcoSpec Phase-1 predictor 判决落地：draft latent 零信息（负结果，DOWNGRADE）
+
+**判决：DOWNGRADE-chain-heuristic（设计档内置回退路径触发）。** 三 nd 一致且证据链完整：
+
+- 三流捕获端到端成功（22,350 行 join,unconsumed=0,G1-G5 全 PASS）——管线无罪,负在特征。
+- **recall@k 全线低于随机基线**：nd6 recall@8/16/32 = 0.30/0.45/0.64,
+  随机基线（128 选 k 命中 8 真值的期望覆盖）= **0.398/0.642/0.868**。
+  MLP 在 holdout 上的 expert-routing 预测比掷骰子还差——256 维 draft-time latent
+  对 trunk expert routing **不携带可用信息**,不是优化不足（曲线随 k 平滑单调是典型噪声谱）。
+- 第一轮评估曾报语义bug：对累计 union 测 recall@8 结构性封顶不可达,已修正为 per-row 目标重测,
+  结论方向不变且更强（修正前后都不达标,修正后有了随机基线对照的判决力）。
+- **marginal 标量有部分信号**（nd3/nd6 MAE 17-18 vs 常数基线 65,~3.8×）——但 nd1 拆解揭示
+  危险:主要学习的是"深行 reuse 多"的窗口位置先验,非内容依赖成本。此信号可留作
+  cost-model 常数项改进,不构成 predictor 立项依据。
+- **机理归因（与 q33 翻案互洽）**：expert 选择由 trunk hidden 决定,drafter 的 256 维 Markov RNN
+  latent 是为 token 预测压缩的 bottleneck,routing 信息在压缩中丢失。EcoSpec 论文原版用
+  drafter 自身各层 hidden（其 drafter 是 trunk 的早退分支,与目标模型共享表征）;
+  我们的 DSpark 是独立小模型——**分布偏移防线 correct,但特征通道选错了对象**。
+- **后果与路线**：① EcoSpec 按此特征通道判决死刑,不追加训练投资;② marginal 常数项
+  发现并入 cost model;③ 若重启,唯一诚实的特征是 verify-time trunk hidden——但这把
+  "预测"变成"测量后重放",收益结构根本不同,需重新做 Phase-0 级 sizing 不可直接挪用;
+  ④ chain-only heuristic 路线保留（设计档原回退：不接受窗口 = 不做选择,无回归）。
+- 工具链全部入库可用:ecospec_capture/validate/build_dataset/train_predictor +
+  TKD3 引擎格式 + latent dump 双路径——若未来换特征(如 trunk tap),管线可复用。
 ## 2026-12-13 18:50 — TKD3 格式升级 + 三流捕获链重启 + join 管线第一件落地
 
 - **v2→v3 纠错（捕获数据作废前拦截）**：chain 部分拒绝破坏跨窗锚点线性,v2 记录无法

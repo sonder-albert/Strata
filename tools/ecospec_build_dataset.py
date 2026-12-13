@@ -101,9 +101,9 @@ def build(nd, verbose=True):
             continue
         lat_map[(l['apos'], l['i'])] = l['lat']
 
-    X, Ymarg, Yhot = [], [], []
+    X, Ymarg, Yhot, Yrow = [], [], [], []
     stats = {'windows': 0, 'rows_total': 0, 'rows_joined': 0, 'rows_dropped_nolatent': 0,
-             'rows_dropped_prefill': 0, 'latents_unconsumed': len(lat_map)}
+             'rows_dropped_prefill': 0, 'rows_anchor_accum_only': 0, 'latents_unconsumed': len(lat_map)}
     consumed_keys = set()
     # bitpack helper: 48 visits x 128 experts -> [48,16] uint8
     def pack_visit_bits(visit_expert_sets):
@@ -121,16 +121,17 @@ def build(nd, verbose=True):
             continue
         stats['windows'] += 1
         stats['rows_total'] += M
-        # per-row expert sets per visit, with phys decomposition
+        # per-row expert sets per visit, with phys decomposition. Rows WITHOUT a
+        # latent (structurally row 0, the anchor — its latent was never captured as
+        # a chain step) still feed the cumulative union: the marginal cost of row m
+        # is its experts new vs rows 0..m-1, so skipping the anchor row's experts
+        # would corrupt every later row's marginal. Only latent-bearing rows emit
+        # training examples; latentless rows are accumulation-only, not drops.
         seen_pairs = set()          # (phys_layer, expert) cumulative within window
-        row_examples = []
-        ok = True
+        row_examples = []           # (m, key_or_None, marginal, row_sets)
         for m in range(M):
             key = (w['pos'], m)
-            if key not in lat_map:
-                ok = False
-                stats['rows_dropped_nolatent'] += 1
-                break
+            has_lat = key in lat_map
             row_sets = {}
             marginal = 0
             for v in range(nv):
@@ -141,17 +142,20 @@ def build(nd, verbose=True):
                     if (pl, e) not in seen_pairs:
                         marginal += 1
                         seen_pairs.add((pl, e))
-            row_examples.append((key, marginal, row_sets))
-        if not ok or not row_examples:
-            continue
-        # cumulative union multi-hot per row
+            row_examples.append((m, key if has_lat else None, marginal, row_sets))
+            if not has_lat:
+                stats['rows_anchor_accum_only'] = stats.get('rows_anchor_accum_only', 0) + 1
+        # cumulative union multi-hot per row; examples only where a latent exists
         cum_sets = {v: set() for v in range(nv)}
-        for idx, (key, marginal, row_sets) in enumerate(row_examples):
+        for m, key, marginal, row_sets in row_examples:
             for v in range(nv):
                 cum_sets[v] |= row_sets[v]
+            if key is None:
+                continue
             X.append(lat_map[key])
-            Ymarg.append((idx, marginal))
+            Ymarg.append((m, marginal))
             Yhot.append(pack_visit_bits(cum_sets).copy())
+            Yrow.append(pack_visit_bits(row_sets).copy())
             consumed_keys.add(key)
             stats['rows_joined'] += 1
     stats['latents_unconsumed'] -= len(consumed_keys)
@@ -164,16 +168,18 @@ def build(nd, verbose=True):
     for r, (idx, marg) in enumerate(Ymarg):
         Ym[r, idx] = marg
     Yh = np.stack(Yhot)
+    Yr = np.stack(Yrow)
     out = f'/tmp/ecospec_dataset.nd{nd}.npz'
-    np.savez_compressed(out, X=Xa, Y_marginal=Ym, Y_multihot=Yh)
+    np.savez_compressed(out, X=Xa, Y_marginal=Ym, Y_multihot=Yh, Y_rowhot=Yr)
     meta = {'nd': nd, 'rows': len(X), 'stats': stats,
             'X': 'float32 [n,256] draft-time latent (chain path=0)',
             'Y_marginal': 'int16 [n,16], nonzero only at row-in-window index — marginal new (phys,expert) pairs',
-            'Y_multihot': 'uint8 [n,48,16] bitpacked cumulative union multi-hot (128 experts per visit)'}
+            'Y_multihot': 'uint8 [n,48,16] bitpacked cumulative union multi-hot (128 experts per visit)',
+            'Y_rowhot': 'uint8 [n,48,16] bitpacked PER-ROW expert multi-hot — the primary prediction target'}
     json.dump(meta, open(out + '.meta.json', 'w'), indent=1)
     if verbose:
         print(f'nd{nd}: rows={len(X)} windows={stats["windows"]} joined={stats["rows_joined"]} '
-              f'dropped_nolatent={stats["rows_dropped_nolatent"]} dropped_prefill={stats["rows_dropped_prefill"]} '
+              f'anchor_accum={stats["rows_anchor_accum_only"]} dropped_prefill={stats["rows_dropped_prefill"]} '
               f'unconsumed_latents={stats["latents_unconsumed"]}')
     return {'nd': nd, 'rows': len(X), 'stats': stats,
             'verdict': 'OK' if len(X) >= 800 else 'INCONCLUSIVE-volume'}
