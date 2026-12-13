@@ -77,3 +77,14 @@ GPU/CPU 等价关键：量化器端 zero/scale 先转 fp16 再回 fp32 参与 q 
   要么承认 batch-1 decode 的字节大头不在 trunk attn 并转投 CB server merged-verify。
 - vanilla 量化器 H1 预期失败 + H2 封顶双重证据下，**继续投入 attention-int4 优化的边际价值低**；
   GPTQ 校准只解决 H1 不解决 H2 封顶。判决提交 pre-register 修正案讨论。
+
+
+## ERRATUM 2026-12-14（撤销"封顶判决"，改为"算术瓶颈待优化"）
+
+昨晚提交的"attention-only int4 数学性封顶 1.22×"系**口径错误**：误用物理权重字节
+633MB/2077MB≈30% 计算占比。正确口径（byte-economics-master-model.md §14-22 原文）：
+**loop trunk attn 每 token 流量 1365MB/2077MB = 66%**（物理权重每 pass 重复流动）。
+正确封顶：int4 后流量 1365→~680MB，总流量 2077→1392MB，**上限 1.49× > H2 1.35×，可达**。
+实测 29.8 tok/s ≈ Q8 持平意味着 **kernel 算术仍是瓶颈**（每权重字节 ALU 操作翻倍），
+不是字节流。纠正后的路线：int4 attention 臂仍然成立，关键路径 = mv1/mv kernel 的
+算术优化（fp16 向量点积 / int8 量化激活点积），与 H1 质量门并行推进。

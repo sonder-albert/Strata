@@ -12012,3 +12012,10 @@ vanilla 量化器 H1 也预期失败——该臂双重封顶，边际投资停�
 ① expert 字节流（nvfp4/mxfp8 既有 codec，合并 nvfp4 PR 线）② CB server merged-verify
 （batch amortize，byte-economics 第二投资项）③ H2 门重新校准需显式预注册修正。
 实现遗产完整可用：若未来需 int4 trunk（如 nvfp4 版式统一）,kernel/转换器/验证链全部就绪。
+
+## 2026-12-14 ERRATUM：int4 封顶判决撤销（本人口径错误）
+
+昨日"attn-only int4 封顶 1.22× 数学性不可达"系误用物理权重字节算占比。
+正确口径=每 token 流量：trunk attn 1365MB/2077MB=66%，int4 后上限 1.49×>H2 可达。
+实测持平 Q8 的真因=kernel 算术瓶颈（nibble 展开+fp32 点积），非字节流。
+路线恢复：int4 臂成立，关键路径=mv1 算术优化。教训：流量口径 vs 物理口径必须显式标注。
