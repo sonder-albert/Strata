@@ -11903,3 +11903,21 @@ eager/compiled 只差 5%）而是 **T4 的 bf16 GEMM 比 fp16 慢 25.6×**（1.5
   配额只投 hfcapture 1h + codec probe 2h（forward-only 短任务，僵尸形态结构性免疫）。
 - depthkv v8 hit-rate 0.297 的判别证据（engram 同 loader 表现）随 v13 报废而丢失，
   该疑点移交 hfcapture/codec probe 的 forward-only 验证路径判别。
+
+
+## 2026-12-13 wave96 补扫：幻觉防火墙+6、nano M1 Max 零件增量、无方向变更
+
+- 六条幻觉 arXiv 编号实锤（MixLoop 2612.11618 等，标题-编号全不匹配，搜索引擎摘要层
+  拼接产物，与 LoFormer/CARE 同族）——**纪律：第二波转述的 arXiv 编号必须开摘要页核对标题**。
+  详档 research/wave96-scan.md。
+- nanoattention mrexodia fork M1 Max Qwen4 车道 104.7 tok/s（DFlash2 v8 exact parity）——
+  可移植增量零件：weights-as-operand-A verify MMA rows>=2（与已结案 INK_MOE_MMA 不同轴，
+  是 verify rows 的 GEMV→GEMM 变形，CB server kernel 候选）+ split-K routed MoE b2..b8 +
+  prefill FP32 mean_KL 80× 改善（sq10 prefill 精度口径未测，候补低优先 GPU 探针）+
+  KV cartridge 42ms reload 参照。3-gram context-copy 176 tok/s 与 copy-prop REJECT 不冲突
+  （短 n-gram 免费命中 ≠ 长拷贝置换经济学）。
+- LoopMax 重复撞上无新增判决；TensorFold 主干 paired-head runtime 落地迹象（loop-aware
+  runtime 口味信号，nvfp4 PR review 时留意）；HF 社区本轮网络不可达未扫。
+- 同期：CodecSystemPatch v_proj 注入接线落地（codec probe 最后缺口关闭，b593c63fd）——
+  v0 控制臂按构造 bitwise、v1 非空转、reset 对齐三自测全过；loom/colab 僵尸 watcher
+  6+1 棵进程树按退役纪律清杀，12-19 点火序 watcher 点火时手工重建。
