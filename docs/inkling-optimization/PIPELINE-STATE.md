@@ -1,3 +1,10 @@
+## 2026-12-13 22:30 — trunk int4 量化质量门预注册冻结（主模型第一优先级落地）
+
+design/trunk-int4-quality-gate-prereg.md:H1 质量保留 ≥99% 与 H2 速度 ≥1.35× 双门,
+任一失败即 REJECT 无折中（减配铁律优先）。臂结构/验收门/反空转/点火顺序全冻结。
+router/gate 不动（expert 选择对量化噪声最敏感）,embedding/unembed 不动。
+下一步=转换器 CPU 路径+量化误差分布单测（GPU-free 可立即做,per-layer 误差爆炸
+则提前预警 H1)→ kernel 工程。
 ## 2026-12-13 22:15 — byte-economics 主模型发布：投资排序终审
 
 research/byte-economics-master-model.md 综合落地：12-08 kernel 探针系列与
