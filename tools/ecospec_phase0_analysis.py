@@ -58,16 +58,20 @@ def load_topk(path):
             arr = struct.unpack(f'<{n_visits * top_k}i', data[i * rec + 32:(i + 1) * rec])
             steps.append(arr)
     else:
-        # TKD2: variable-size records, walk the stream.
+        # TKD2/TKD3: variable-size records, walk the stream. v3 inserts M int32
+        # pos deltas between header and expert rows (consumed here for framing,
+        # row semantics unchanged — row0 analysis path unaffected).
         off = 0
         while off + 32 <= len(data):
             hdr = struct.unpack('<8i', data[off:off + 32])
-            if hdr[0] != 0x544B4432:
+            if hdr[0] not in (0x544B4432, 0x544B4433):
                 break  # misaligned — stop rather than parse garbage
             M = hdr[7]
-            if M < 1 or M > 8:
+            if M < 1 or M > 16:
                 break
             body = off + 32
+            if hdr[0] == 0x544B4433:
+                body += M * 4  # pos deltas (v3): framing only in this loader
             need = n_visits * M * top_k * 4
             if body + need > len(data):
                 break  # truncated tail record
