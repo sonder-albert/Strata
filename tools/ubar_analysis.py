@@ -64,9 +64,11 @@ def bootstrap(pts, reps=500):
     return bs[int(0.025 * len(bs))], bs[int(0.975 * len(bs))]
 
 def load_topk(path):
-    """INK_TOPK_DUMP binary (runner.h ~4720): per-step record =
-    8x int32 header (magic 'TKD1', version, pos, tok, n_visits, top_k, row_stride, pad)
-    followed by n_visits x top_k int32 (row 0 of each visit block, M==1).
+    """INK_TOPK_DUMP binary. Handles both TKD1 (v1, fixed-size records, M==1) and
+    TKD2 (v2, 2026-12-13, hdr[7]=M rows per step; per-visit row m contiguous at
+    visit_base + m*top_k). Analysis uses row 0 (the decode row) — verify rows are
+    the EcoSpec label stream consumed by the phase1 join pipeline, not by ubar.
+    TKD1: 8x int32 header then n_visits x top_k int32, fixed record size.
     Meta sidecar: <path>.meta.json"""
     meta_path = path + '.meta.json'
     if not os.path.exists(path) or not os.path.exists(meta_path):
@@ -74,16 +76,40 @@ def load_topk(path):
     meta = json.load(open(meta_path))
     n_visits = meta.get('n_visits', 48)
     top_k = meta.get('top_k', 8)
-    rec = 32 + n_visits * top_k * 4
     data = open(path, 'rb').read()
-    nsteps = len(data) // rec
     steps = []
-    for i in range(nsteps):
-        hdr = struct.unpack('<8i', data[i*rec:i*rec+32])
-        if hdr[0] != 0x544B4431:
-            break  # misaligned record stream — stop rather than parse garbage
-        arr = struct.unpack(f'<{n_visits*top_k}i', data[i*rec+32:(i+1)*rec])
-        steps.append(arr)
+    fmt = meta.get('format', 1)
+    if fmt == 1:
+        rec = 32 + n_visits * top_k * 4
+        nsteps = len(data) // rec
+        for i in range(nsteps):
+            hdr = struct.unpack('<8i', data[i*rec:i*rec+32])
+            if hdr[0] != 0x544B4431:
+                break  # misaligned record stream — stop rather than parse garbage
+            arr = struct.unpack(f'<{n_visits*top_k}i', data[i*rec+32:(i+1)*rec])
+            steps.append(arr)
+    else:
+        # TKD2: variable-size records, walk the stream.
+        off = 0
+        while off + 32 <= len(data):
+            hdr = struct.unpack('<8i', data[off:off+32])
+            if hdr[0] != 0x544B4432:
+                break  # misaligned — stop rather than parse garbage
+            M = hdr[7]
+            if M < 1 or M > 8:
+                break
+            body = off + 32
+            need = n_visits * M * top_k * 4
+            if body + need > len(data):
+                break  # truncated tail record
+            # row 0 of each visit: visits are strided by row_stride (= max_batch*top_k
+            # in the trace buffer) in-memory but written compactly as M rows per visit.
+            row0 = []
+            for v in range(n_visits):
+                vb = body + v * M * top_k * 4
+                row0.extend(struct.unpack(f'<{top_k}i', data[vb:vb + top_k*4]))
+            steps.append(row0)
+            off = body + need
     return steps, (n_visits, top_k)
 
 def ubar_stats(steps, shape, windows=(2, 3, 4, 5, 6, 7, 8, 9)):
