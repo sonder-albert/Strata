@@ -1,3 +1,17 @@
+## 2026-12-13 20:15 — verify 窗成本结构实测（副产物分析）：expert diversity 与窗深解耦
+
+- 窗内 marginal 曲线（修正 join 后）：首 draft 行 137 → 第 6 行 64,锚行 ~262;
+  nd=6 全窗 distinct (phys,expert) ~951 vs 线性估计 2688(0.35×)。
+- **跨窗 marginal expert diversity 与窗深弱相关**：nd1/3/6 每窗新 expert 192/255/335——
+  深度翻 6 倍,diversity 只涨 1.7×。token 身份驱动路由(q33)的必然结果：
+  连续 token 的 expert 集高度重叠,深窗并不显著扩大字节流。
+- 真正的时间成本门：引擎 MoE 是流式读取,窗内 distinct expert 数（nd3~609,nd6~816）
+  决定字节量;amortized diversity 数字不能当成本用（无跨窗 expert 缓存）。
+- 结论性含义：verify 深窗的真实经济性由 accept yield 决定,不由 expert 多样性决定;
+  nd 调优的正确问题域是 acceptance 曲线×窗字节成本,不是 expert reuse 预估。
+  数据资产入 eval-results(ecospec_amortized_cost.json/marginal_curves.json)。
+- EcoSpec 线全部结案。下一批 GPU-free 候选：wave97 社区补扫、nd 最优性实证设计
+  （需 GPU 窗口）、loom v7 设计文档。
 ## 2026-12-13 19:55 — EcoSpec 复核闭环：join 差一修正后死刑加强 + marginal 成本结构正资产
 
 - **vacuity 防线抓到 join 差一**（发布前拦截）：verrow 实证 row i 在 cur_pos+i,
