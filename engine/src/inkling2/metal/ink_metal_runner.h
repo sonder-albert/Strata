@@ -277,6 +277,23 @@ struct InkMetalRunner {
         const char* e = std::getenv("INK_DRAFT_TOP8_DUMP");
         return e && e[0];
     }();
+    // ---- INK_DRAFT_LATENT_DUMP=<file> (ecospec-phase1-implementation-spec.md change 2) ----
+    // Chain-path draft-time feature channel: after each mrnn dispatch in
+    // dspark_draft_block8, a p_copy_f32 sidecar persists the step latent (256 fp32)
+    // into bd_latent_steps[(s-1)*256] (~1us/step, never read back into the numeric
+    // path). After the graph the host appends one binary record per step
+    // (16B key header + 256 fp32) with join keys mirroring INK_DRAFT_TOP8_DUMP:
+    // slot/apos/i/plen, pos = apos + i, dump row i = chain step s = i+1. Pure
+    // sidecar: env unset -> no buffer allocated, zero added dispatches, bitwise
+    // identical. Tree-path main-stem latents persist in bd_tree_states already;
+    // their host read is a separate follow-up (chain capture is the batch-1
+    // production protocol). Distribution-shift defense: this is strictly the
+    // draft-time latent — no verify-time hidden may ever join the feature side.
+    bool use_draft_latent = [] {
+        const char* e = std::getenv("INK_DRAFT_LATENT_DUMP");
+        return e && e[0];
+    }();
+    mtl::Buffer bd_latent_steps;   // [8][256] fp32, lazily allocated when env set
     // plen of the request currently occupying each backend slot, fed by the serve
     // layer through dspark_note_plen() before each draft (-1 = unknown/noted nowhere).
     int draft_slot_plen[64] = {};
@@ -1148,6 +1165,11 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             }
             bd_cand_val    = cx->alloc(7ul * 512ul * sizeof(float));
             bd_cand_idx    = cx->alloc(7ul * 512ul * sizeof(int32_t));
+            if (use_draft_latent) {
+                // 8 slots x 256 fp32; slots 0..n_steps-1 hold chain steps s=1..n_steps
+                // (slot s-1 <- mrnn output of step s). 8 KiB, trivially cheap.
+                bd_latent_steps = cx->alloc(8ul * 256ul * sizeof(float));
+            }
             if (use_dspark_sampled) {
                 // dense corrected z rows for the sampled chain scan; width follows the
                 // backend logits rows (crop width under vocab shortlist, full otherwise).
@@ -5088,6 +5110,18 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                           mtl::Arg::B(bd_state), mtl::Arg::B(bd_latent)};
                 ds.push_back(std::move(d));
             }
+            if (use_draft_latent) {
+                // INK_DRAFT_LATENT_DUMP sidecar: persist this step's mrnn latent before the
+                // next mrnn overwrites bd_latent. Pure copy, never read back into the
+                // numeric path — chain bitwise identical with env unset (no dispatch).
+                mtl::Dispatch dc;
+                dc.p = &p_copy_f32;
+                dc.grid[0] = 1; dc.tg[0] = 256;
+                dc.args = {mtl::Arg::B(bd_latent),
+                           mtl::Arg::B(bd_latent_steps, (size_t)(s - 1) * 256ul * sizeof(float)),
+                           mtl::Arg::V(256)};
+                ds.push_back(std::move(dc));
+            }
             if (use_dspark_meff) {
                 const size_t boff = (size_t)(s - 1) * (size_t)V * sizeof(float);
                 mtl::Dispatch dm;
@@ -5305,6 +5339,56 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 t8_warned = true;
                 std::fprintf(stderr, "[ink TOP8] INK_DRAFT_TOP8_DUMP requires the M_eff chain path "
                                      "(use_dspark_meff); the classic hidden_out path is not instrumented, dump skipped\n");
+            }
+        }
+
+        // INK_DRAFT_LATENT_DUMP=<file>: per chain step append one binary record =
+        // 8x int32 key header + 256 fp32 latent. hdr layout:
+        //   [0] magic 'DLD1' (0x444C4431)  [1] version 1  [2] slot  [3] apos
+        //   [4] i (draft index 0..nd-1, dump row = chain step s = i+1, pos = apos + i)
+        //   [5] plen  [6] draft_tok chain[i+1]  [7] reserved
+        // Keys mirror INK_DRAFT_TOP8_DUMP rows exactly, so the three streams
+        // (latent x TKD2 labels x top8 candidates) join on (slot, apos, i, plen).
+        // Binary not JSONL: 1 KiB/step of fp32 is too dense for text.
+        if (use_draft_latent) {
+            static FILE* latfp = [] {
+                const char* p = std::getenv("INK_DRAFT_LATENT_DUMP");
+                if (!p || !p[0]) return (FILE*)nullptr;
+                FILE* f = std::fopen(p, "ab");
+                if (!f) {
+                    std::fprintf(stderr, "[ink LATENT] open failed: %s\n", p);
+                } else {
+                    std::fprintf(stderr, "[ink LATENT] draft chain latent capture -> %s "
+                                         "(binary DLD1: 8xi32 keys + 256 f32; join slot/apos/i/plen)\n", p);
+                }
+                return f;
+            }();
+            static bool lat_meta_done = false;
+            if (latfp && !lat_meta_done) {
+                lat_meta_done = true;
+                std::string mp = std::string(std::getenv("INK_DRAFT_LATENT_DUMP")) + ".meta.json";
+                FILE* mf = std::fopen(mp.c_str(), "w");
+                if (mf) {
+                    std::fprintf(mf, "{\"format\":1,\"magic\":\"DLD1\",\"dtype\":\"float32\",\"latent_dim\":256,\"record_bytes\":1056,\"hdr\":\"8xi32: magic,version,slot,apos,i,plen,draft_tok,reserved\",\"join_keys\":[\"slot\",\"apos\",\"i\",\"plen\"],\"pos\":\"apos+i\",\"semantics\":\"mrnn latent of chain step s=i+1, the drafter state predicting chain[i+1] before the step-s scan; strictly draft-time, no verify hidden\",\"chain_only\":1}\n");
+                    std::fclose(mf);
+                }
+            }
+            if (latfp) {
+                const float* lat = bd_latent_steps.as<float>();
+                const int plen = (slot >= 0 && slot < 64) ? draft_slot_plen[slot] : -1;
+                for (int i = 0; i < n_steps; ++i) {
+                    int32_t hdr[8] = {};
+                    hdr[0] = 0x444C4431;   // 'DLD1'
+                    hdr[1] = 1;
+                    hdr[2] = slot;
+                    hdr[3] = anchor_pos;
+                    hdr[4] = i;
+                    hdr[5] = plen;
+                    hdr[6] = chain[i + 1];
+                    std::fwrite(hdr, 4, 8, latfp);
+                    std::fwrite(lat + (size_t)i * 256, sizeof(float), 256, latfp);
+                }
+                std::fflush(latfp);
             }
         }
 
