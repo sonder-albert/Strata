@@ -11990,3 +11990,15 @@ beam 可能转正,逐请求 adapt 是正确机制。
 batch-1 投机全线亏速且 EcoSpec 特征死刑。**30→45-60 tok/s 唯一现实路径=trunk int4/nvfp4
 量化+主流 bench 质量门**（1365→680MB 且 232MB/pass 进 SLC 双重收益）,其次是
 CB server merged-verify 的 parallel 摊薄。投资顺序以此为准,勿在 ±10-20% 量级方向恋战。
+
+## 2026-12-13 int4 质量门第①②步落地：误差探针+变体对照+转换器+kernel 规格
+
+- **vanilla int4 g64 SNR 仅 19.1-20.9dB 且 132 张量无层间差异**（int4-roundtrip-probe.md）——无"安全层"可选，
+  selective-precision 捷径封死。变体对照决定性：对称更差(18.9)、clip999 无增益(20.7)、g32 +1.3dB、g16 才 23.6dB
+  （字节代价不合算）——**量化器微调校不回 H1，error-feedback(GPTQ 类)是唯一回退臂**（int4-variant-probe.md）。
+  注意口径：这是权重空间 SNR；LLM 质量由激活加权误差决定，权重 SNR 低 ≠ H1 必败，但预期管理按失败为基线。
+- **转换器 trunk_int4_convert.py 完成**：sq10t4.strata 已产出（9726MB，trunk attn 132 张量 Q8 633MB→356MB），
+  POST-VERIFY PASS（逐字节 spot-check 非转换张量）。seq-quant 口径：Q8 解码上再量化，噪声叠加已记录。
+- **I4G64A 格式契约冻结**（design/i4g64a-metal-kernel-spec.md）：fp16 zero/scale 双 plane + nibble packed payload，
+  每行 0.5625×。kernel 三步验证链：合成 bitwise harness → smoke → 五件套门。M>8 GEMM 初版不做。
+- 下一动作：ink_linear_i4g64a_mv1/mv 两个 kernel + dispatch + 合成 harness（GPU-free 可写完，测试需 GPU 窗口）。
