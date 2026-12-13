@@ -1,3 +1,15 @@
+## 2026-12-13 19:55 — EcoSpec 复核闭环：join 差一修正后死刑加强 + marginal 成本结构正资产
+
+- **vacuity 防线抓到 join 差一**（发布前拦截）：verrow 实证 row i 在 cur_pos+i,
+  正确配对 latent(apos,i)↔row m=i+1（锚行无 latent 是对的）。修正后 join 行数
+  与 latent 记录逐数一致（3048/5931/9927）——口径自洽。
+- **干净口径重训**：recall@8/16/32 = 0.25-0.32/0.40-0.49/0.61-0.69,仍全线低于
+  随机基线 0.40/0.66/0.90——**死刑判决在正确口径下成立,EcoSpec 特征通道结案**。
+  verdict 文档已补修正章节（含两道防线各自抓错的完整教训链）。
+- **正资产**：marginal 成本曲线干净——首 draft 行 137,逐行衰减至第 6 行 64;
+  nd=6 全窗实际 expert 成本 ~951 vs 线性估计 2688(0.35×)。verify 深窗口经济性
+  被线性模型系统性低估,为 nd 选择/verify-row 预算的实测修正输入。
+- 报告入 eval-results;工具链与数据保留可复用。
 ## 2026-12-13 19:25 — EcoSpec Phase-1 predictor 判决落地：draft latent 零信息（负结果，DOWNGRADE）
 
 **判决：DOWNGRADE-chain-heuristic（设计档内置回退路径触发）。** 三 nd 一致且证据链完整：

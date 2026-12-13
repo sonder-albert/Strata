@@ -130,8 +130,13 @@ def build(nd, verbose=True):
         seen_pairs = set()          # (phys_layer, expert) cumulative within window
         row_examples = []           # (m, key_or_None, marginal, row_sets)
         for m in range(M):
-            key = (w['pos'], m)
-            has_lat = key in lat_map
+            # corrected join (2026-12-13, vacuity catch): latent(apos, i) is the state
+            # BEFORE predicting chain[i+1]; chain[i+1] is verified at window row m=i+1
+            # (verrow convention: row i sits at cur_pos+i; row 0 is the anchor consuming
+            # next_tok — it never has a latent, correctly). The first-cut m=i pairing was
+            # a systematic one-row feature-label shift — noise by construction.
+            key = (w['pos'], m - 1) if m >= 1 else None
+            has_lat = key is not None and key in lat_map
             row_sets = {}
             marginal = 0
             for v in range(nv):
@@ -159,6 +164,8 @@ def build(nd, verbose=True):
             consumed_keys.add(key)
             stats['rows_joined'] += 1
     stats['latents_unconsumed'] -= len(consumed_keys)
+    # note: chain step nd (i=nd-1 -> row nd) IS consumed; only the final chain token's
+    # own step has no verify row when the window is full-length
 
     if not X:
         return {'nd': nd, 'error': 'no joined rows', 'stats': stats}
