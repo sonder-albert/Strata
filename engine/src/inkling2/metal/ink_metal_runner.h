@@ -294,6 +294,54 @@ struct InkMetalRunner {
         return e && e[0];
     }();
     mtl::Buffer bd_latent_steps;   // [8][256] fp32, lazily allocated when env set
+
+    // Shared INK_DRAFT_LATENT_DUMP write-out for both draft paths (chain block8 and
+    // tree main stem). hdr[7] carries the path tag: 0 = chain step latent from
+    // bd_latent_steps, 1 = tree main-stem step latent from bd_tree_states. Keys and
+    // step semantics are identical across paths (i = draft index 0..n-1, pos = apos+i,
+    // latent of chain step s = i+1 predicting chain[i+1]).
+    void latent_dump_records(int slot, int anchor_pos, int n, const float* lat_base,
+                             const int32_t* chain, int path_tag) {
+        if (!use_draft_latent || n <= 0) return;
+        static FILE* latfp = [] {
+            const char* p = std::getenv("INK_DRAFT_LATENT_DUMP");
+            if (!p || !p[0]) return (FILE*)nullptr;
+            FILE* f = std::fopen(p, "ab");
+            if (!f) {
+                std::fprintf(stderr, "[ink LATENT] open failed: %s\n", p);
+            } else {
+                std::fprintf(stderr, "[ink LATENT] draft latent capture -> %s "
+                                     "(binary DLD1: 8xi32 keys + 256 f32; join slot/apos/i/plen; hdr[7] path 0=chain 1=tree-main)\n", p);
+            }
+            return f;
+        }();
+        static bool lat_meta_done = false;
+        if (latfp && !lat_meta_done) {
+            lat_meta_done = true;
+            std::string mp = std::string(std::getenv("INK_DRAFT_LATENT_DUMP")) + ".meta.json";
+            FILE* mf = std::fopen(mp.c_str(), "w");
+            if (mf) {
+                std::fprintf(mf, "{\"format\":1,\"magic\":\"DLD1\",\"dtype\":\"float32\",\"latent_dim\":256,\"record_bytes\":1056,\"hdr\":\"8xi32: magic,version,slot,apos,i,plen,draft_tok,path(0=chain,1=tree-main)\",\"join_keys\":[\"slot\",\"apos\",\"i\",\"plen\"],\"pos\":\"apos+i\",\"semantics\":\"mrnn latent of chain step s=i+1, the drafter state predicting chain[i+1] before the step-s scan; strictly draft-time, no verify hidden\"}\n");
+                std::fclose(mf);
+            }
+        }
+        if (!latfp) return;
+        const int plen = (slot >= 0 && slot < 64) ? draft_slot_plen[slot] : -1;
+        for (int i = 0; i < n; ++i) {
+            int32_t hdr[8] = {};
+            hdr[0] = 0x444C4431;   // 'DLD1'
+            hdr[1] = 1;
+            hdr[2] = slot;
+            hdr[3] = anchor_pos;
+            hdr[4] = i;
+            hdr[5] = plen;
+            hdr[6] = chain[i + 1];
+            hdr[7] = path_tag;
+            std::fwrite(hdr, 4, 8, latfp);
+            std::fwrite(lat_base + (size_t)i * 256, sizeof(float), 256, latfp);
+        }
+        std::fflush(latfp);
+    }
     // plen of the request currently occupying each backend slot, fed by the serve
     // layer through dspark_note_plen() before each draft (-1 = unknown/noted nowhere).
     int draft_slot_plen[64] = {};
@@ -2475,11 +2523,14 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             return (p && p[0]) ? std::fopen(p, "ab") : nullptr;
         }();
         // TKD2 (2026-12-13, ecospec-phase1-implementation-spec.md): the gate widens from
-        // M==1 to M<=8 — verify-window rows ARE the EcoSpec label stream, and wave29 already
+        // M==1 to M<=16 — verify-window rows ARE the EcoSpec label stream, and wave29 already
         // made the router path fill b_topk_trace per-row for M>1 (rows laid flat [row][k]).
-        // Records written in v2 format carry M in hdr[7]; v1 readers pinned to M==1 traffic
-        // see no format change because hdr[1] steps to 2 (they must reject on version).
-        const bool topkdump_on = topkdump_fp && trace_experts && !is_tree && M <= 8 && n_active_slots == 1;
+        // M<=16 (not the spec's first-cut 8): production beam-tree verify windows go up
+        // to INK_VERIFY_ROW_CAP=16 rows, and an 8-cap would silently bias the label stream
+        // toward small windows. Records written in v2 format carry M in hdr[7]; v1 readers
+        // pinned to M==1 traffic see no format change because hdr[1] steps to 2 (they must
+        // reject on version).
+        const bool topkdump_on = topkdump_fp && trace_experts && !is_tree && M <= 16 && n_active_slots == 1;
 
         std::vector<int> visit_start;   // ds index where each visit begins, INK_SEGPROF
 
@@ -5346,50 +5397,12 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         // 8x int32 key header + 256 fp32 latent. hdr layout:
         //   [0] magic 'DLD1' (0x444C4431)  [1] version 1  [2] slot  [3] apos
         //   [4] i (draft index 0..nd-1, dump row = chain step s = i+1, pos = apos + i)
-        //   [5] plen  [6] draft_tok chain[i+1]  [7] reserved
+        //   [5] plen  [6] draft_tok chain[i+1]  [7] path tag (0 = chain)
         // Keys mirror INK_DRAFT_TOP8_DUMP rows exactly, so the three streams
         // (latent x TKD2 labels x top8 candidates) join on (slot, apos, i, plen).
         // Binary not JSONL: 1 KiB/step of fp32 is too dense for text.
         if (use_draft_latent) {
-            static FILE* latfp = [] {
-                const char* p = std::getenv("INK_DRAFT_LATENT_DUMP");
-                if (!p || !p[0]) return (FILE*)nullptr;
-                FILE* f = std::fopen(p, "ab");
-                if (!f) {
-                    std::fprintf(stderr, "[ink LATENT] open failed: %s\n", p);
-                } else {
-                    std::fprintf(stderr, "[ink LATENT] draft chain latent capture -> %s "
-                                         "(binary DLD1: 8xi32 keys + 256 f32; join slot/apos/i/plen)\n", p);
-                }
-                return f;
-            }();
-            static bool lat_meta_done = false;
-            if (latfp && !lat_meta_done) {
-                lat_meta_done = true;
-                std::string mp = std::string(std::getenv("INK_DRAFT_LATENT_DUMP")) + ".meta.json";
-                FILE* mf = std::fopen(mp.c_str(), "w");
-                if (mf) {
-                    std::fprintf(mf, "{\"format\":1,\"magic\":\"DLD1\",\"dtype\":\"float32\",\"latent_dim\":256,\"record_bytes\":1056,\"hdr\":\"8xi32: magic,version,slot,apos,i,plen,draft_tok,reserved\",\"join_keys\":[\"slot\",\"apos\",\"i\",\"plen\"],\"pos\":\"apos+i\",\"semantics\":\"mrnn latent of chain step s=i+1, the drafter state predicting chain[i+1] before the step-s scan; strictly draft-time, no verify hidden\",\"chain_only\":1}\n");
-                    std::fclose(mf);
-                }
-            }
-            if (latfp) {
-                const float* lat = bd_latent_steps.as<float>();
-                const int plen = (slot >= 0 && slot < 64) ? draft_slot_plen[slot] : -1;
-                for (int i = 0; i < n_steps; ++i) {
-                    int32_t hdr[8] = {};
-                    hdr[0] = 0x444C4431;   // 'DLD1'
-                    hdr[1] = 1;
-                    hdr[2] = slot;
-                    hdr[3] = anchor_pos;
-                    hdr[4] = i;
-                    hdr[5] = plen;
-                    hdr[6] = chain[i + 1];
-                    std::fwrite(hdr, 4, 8, latfp);
-                    std::fwrite(lat + (size_t)i * 256, sizeof(float), 256, latfp);
-                }
-                std::fflush(latfp);
-            }
+            latent_dump_records(slot, anchor_pos, n_steps, bd_latent_steps.as<float>(), chain, 0);
         }
 
         // INK_DRAFTDUMP: dump block inputs/outputs for offline distillation alignment.
@@ -5670,6 +5683,17 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             }
         }
         tl_run_graph(ds);
+
+        // INK_DRAFT_LATENT_DUMP tree path: main-stem latents are already persistent in
+        // bd_tree_states[1..main_len] (mrnn_tree writes them in-place, zero added
+        // dispatches) — the host read is free. Record i (step s = i+1) reads slot s.
+        // Written before the planner mutates nothing of consequence (Phase-B uses
+        // scratch slot 8, never slots 1..main_len). hdr[7] = 1 tags tree-main rows.
+        if (use_draft_latent) {
+            latent_dump_records(slot, anchor_pos, main_len,
+                                bd_tree_states.as<float>() + 256,
+                                bd_tok_chain.as<int32_t>(), 1);
+        }
 
         // Unified Probability-Optimal Tree Planner:
         // Competes BOTH main-chain depths (s=2..main_len) AND branches (top2/top3 + continuations) in ONE
