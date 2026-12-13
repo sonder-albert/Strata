@@ -12002,3 +12002,13 @@ CB server merged-verify 的 parallel 摊薄。投资顺序以此为准,勿在 ±
 - **I4G64A 格式契约冻结**（design/i4g64a-metal-kernel-spec.md）：fp16 zero/scale 双 plane + nibble packed payload，
   每行 0.5625×。kernel 三步验证链：合成 bitwise harness → smoke → 五件套门。M>8 GEMM 初版不做。
 - 下一动作：ink_linear_i4g64a_mv1/mv 两个 kernel + dispatch + 合成 harness（GPU-free 可写完，测试需 GPU 窗口）。
+
+## 2026-12-13 int4 attention 臂封顶判决（实测，路线级）
+
+I4G64S 全链实现完成（converter+linear/fused kernels+MPP 转换+harness 7/7+0/256 分歧），
+但实测 fused 29.8 tok/s ≈ Q8 基线 30.29 持平。封顶算术：trunk attn 仅占总字节流 30%，
+int4-attn 理论上限 1.22× < H2 的 1.35×。**attention-only int4 臂数学性不可达 H2**，
+vanilla 量化器 H1 也预期失败——该臂双重封顶，边际投资停止。方向选择：
+① expert 字节流（nvfp4/mxfp8 既有 codec，合并 nvfp4 PR 线）② CB server merged-verify
+（batch amortize，byte-economics 第二投资项）③ H2 门重新校准需显式预注册修正。
+实现遗产完整可用：若未来需 int4 trunk（如 nvfp4 版式统一）,kernel/转换器/验证链全部就绪。

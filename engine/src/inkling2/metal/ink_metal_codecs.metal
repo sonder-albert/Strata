@@ -1157,18 +1157,20 @@ kernel void ink_linear_i4g64s_mv1(
             float dq = 0.0f;
             {
                 // 8 uint32 lanes worth of nibbles = 64 columns, in column order.
+                // SIMD nibble expansion (see fused twin): even/odd byte-nibble split,
+                // 2x uchar4 extracts + float4 dots replace 8 scalar shift/mask chains.
                 const uint us[8] = {u0.x, u0.y, u0.z, u0.w, u1.x, u1.y, u1.z, u1.w};
                 #pragma unroll
                 for (int wi = 0; wi < 8; ++wi) {
-                    const uint uu = us[wi];
-                    #pragma unroll
-                    for (int nib = 0; nib < 8; ++nib) {
-                        const float qv = float((uu >> (nib * 4)) & 15u);
-                        const int col = wi * 8 + nib;   // within group
-                        const float4 x4 = xv[col >> 2];
-                        const float xc = (col & 3) == 0 ? x4.x : (col & 3) == 1 ? x4.y : (col & 3) == 2 ? x4.z : x4.w;
-                        dq += qv * xc;
-                    }
+                    const uint ue = us[wi] & 0x0F0F0F0Fu;
+                    const uint uo = (us[wi] >> 4) & 0x0F0F0F0Fu;
+                    const uchar4 qbe = as_type<uchar4>(ue);
+                    const uchar4 qbo = as_type<uchar4>(uo);
+                    const float4 qe = float4(float(qbe.x), float(qbe.y), float(qbe.z), float(qbe.w));
+                    const float4 qo = float4(float(qbo.x), float(qbo.y), float(qbo.z), float(qbo.w));
+                    const float4 xe = float4(xv[wi * 2].x, xv[wi * 2].z, xv[wi * 2 + 1].x, xv[wi * 2 + 1].z);
+                    const float4 xo = float4(xv[wi * 2].y, xv[wi * 2].w, xv[wi * 2 + 1].y, xv[wi * 2 + 1].w);
+                    dq += dot(qe, xe) + dot(qo, xo);
                 }
             }
             const int row = row0 + r;
@@ -1443,14 +1445,19 @@ kernel void ink_attnproj_fused_mv1(
                 float dq = 0.0f;
                 #pragma unroll
                 for (int wi = 0; wi < 8; ++wi) {
-                    #pragma unroll
-                    for (int nib = 0; nib < 8; ++nib) {
-                        const float qv = float((us[wi] >> (nib * 4)) & 15u);
-                        const int col = wi * 8 + nib;
-                        const float4 x4 = xv[col >> 2];
-                        const float xc = (col & 3) == 0 ? x4.x : (col & 3) == 1 ? x4.y : (col & 3) == 2 ? x4.z : x4.w;
-                        dq += qv * xc;
-                    }
+                    // SIMD nibble expansion: even cols = low nibbles of each byte,
+                    // odd cols = high nibbles — 2x uchar4 extractions + widened fma,
+                    // replacing 8 scalar shift/mask/cvt chains per uint32.
+                    const uint ue = us[wi] & 0x0F0F0F0Fu;
+                    const uint uo = (us[wi] >> 4) & 0x0F0F0F0Fu;
+                    const uchar4 qbe = as_type<uchar4>(ue);
+                    const uchar4 qbo = as_type<uchar4>(uo);
+                    const float4 qe = float4(float(qbe.x), float(qbe.y), float(qbe.z), float(qbe.w));
+                    const float4 qo = float4(float(qbo.x), float(qbo.y), float(qbo.z), float(qbo.w));
+                    // column order within the 8-col tile: e0 o0 e1 o1 e2 o2 e3 o3
+                    const float4 xe = float4(xv[wi * 2].x, xv[wi * 2].z, xv[wi * 2 + 1].x, xv[wi * 2 + 1].z);
+                    const float4 xo = float4(xv[wi * 2].y, xv[wi * 2].w, xv[wi * 2 + 1].y, xv[wi * 2 + 1].w);
+                    dq += dot(qe, xe) + dot(qo, xo);
                 }
                 const int row = row0 + r;
                 const float sc = float(scales[(size_t)row * ng + g]);

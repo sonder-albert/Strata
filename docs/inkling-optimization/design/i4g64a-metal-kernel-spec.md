@@ -59,3 +59,21 @@ GPU/CPU 等价关键：量化器端 zero/scale 先转 fp16 再回 fp32 参与 q 
 - 不做 nvfp4 语义（独立 PR 线，等用户点头）。
 - 不做 M>8 GEMM 初版（见 §2.3 边界声明）。
 - 不调 INK_Q8WIDE 类实验开关的既有行为。
+
+
+## 2026-12-13 深夜实测修正（v1 实现闭环 + 重大路线数字）
+
+**实现状态**：linear mv1/mv + fused fmt-3 + MPP f16 转换全部落地；fused/unfused 256 token greedy
+0/256 分歧；harness 7/7 PASS。端到端 smoke 输出连贯代码。mv1 经 SIMD nibble 展开优化后
+1.31× 提速（11268ms → 8594ms / 256 tok）。
+
+**实测判决（batch-1 greedy decode, 同负载口径）**：
+- I4G64S fused 29.8 tok/s ≈ **Q8 基线 30.29 持平**（0.98×）——不是 H2 的 1.35×。
+- 封顶算术：trunk attn Q8 字节 633MB 仅占每 token 总流量 2077MB 的 ~30%；
+  即便 kernel 完美 bytes-proportional，int4-attn 转换的 decode 提速上限 ≈ 1/0.82 ≈ **1.22× < 1.35× H2 门**。
+- **预注册 H2 在纯 attention-int4 臂下数学性不可达**——这不是实现失败，是臂设计封顶。
+  结论方向：要么 H2 目标重新校准（需显式修改预注册并记录理由），要么把 int4 扩展到
+  expert 字节流（更大头但 MoE 有 nvfp4/mxfp8 既有路径——与 nvfp4 PR 合流），
+  要么承认 batch-1 decode 的字节大头不在 trunk attn 并转投 CB server merged-verify。
+- vanilla 量化器 H1 预期失败 + H2 封顶双重证据下，**继续投入 attention-int4 优化的边际价值低**；
+  GPTQ 校准只解决 H1 不解决 H2 封顶。判决提交 pre-register 修正案讨论。
