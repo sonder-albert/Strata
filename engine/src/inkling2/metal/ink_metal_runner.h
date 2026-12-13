@@ -2688,10 +2688,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 const int apf_nproj = is_swa ? 6 : 8;
                 for (int i = 0; apf_fused && i < apf_nproj; ++i) {
                     const auto& ti = mod->man.get(p + apf_names[i]);
-                    // NOTE(i4g64s): FMT_I4G64S intentionally NOT whitelisted here yet —
-                    // fused-kernel fmt-3 branch is the v2 follow-up (spec §2.3); until then
-                    // attention projections take the unfused push_linear path (correct, slower).
-                    const bool okfmt = (ti.fmt == FMT_Q8ROW || ti.fmt == FMT_F32 || ti.fmt == FMT_SF4);
+                    const bool okfmt = (ti.fmt == FMT_Q8ROW || ti.fmt == FMT_F32 || ti.fmt == FMT_SF4 || ti.fmt == FMT_I4G64S);
                     if (!okfmt || (int)ti.cols() != D || (ti.rows() % 4) != 0) apf_fused = false;
                     if (apf_fuse_mv && ti.fmt == FMT_SF4) apf_fused = false;
                 }
@@ -2973,7 +2970,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         const mtl::Arg wa = mod->tw(nm);
                         fp.w_off[i] = (uint64_t)wa.off;
                         fp.n_rows[i] = (uint32_t)ti.rows();
-                        fp.is_f32[i] = (ti.fmt == FMT_F32) ? 1u : (ti.fmt == FMT_SF4) ? 2u : 0u;
+                        fp.is_f32[i] = (ti.fmt == FMT_F32) ? 1u : (ti.fmt == FMT_SF4) ? 2u : (ti.fmt == FMT_I4G64S) ? 3u : 0u;
                         fp.x_off4[i] = (uint32_t)(xins[i].off / 4);
                         fp.out_idx[i] = (uint32_t)i;
                         fp.out_off[i] = 0;
