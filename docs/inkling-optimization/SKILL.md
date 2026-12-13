@@ -12102,3 +12102,17 @@ gpqa/ruler4k 才是判决主力(ruler4k 在跑,gpqa 6-9h 大头在后)。
 
 **对救援路径的影响不变**:INK_ACTCAP 已就绪,无论 H1 过与不过都不亏——H1 过则它封存
 备用(将来更激进量化复用),H1 败则立即实捕。两条腿没有制造新的行动项,故不唤醒重判。
+
+## 2026-12-14 — TwoHops 精读清偿+lla-probe ρ<1 复核结案：passskip waiting-drift 风险下调（低-中）
+
+research/twohops-deepread-passskip.md(37 页全文一手精读)。三个可执行结论:
+1. **lla-probe 已收割数据的 ρ<1 复核(预登记项)结案**:跨 pass K cos01 0.810→cos12 0.882
+   单调上升、write 残差随深度衰减——Inkling 训练已收敛进收缩盆(3-pass 域),passskip
+   主实验(gate bias)waiting-drift 风险从"未知"下调"低-中"。
+2. **但 ρ 复核是完整写入拓扑下测的,不能外推到 passskip 截断拓扑**——主臂不变,
+   失败归因判据操作化:长程依赖错误随深度/长度不成比例恶化=waiting-drift(Wait-CS 臂升级,
+   且必须 denoising σ≤0.1 变体,clean 版原论文证伪是假成功);错误均匀=信息缺失
+   (Wait-CS 无用,转预训练馏分)。两类失败禁止混诊。
+3. **Wait-CS 移植构造修正**:frontier 不约束是刻意的(约束即破坏执行);目标用模型
+   自身 pass-1 detached 输出,无需外部标签;成本 +30-50% 步时,先实测 bf16 车道步时
+   再承诺——不在无实测锚时承诺预算。loom v7 stage-2 的 waiting-state 正则同形更新。
