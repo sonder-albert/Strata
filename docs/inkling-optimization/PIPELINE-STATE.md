@@ -1,3 +1,13 @@
+## 2026-12-13 16:30 — EcoSpec Phase-1 实现规格冻结 + M>1 路由逐行性核验关闭
+
+design/ecospec-phase1-implementation-spec.md 落地（Phase-0 FULL-SPEED 判决的动工令）。
+三个改动按依赖序：① TKD1→TKD2 多行扩展（verify-row 标签通道，捕获门 M==1 放宽到
+M<=8）；② INK_DRAFT_LATENT_DUMP 特征通道（chain 路径 mrnn 后插 p_copy_f32 持久化
+逐步 latent ~1μs/step，tree 主干免费读 bd_tree_states）；③ 离线 join+predictor
+管线。**关键核验关闭：M>1 verify 行路由已逐行独立写入 trace buffer**（wave29
+vacuity-fix 遗产，p_router_topk8 grid=M + 逐行拷贝已在）——改动 1 无需 kernel 工作。
+(tree/chain latent 持久性不对称、分支 scratch 槽第一版不捕获、draft-time-only
+分布偏移防线、anti-vacuity 门 M 分布必须见 >1 行，全部在档。)
 ## 2026-12-13 16:00 — EcoSpec Phase-0 收割落地：FULL-SPEED + q33 先验翻案
 
 链式捕获 14 分钟跑完三轮（batch-1 协议正确性实证：对比 93 腿小时的欠产），
