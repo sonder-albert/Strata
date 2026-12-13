@@ -96,3 +96,27 @@ next_tok 无 latent)。初版 m=i 配对是系统性一行错位——特征标�
 被线性成本模型系统性低估。这是 nd 选择与 verify-row 预算分配的实测修正输入
 （与 wave91 的 ms 级拟合 a=31.9+12.8·rows 互补：ms 拟合含 reuse,expert 计数分解
 揭示了 reuse 的结构来源）。
+
+
+## 终章：token-identity 对照实验——死刑最终确认（2026-12-13 20:50）
+
+wave97 补扫发现 arXiv 2612.13265（已核验真实，AMD/Rutgers/UMD）：16 个 MoE 模型上
+~90% 的下一 token expert 激活**可预测**，64 步后衰减到 18%；关键原文：
+"the remainder depends on tokens not yet sampled"。这提示了死刑的机制假设——
+q33 已证 routing 由 token 身份驱动，而初版特征**没有 token 身份**。投机解码里
+draft token 是 drafter 自产的合法 draft-time 信息，立即做三臂对照（同架构同切分）：
+
+| nd | A latent-only r@16 | B token-only r@16 | C latent+token r@16 | 随机基线 |
+|---|---|---|---|---|
+| 1 | 0.398 | 0.378 | 0.378 | 0.656 |
+| 3 | 0.437 | 0.410 | 0.444 | 0.656 |
+| 6 | 0.491 | 0.450 | 0.467 | 0.656 |
+
+**token 身份不带来任何增益（B、C 均不优于 A，全部低于随机基线）。**
+机制结论由此收紧：routing 依赖的是 **trunk hidden 的逐层演化轨迹**——它既不是
+token 身份的函数（否则 B 臂应有信号），也不在 draft 侧的压缩表征里。
+2612.13265 的 90% 数字是在"已知完整 trunk 前向"的测量口径下取得的；
+draft-time 条件下可预测性的信息论上界就是远低于此。**EcoSpec 的 cost-aware
+选择在 DSpark 架构下没有诚实的特征来源，此案终结，不再重启。**
+（正向移植：该论文的 expert-prefetch 窗口规划 12-14% decode time 节省是
+给有 expert 缓存层级的系统——我们流式读取无缓存层，不适用，记录备查。）

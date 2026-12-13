@@ -1,3 +1,12 @@
+## 2026-12-13 21:00 — EcoSpec 终结：token-identity 三臂对照全负，机制结论收紧
+
+- wave97 补扫命中 arXiv 2612.13265（核验真实）：routing 90% 下一 token 可预测
+  但 "depends on tokens not yet sampled"。机制假设：初版特征缺 token 身份。
+- 三臂对照（A latent/B token-only/C 联合，同架构同切分同训练）：**B/C 均不优于 A,
+  全部低于随机基线**——token 身份零增益。
+- 终版机制结论：routing 依赖 trunk hidden 逐层演化轨迹,draft-time 无诚实特征来源,
+  EcoSpec 此案终结不再重启。verdict 文档终章已写,报告入 eval-results。
+- 论文正向遗产：expert-prefetch 窗口规划适用于有缓存层级系统,我们流式读取不适用。
 ## 2026-12-13 20:15 — verify 窗成本结构实测（副产物分析）：expert diversity 与窗深解耦
 
 - 窗内 marginal 曲线（修正 join 后）：首 draft 行 137 → 第 6 行 64,锚行 ~262;

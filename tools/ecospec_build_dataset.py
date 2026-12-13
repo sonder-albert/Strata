@@ -96,12 +96,14 @@ def build(nd, verbose=True):
     lats = load_dld1(lat_path)
     # latent lookup: (apos, i) -> latent vector. pos=apos+i pairs with window row.
     lat_map = {}
+    lat_tok_map = {}
     for l in lats:
         if l['path'] != 0:
             continue
         lat_map[(l['apos'], l['i'])] = l['lat']
+        lat_tok_map[(l['apos'], l['i'])] = l['tok']   # draft token chain[i+1] this latent predicts
 
-    X, Ymarg, Yhot, Yrow = [], [], [], []
+    X, Ymarg, Yhot, Yrow, Toks = [], [], [], [], []
     stats = {'windows': 0, 'rows_total': 0, 'rows_joined': 0, 'rows_dropped_nolatent': 0,
              'rows_dropped_prefill': 0, 'rows_anchor_accum_only': 0, 'latents_unconsumed': len(lat_map)}
     consumed_keys = set()
@@ -158,6 +160,7 @@ def build(nd, verbose=True):
             if key is None:
                 continue
             X.append(lat_map[key])
+            Toks.append(lat_tok_map.get(key, 0))
             Ymarg.append((m, marginal))
             Yhot.append(pack_visit_bits(cum_sets).copy())
             Yrow.append(pack_visit_bits(row_sets).copy())
@@ -177,7 +180,7 @@ def build(nd, verbose=True):
     Yh = np.stack(Yhot)
     Yr = np.stack(Yrow)
     out = f'/tmp/ecospec_dataset.nd{nd}.npz'
-    np.savez_compressed(out, X=Xa, Y_marginal=Ym, Y_multihot=Yh, Y_rowhot=Yr)
+    np.savez_compressed(out, X=Xa, Y_marginal=Ym, Y_multihot=Yh, Y_rowhot=Yr, Toks=np.array(Toks, dtype=np.int32))
     meta = {'nd': nd, 'rows': len(X), 'stats': stats,
             'X': 'float32 [n,256] draft-time latent (chain path=0)',
             'Y_marginal': 'int16 [n,16], nonzero only at row-in-window index — marginal new (phys,expert) pairs',
