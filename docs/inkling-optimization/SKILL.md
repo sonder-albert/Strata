@@ -12051,3 +12051,37 @@ feedback（GPTQ）——误差探针已证 vanilla int4 的 19-21dB SNR 由量�
 - 下一步（H1 判决驱动）：H1 过 → actcap 封存备用，全力攻 x-quant 缓存架构（H2 速度门）；
   H1 败 → bench 链结束后立即实捕 ~2000 step 多样化校准集，GPTQ 量化重跑五件套二轮。
 
+
+## 2026-12-14 — 12-19 点火序组装完成+hfcapture/codecprobe 双 kernel 武装（GPU-free 全链验证）
+
+**点火序缺口关闭**：上一轮查明 hfcapture/codecprobe 的 payload/ 只有 runner 脚本、
+kernel.py+kernel-metadata.json+run.py 全部缺失——本论补齐并武装。
+
+**hfcapture kernel（draft 总开关实验，12-19 第一顺位 ~1h）**:
+- run.py（checkpoint 挂载 → capture → acceptance eval → verdict，相位 DONE 标记齐）;
+- payload 四件套 depthkv_common+hfcapture_runner+eval_hfcapture_accept+dflash2_offline_ep_eval
+  gzip+base64 内嵌验证全过（整 kernel+逐 blob 编译 PASS）;
+- metadata id=canhun2026/inkling-hfcapture-probe,dataset 三件挂载(raw-nvfp4/ckpt-config/
+  dflash2-official——后者 12-12 已在库 2.26GB)。
+
+**codec probe kernel（KV 压缩下界标定，第二顺位 ~2h）**:
+- 新写 codec_runner.py 主流程（原 payload 只有 codec 核心无 kernel glue）:
+  selftest 先行（不过则零 GPU 消耗退出）→ 首条计时（>60s/seq/arm 预注册缩样）→
+  calib 32seq（DeltaCovCalib 流式协方差）→ eval 6 臂（teacher-forced argmax 一致率
+  +ΔNLL vs 同 run v0 对照,EVAL_TOKENS=128）→ 预注册判决门（FREE-WIN/TRAINABLE-ZONE/DEAD）。
+- logits 内存纪律：只切 [eval_window+1, vocab] 片（整 [1024,201024] fp32 单片 820MB
+  会爆 worker RAM），ref 存 fp16。
+- codec_system_selftest 离线 CPU PASS（v0 bitwise/v1 非空转且近/reset 对齐）。
+- metadata id=canhun2026/inkling-codec-probe,dataset 挂载含 inkling-train-texts。
+
+**watchdog 武装（screen hfcappush + codecpush，一行一链已审计）**:
+- quota-window 门控+无限地平线（used<6000s 即推,无硬编码日历——配额水位才是诚实信号）;
+  push 前强制重建 kernel.py(snapshot-drift 纪律内嵌);槽位冲突 15min 退避自然形成
+  hfcapture 先行的点火序。
+- **passskip 不武装**:训练 kernel,12-13 迁移令已判 T4 训练时代关闭,其配额预期额度
+  移交 bf16 原生卡车道;loom v6 冻结/depthkv v9/engram 同此。12-19 Kaggle 配额只投
+  两个 forward-only 短任务合计 ~3h，余量自然滚存。
+- stop flag:/tmp/hfcapture_push_stop、/tmp/codecprobe_push_stop。
+
+**下一步**:12-19 08:00 台北配额刷新自动点火;点火后 10-15min 死亡点检查窗按 12-13
+修正定义执行——必须覆盖到首个实质进展行(CAPTURE/CALIB_PROGRESS),非仅环境就绪。
