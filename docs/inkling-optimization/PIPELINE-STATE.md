@@ -1,3 +1,11 @@
+## 2026-12-13 15:15 — passskip payload 同款 zombiedisc 改装（第三顺位闭环）
+
+train_passskip_cloud.py 改装完成（weights-load 相位 + load-missing-keys 审计 witness +
+step 心跳 + training-loop DONE；passskip 无 hit-rate 门，以 loader 缺失键审计作为
+训前 witness——破碎映射在 missing keys 上显形）。zombiedisc.py 已复制进 passskip
+payload 目录（其 kernel blob 打包独立于此 payload 目录）。research/passskip/ 镜像同步。
+loom sidecar v6 不改装——v6 判决冻结且 v7 是重设计，按"新 payload 强制 zombiedisc"
+规则由 v7 落地时写入。
 ## 2026-12-13 15:05 — zombiedisc 通用纪律模块落地：三个训练 payload 完成僵尸纪律改装
 
 engram v13 验尸三件套从纸面纪律变成可执行代码（GPU-free 工作）：

@@ -219,6 +219,16 @@ def set_num_passes(model_cfg_owner, n):
     return restore
 
 
+try:
+    from zombiedisc import ZombieDisc
+except ImportError:
+    class ZombieDisc:
+        def __init__(self, *a, **k): pass
+        def phase(self, *a, **k): pass
+        def witness(self, *a, **k): pass
+        def step(self, *a, **k): pass
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--checkpoint', required=True)
@@ -257,6 +267,9 @@ def main():
                          'is void if the zeros never land.')
     args = ap.parse_args()
 
+    zd = ZombieDisc('passskip', deadline_min=int(os.environ.get('ZOMBIEDISC_DEADLINE_MIN', '30')))
+    zd.phase('boot', done=True)
+
     # 2026-12-07 pre-queue audit fix: this script originally carried the
     # bitsandbytes-NF4 + AutoModel direct-load path — the exact DEATH LOAD PATH
     # that killed depthkv v2 (transformers' three loading routes all fail on the
@@ -269,9 +282,13 @@ def main():
 
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     t0 = time.time()
+    zd.phase('weights-load', done=False)
     model, missing, unexpected = load_native_model(args.checkpoint, device)
+    zd.phase('weights-load', done=True)
     log(f'backbone loaded in {time.time()-t0:.0f}s (native-quant JIT experts)')
 
+    bad_missing = [m for m in missing if 'rotary' not in m and 'inv_freq' not in m]
+    zd.witness('weights_load', n_missing=len(missing), n_bad=len(bad_missing), n_unexpected=len(unexpected))
     inner = model.model if hasattr(model, 'model') else model
     text_model = getattr(inner, 'language_model', None) or getattr(inner, 'llm', None) or inner
     layers = text_model.layers
@@ -393,6 +410,7 @@ def main():
 
         adamw.step(); adamw.zero_grad()
         tlosses.append(step_loss / max(1, n_rows))
+        zd.step(step, loss=round(step_loss / max(1, n_rows), 4))
         if step % args.eval_every == 0:
             recent = tlosses[-args.eval_every:]
             bmax = bank.bias.abs().max().item()
@@ -402,6 +420,7 @@ def main():
             log(f'step {step}: loss {np.mean(recent):.4f} '
                 f'|bias|max {bmax:.4f} n{n_prefill} |Δ(n1 vs n3)|max {spread:.4f} hist {n_hist}')
 
+    zd.phase('training-loop', done=True)
     patch.close()
     torch.save({'cond_pass_bias': bank.state_dict(),
                 'config': {'loop_start': LOOP_START, 'loop_end': LOOP_END,
