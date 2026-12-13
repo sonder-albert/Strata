@@ -1,3 +1,27 @@
+## 2026-12-13 14:10 — codec probe 最后缺口关闭：CodecSystemPatch 实现 + 僵尸 watcher 链退役
+
+**hook 注入接线落地（GPU-free，lla-codec-probe-design.md 自述的点火前最后缺口）**:
+CodecSystemPatch 写入 codec_probe.py（双写 kaggle-codecprobe/payload ≡ research/codec-probe）。
+关键设计决策：**v_proj 包装而非 attention 全重写**——codec 只替换张量不改 attention 数学，
+包装 v_proj 输出（cache.update 之前）比 DepthKVPatch 的 merge_depth 全重写侵入小一个量级；
+pass-0 永不压缩（锚定 + base 捕获），pass 1/2 在 v_proj 输出处替换 codec 重建值，
+K 通道不动（V-first 臂梯）。v0 passthrough 返回原张量对象 ⇒ 反空转门按构造 bitwise。
+CPU 合成自测三项全过：① v0 逐位一致；② v1-int8 非空转且 rel_err<0.05；
+③ reset() 后 firing 对齐正确；外加全链路管道自测（calib 流式协方差 → finalize proj [C,16] →
+v3 注入 fidelity 记录）。**自测首轮抓住自身 vacuity：合成输入三次 firing 相同导致 delta≡0
+一切 codec 假性无损**——修正为 per-firing 独立输入（真实 pass 行为），此教训等价于
+depthkv hit-rate 门的同源陷阱。剩余点火前工作=kernel.py 装配（12-19 配额周点火时做，
+进度 marker 纪律按 engram v13 验尸三件套写入）。
+
+**僵尸 watcher 链退役（触发条件死亡同步退役纪律执行）**：6 个 screen 树全部击杀——
+msloomharvest/loomvigil/loomstream/loomv6sv（loom v6 已冻结+Colab 车道死刑，supervisor
+永远等不到六臂完成）、kchain/ktrans（/tmp 脚本文件已不存在，session 空转）。另击杀
+漏网孙进程 kgdl_supervisor_push.sh(pid 28511，screen 被杀后逃逸)。存活 screens:
+memwatch/servepool/evalrestorer/traintexts/ms-vigil4/evalrespawn/a800guardian——
+a800guardian 保留（百度解锁后仍需要），ms-vigil4 保留（魔搭仍可能贡献轻任务）。
+**注意：12-19 点火序不再有自动 watcher**——hfcapture/codec probe 点火时手工重建
+（反正 kernel.py 装配本来就是点火时手工步骤）。
+
 ## 2026-12-13 13:10 — engram fp16 v13 死亡验尸：12h cap 空转零产物，Kaggle 训练线本周关闭
 
 收割完成（cancelAcknowledged，12h session cap 杀死，非配额墙——配额 10:31 台北已撞穿，
