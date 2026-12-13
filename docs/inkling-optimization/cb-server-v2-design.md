@@ -812,3 +812,36 @@ weight amortization, dispatch amortization, pipeline overlap remain the income s
 What changes is the validation harness economics: we stop paying GPU time for
 cross-config byte gates that cannot pass, and start paying for solo-stability gates
 that actually protect users.
+
+## Amendment 2026-12-14: batch-1 投机死刑实测封口 —— CB merged-verify 成为唯一 amortize 轴
+
+**新证据（specpath-speed-sweep-verdict.md，8×256 greedy 同负载实测）**：
+nodraft 30.29 > beam 28.90 > block-nd2 28.49 > nd4 25.21 > nd6 22.51 tok/s。
+batch-1 投机在 M1 Max sq10 上全线亏速，机制=roofline 脊线陷阱（字节亚线性 0.35×
+但耗时近线性，sq10 ~16 FLOP/byte 在 rows 4-8 正处脊线）。EcoSpec 同案死刑
+（routing 依赖 trunk hidden 逐层演化，draft-time 无诚实特征来源）。
+
+**对本文档的约束更新**：
+
+1. **spec_nd 调优轴在 batch-1 关闭**（此前 wave11 的 tier 表 depth 4/2/1 在单机
+   decode 已无意义—— nodraft 就是最优）。nd 调优的合理问题域收窄为
+   "CB 并发下的 acceptance×窗字节成本"（verify 窗成本结构实测：nd6 全窗 expert
+   成本仅线性 0.35×，窗内 marginal 首行 137→第 6 行 64——深度窗的字节经济性
+   在 batch 合并语境下反而成立，因为字节流被多 slot 摊薄）。
+2. **merged-verify 优先级反向加强**：batch-1 投机的死刑证明单机 decode 没有
+   空余算术容量可挖，唯一的 amortize 轴是多 slot 共享权重流——这正是
+   PassComposer/merged-verify 的原始动机。12-07 reordering（dense weight
+   amortization/dispatch amortization/pipeline overlap）维持不变。
+3. **LoopSeer 生存分数槽位分配（survival-score global slot allocation）确认为
+   CB 阶段头号吸收项**（2612.10513 已精读 ADOPT）：投机深度不应是静态 tier 表，
+   而应由 per-slot acceptance survival 在线估计驱动全局行预算分配——
+   与 INK_VERIFY_ROW_CAP 的 fair-share 机制同构但更细粒度。
+   H200 width-8 数字不适用，需本地重标定（VERROW dump 工具链现成）。
+4. **batch-1 spec 保留边界**：高接受内容（json/code 0.69+）beam 可能转正——
+   但这属于 content-adaptive 调度问题，同样只在 CB 语境（多样流量混合）
+   下有意义，不恢复 batch-1 nd 调优投资。
+
+**int4 trunk 量化线（并行进项）对 CB 的影响**：若 int4 质量门通过，
+trunk attn 字节流 1365→680MB/token 将改变 expert 阶段在总成本中的相对权重
+（MoE routing entropy 瓶颈占比上升）——tier 表/成本常数必须按 wave28d 第 3 条
+纪律重新实测标定，禁止沿用旧 ms 常数。
