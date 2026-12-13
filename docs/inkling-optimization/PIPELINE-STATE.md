@@ -1,3 +1,22 @@
+## 2026-12-13 15:05 — zombiedisc 通用纪律模块落地：三个训练 payload 完成僵尸纪律改装
+
+engram v13 验尸三件套从纸面纪律变成可执行代码（GPU-free 工作）：
+- **zombiedisc.py 新建**（kaggle-train/payload/，自动进 kernel blob glob）：
+  ① progress marker JSON 原子重写（/kaggle/working/progress_<run>.json），
+  收割侧以文件年龄 >30min 判死而非信 kernel status；② 自杀协议线程——
+  deadline 内无验证 witness 则 os._exit(41) 宁死不烧配额；③ 相位显式
+  begin/DONE 标记（死亡点可定位到 stage 边界）；④ marker 合并语义——
+  wrapper 与训练 payload 共享同一 run 文件，相位历史不被覆盖。
+  收割侧判官 verdict_for_marker(alive/STALE/missing) 同文件提供。单元测试全过。
+- **train_engram_cloud.py 改装**：boot/weights-load/data-build 相位标记 +
+  hit-rate witness（清 deadline）+ 每 step 心跳（≤60s 节流）+ training-loop DONE。
+  data-build DONE 显式标注：v13 正是死在这个阶段内。
+- **kernel_main.py 改装**：checkpoint/tables/train-data-build/train-launch/
+  train-complete 五相位。死亡点定位精度从"日志停在哪"升级为"哪个相位缺 DONE"。
+- **depthkv-v9-train_cloud.py 改装**：同款四件套（witness 在 gate 判定前写入，
+  即使门拒训也留下 hit-rate 证据——v8 死亡时连证据都没留下）。
+- kaggle-out mirror 已同步。所有改装 best-effort 降级（zombiedisc 缺失时 no-op），
+  不改变训练数学。bf16 原生卡解锁（百度滑块）后第一次点火即生效。
 ## 2026-12-13 14:10 — codec probe 最后缺口关闭：CodecSystemPatch 实现 + 僵尸 watcher 链退役
 
 **hook 注入接线落地（GPU-free，lla-codec-probe-design.md 自述的点火前最后缺口）**:

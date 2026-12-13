@@ -11921,3 +11921,13 @@ eager/compiled 只差 5%）而是 **T4 的 bf16 GEMM 比 fp16 慢 25.6×**（1.5
 - 同期：CodecSystemPatch v_proj 注入接线落地（codec probe 最后缺口关闭，b593c63fd）——
   v0 控制臂按构造 bitwise、v1 非空转、reset 对齐三自测全过；loom/colab 僵尸 watcher
   6+1 棵进程树按退役纪律清杀，12-19 点火序 watcher 点火时手工重建。
+
+
+## 2026-12-13 zombiedisc 纪律模块化（验尸教训 → 可执行代码）
+
+训练 kernel 僵尸形态（子进程死亡 wrapper 存活，平台 status 永远 running）的防御
+从文档纪律升级为代码：zombiedisc.py（progress marker 文件心跳 + 无 witness 自杀协议
++ 相位 DONE 标记 + 收割侧 marker-age 判官）。engram/depthkv-v9/kernel_main 三 payload
+已改装并编译验证。规则：**今后一切新训练 payload 必须 import zombiedisc 并在
+hit-rate/等价验证处写 witness**——没有 witness 的 kernel 会在 30min 后自杀，
+这是特性不是 bug（v13 的 7-9h 配额就是这么烧掉的）。

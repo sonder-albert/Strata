@@ -219,15 +219,30 @@ def main():
     t0 = time.time()
     sys.path.insert(0, WORK)
 
+    try:
+        from zombiedisc import ZombieDisc
+        zd = ZombieDisc('engram-graft')
+    except Exception:
+        class _Noop:
+            def phase(self, *a, **k): pass
+        zd = _Noop()
+    zd.phase('kernel-boot', done=True)
+
     log('== env probe ==')
     os.system('nvidia-smi | head -12')
     os.system('df -h /kaggle/working /tmp | tail -2; free -g | head -2')
 
+    zd.phase('checkpoint', done=False)
     ckpt = phase_checkpoint()
+    zd.phase('checkpoint', done=True)
     log(f'checkpoint phase: {(time.time()-t0)/60:.1f} min')
+    zd.phase('tables', done=False)
     tables = phase_tables()
+    zd.phase('tables', done=True)
     log(f'tables phase: {(time.time()-t0)/60:.1f} min total')
+    zd.phase('train-data-build', done=False)
     data = phase_data()
+    zd.phase('train-data-build', done=True)  # explicit DONE: v13 died inside this stage
 
     log('== training ==')
     sys.argv = [
@@ -250,8 +265,10 @@ def main():
     src, dst = f'{WORK}/hy4_id2cid.npy', '/data/hy4_id2cid.npy'
     if os.path.exists(src) and not os.path.exists(dst):
         os.symlink(src, dst)
+    zd.phase('train-launch', done=True)
     import train_engram_cloud
     train_engram_cloud.main()
+    zd.phase('train-complete', done=True)
     log(f'total wall: {(time.time()-t0)/60:.1f} min')
 
 

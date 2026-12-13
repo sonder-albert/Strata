@@ -159,6 +159,16 @@ def collect_mass_means(patch):
     return out
 
 
+try:
+    from zombiedisc import ZombieDisc
+except ImportError:
+    class ZombieDisc:
+        def __init__(self, *a, **k): pass
+        def phase(self, *a, **k): pass
+        def witness(self, *a, **k): pass
+        def step(self, *a, **k): pass
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--checkpoint', required=True)
@@ -191,10 +201,15 @@ def main():
                          '防止浅 pass 监督没有梯度通路的空转扫描(ctrlgate 同款)')
     args = ap.parse_args()
 
+    zd = ZombieDisc('depthkv-v9', deadline_min=int(os.environ.get('ZOMBIEDISC_DEADLINE_MIN', '30')))
+    zd.phase('boot', done=True)
+
     from transformers import DynamicCache
     t0 = time.time()
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    zd.phase('weights-load', done=False)
     model, tok = load_model_and_tokenizer(args.checkpoint, device)
+    zd.phase('weights-load', done=True)
     log(f'backbone loaded in {time.time() - t0:.0f}s')
 
     inner = model.model if hasattr(model, 'model') else model
@@ -427,6 +442,7 @@ def main():
                 adamw.step()
                 adamw.zero_grad()
         tlosses.append(float(loss.item()))
+        zd.step(step, loss=round(float(loss.item()), 4))
 
         if torch.cuda.is_available() and step <= 2:
             # T4 显存自证:前 3 个 micro-step 打印峰值,日志前 5 分钟即可裁决 headroom。
@@ -480,6 +496,7 @@ def main():
             # 到 g0/3 且部分头 mass 显著超键数先验(2-3%)——人工看日志决策 kill/continue。
 
     patch.close()
+    zd.phase('training-loop', done=True)
     torch.save({'depth_bias': bank.state_dict(),
                 'config': {'loop_start': LOOP_START, 'loop_end': LOOP_END,
                            'num_passes': NUM_PASSES, 'n_heads': H_HEADS}},

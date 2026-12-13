@@ -43,6 +43,16 @@ E_DIM = 1536
 INSERT_AFTER_LAYER = 3
 
 
+try:
+    from zombiedisc import ZombieDisc
+except ImportError:
+    class ZombieDisc:  # degraded no-op when payload extracted without zombiedisc
+        def __init__(self, *a, **k): pass
+        def phase(self, *a, **k): pass
+        def witness(self, *a, **k): pass
+        def step(self, *a, **k): pass
+
+
 def log(*a):
     print(time.strftime('[%H:%M:%S]'), *a, flush=True)
 
@@ -1019,6 +1029,9 @@ def main():
     ap.add_argument('--blobs-gpu', action='store_true', help='keep quantized expert blobs resident on GPU (15.7GB) instead of memmap')
     args = ap.parse_args()
 
+    zd = ZombieDisc('engram-graft', deadline_min=int(os.environ.get('ZOMBIEDISC_DEADLINE_MIN', '30')))
+    zd.phase('boot', done=True)
+
     dev = torch.device('cuda')
     cc = torch.cuda.get_device_capability(0)
     log(f'cuda cc{cc[0]}.{cc[1]} device {torch.cuda.get_device_name(0)}')
@@ -1033,6 +1046,7 @@ def main():
                 break
     log(f'native checkpoint: {ckpt_file}')
 
+    zd.phase('weights-load', done=False)
     t0 = time.time()
     model, missing, unexpected, expert_bytes = load_native_inkling(ckpt_file, args.checkpoint, dev, blobs_gpu=args.blobs_gpu)
     bad_missing = [m for m in missing if 'rotary' not in m and 'inv_freq' not in m]
@@ -1048,6 +1062,7 @@ def main():
     # is numerically identical for the forward.
     model.train()
     log(f'backbone frozen; gpu alloc {torch.cuda.memory_allocated()/1e9:.2f}GB, load took {time.time()-t0:.0f}s')
+    zd.phase('weights-load', done=True)
 
     if not args.no_grad_ckpt:
         try:
@@ -1085,6 +1100,7 @@ def main():
                 texts.append(line.strip())
     log(f'{len(texts)} training texts')
 
+    zd.phase('data-build', done=False)
     log('tokenizing...')
     samples = []
     from transformers import AutoTokenizer
@@ -1138,6 +1154,7 @@ def main():
         if (i + 1) % 50 == 0:
             log(f'  embeddings {i+1}/{len(samples)} ({time.time()-t0:.0f}s)')
     log(f'embedding precompute done in {time.time()-t0:.0f}s, {sum(e.nbytes for e in emb_cache)/1e6:.0f}MB')
+    zd.phase('data-build', done=True)  # explicit DONE marker: engram-v13 died inside this stage
 
     injected = {}
     def hook(module, inputs, output):
@@ -1181,6 +1198,7 @@ def main():
     hits = sum(1 for i in range(32, len(idsf) - 1) if int(am[i]) == idsf[i + 1])
     hit_rate = hits / max(len(idsf) - 33, 1)
     log(f'teacher-forced hit rate {hit_rate:.3f} over {len(idsf)-33} positions')
+    zd.witness('hit_rate', value=round(hit_rate, 4), positions=len(idsf) - 33)
     del outv, am, xgate
     torch.cuda.empty_cache()
     if hit_rate < 0.3:
@@ -1254,6 +1272,7 @@ def main():
         tlosses.append(float(loss))
         mem_peak = max(mem_peak, torch.cuda.max_memory_allocated() / 1e9)
         dt = time.time() - t_step
+        zd.step(step, loss=round(float(loss), 4), dt=round(dt, 2))
         if step % 20 == 0 or step - start_step < 5:
             log(f'step {step}: loss {float(loss):.4f} (mean20 {np.mean(tlosses[-20:]):.4f}) {dt:.1f}s mem {torch.cuda.memory_allocated()/1e9:.1f}GB peak {mem_peak:.1f}GB')
         if (step + 1) % 20 == 0:
@@ -1266,6 +1285,7 @@ def main():
                       open(state_file, 'w'))
             log(f'checkpoint step {step+1} saved (mean20 {np.mean(tlosses[-20:]):.4f})')
 
+    zd.phase('training-loop', done=True)
     handle.remove()
     blob = {'adapter': {k: v.detach().cpu() for k, v in adapter.state_dict().items()},
             'muon': muon.state_dict(), 'adamw': adamw.state_dict()}
