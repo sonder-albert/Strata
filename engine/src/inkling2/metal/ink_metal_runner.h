@@ -2452,7 +2452,12 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             const char* p = std::getenv("INK_TOPK_DUMP");
             return (p && p[0]) ? std::fopen(p, "ab") : nullptr;
         }();
-        const bool topkdump_on = topkdump_fp && trace_experts && !is_tree && M == 1 && n_active_slots == 1;
+        // TKD2 (2026-12-13, ecospec-phase1-implementation-spec.md): the gate widens from
+        // M==1 to M<=8 — verify-window rows ARE the EcoSpec label stream, and wave29 already
+        // made the router path fill b_topk_trace per-row for M>1 (rows laid flat [row][k]).
+        // Records written in v2 format carry M in hdr[7]; v1 readers pinned to M==1 traffic
+        // see no format change because hdr[1] steps to 2 (they must reject on version).
+        const bool topkdump_on = topkdump_fp && trace_experts && !is_tree && M <= 8 && n_active_slots == 1;
 
         std::vector<int> visit_start;   // ds index where each visit begins, INK_SEGPROF
 
@@ -4722,7 +4727,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 std::string mp = std::string(std::getenv("INK_TOPK_DUMP")) + ".meta.json";
                 FILE* mf = std::fopen(mp.c_str(), "w");
                 if (mf) {
-                    std::fprintf(mf, "{\"format\":1,\"magic\":\"TKD1\",\"dtype\":\"int32\",\"n_visits\":%d,\"top_k\":%d,\"row_stride\":%zu,\"core_start\":%d,\"core_end\":%d,\"num_passes\":%d}\n",
+                    std::fprintf(mf, "{\"format\":2,\"magic\":\"TKD2\",\"dtype\":\"int32\",\"n_visits\":%d,\"top_k\":%d,\"row_stride\":%zu,\"core_start\":%d,\"core_end\":%d,\"num_passes\":%d,\"record_layout\":\"hdr[8] then per-visit M rows, row m at visit_offset + m*top_k\"}\n",
                                  c.n_visits, c.top_k, (size_t)max_batch * c.top_k, c.core_start, c.core_end, c.num_passes);
                     std::fclose(mf);
                 }
@@ -4730,18 +4735,20 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             const int pos = step.pos[0];
             const int32_t tok = step.tok_ids[0];
             int32_t hdr[8] = {};
-            hdr[0] = 0x544B4431;   // 'TKD1'
-            hdr[1] = 1;
+            hdr[0] = 0x544B4432;   // 'TKD2'
+            hdr[1] = 2;
             hdr[2] = pos;
             hdr[3] = tok;
             hdr[4] = c.n_visits;
             hdr[5] = c.top_k;
             hdr[6] = (int32_t)(max_batch * c.top_k);  // per-visit row stride in int32 units
+            hdr[7] = M;                               // rows in this step's records
             std::fwrite(hdr, 4, 8, topkdump_fp);
-            // row 0 of each visit block only (M==1); row_stride layout kept for future multi-row use.
+            // per-visit: M rows, row m contiguous at visit_base + m*top_k (the trace buffer
+            // is filled flat [row][k] by the router copy, so rows 0..M-1 are contiguous here).
             for (int v = 0; v < c.n_visits; ++v) {
                 std::fwrite(b_topk_trace.as<int32_t>() + (size_t)v * max_batch * c.top_k,
-                            sizeof(int32_t), c.top_k, topkdump_fp);
+                            sizeof(int32_t), (size_t)M * c.top_k, topkdump_fp);
             }
             std::fflush(topkdump_fp);
         }
