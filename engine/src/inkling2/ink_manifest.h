@@ -32,6 +32,7 @@ enum WFmt : int {
     F_SF4      = 15,
     F_MX8      = 16,
     F_GGUF_RAW = 20,
+    F_I4G64S   = 99,
     F_Q8ROW    = 100,
     F_F32      = 101,
     F_BF16     = 102,
@@ -45,6 +46,7 @@ inline int fmt_from_str(const std::string& s) {
     if (s == "BF16X") return F_BF16X;
     if (s == "F16" || s == "float16") return F_F16;
     if (s == "Q8_ROW") return F_Q8ROW;
+    if (s == "I4G64S") return F_I4G64S;
     if (s == "S1_25") return F_S1_25;
     if (s == "S1_5") return F_S1_5;
     if (s == "S2_K") return F_S2;
@@ -64,6 +66,7 @@ inline const char* fmt_name(int fmt) {
         case F_BF16: return "BF16";
         case F_F16: return "F16";
         case F_Q8ROW: return "Q8_ROW";
+        case F_I4G64S: return "I4G64S";
         case F_S1_25: return "S1_25";
         case F_S1_5: return "S1_5";
         case F_S2: return "S2_K";

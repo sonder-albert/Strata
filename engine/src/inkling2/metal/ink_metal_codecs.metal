@@ -1064,6 +1064,39 @@ kernel void ink_argmax_part_reduce_m(
     if (tid == 0) out_ids[m] = sh_i[0];
 }
 
+// --- I4G64S -> f16 dequant converter (MPP trunk staging, one-time init cost) ---
+// One thread per 64-column group: reads fp16 scale+zneg and 32 packed bytes,
+// writes 64 halfs. Layout contract identical to ink_linear_i4g64s_mv1.
+kernel void ink_mpp_i4g64s_to_f16(
+    device const uchar* W [[buffer(0)]],
+    device half* DST      [[buffer(1)]],
+    constant int& N       [[buffer(2)]],
+    constant int& K       [[buffer(3)]],
+    uint gid [[thread_position_in_grid]]) {
+    const int ng = K >> 6;
+    if (int(gid) >= N * ng) return;
+    const int row = int(gid) / ng;
+    const int g   = int(gid) % ng;
+    const size_t plane_sz = (size_t)N * ng * 2;
+    device const half* scales = (device const half*)W;
+    device const half* znegs  = (device const half*)(W + plane_sz);
+    device const uchar* qrow  = W + plane_sz * 2 + (size_t)row * (K >> 1) + g * 32;
+    const float sc = float(scales[(size_t)row * ng + g]);
+    const float zn = float(znegs[(size_t)row * ng + g]);
+    device half* out = DST + (size_t)row * K + g * 64;
+    device const uint4* pp = (device const uint4*)qrow;
+    const uint4 u0 = pp[0], u1 = pp[1];
+    const uint us[8] = {u0.x, u0.y, u0.z, u0.w, u1.x, u1.y, u1.z, u1.w};
+    #pragma unroll
+    for (int wi = 0; wi < 8; ++wi) {
+        #pragma unroll
+        for (int nib = 0; nib < 8; ++nib) {
+            const float qv = float((us[wi] >> (nib * 4)) & 15u);
+            out[wi * 8 + nib] = half(sc * (qv - zn));
+        }
+    }
+}
+
 // --- I4G64S GEMV (int4 group-64 symmetric-zneg) for M==1 ---
 // Format (tools/squant/trunk_int4_convert.py, design/i4g64a-metal-kernel-spec.md):
 //   plane0: scales fp16[N * ng]   (ng = K/64)

@@ -166,6 +166,7 @@ struct InkMetalRunner {
     mtl::Pipeline p_lin_bf16_mv1, p_lin_bf16_mv, p_lin_bf16_mm8, p_lin_bf16_mm;
     mtl::Pipeline p_lin_q8_mv1, p_lin_q8_mv, p_lin_q8_mm8, p_lin_q8_mm;
     mtl::Pipeline p_lin_i4_mv1, p_lin_i4_mv;
+    mtl::Pipeline p_mpp_i4_to_f16;
     mtl::Pipeline p_attnproj_fused;
     mtl::Pipeline p_attnproj_fused_mv;
     mtl::Pipeline p_attnproj_fused_norm_mv1;
@@ -616,6 +617,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         p_lin_bf16_mm  = cx->pipeline(lib_codecs, "ink_linear_bf16_mm");
         p_lin_q8_mv1   = cx->pipeline(lib_codecs, "ink_linear_q8row_mv1");
         p_lin_i4_mv1   = cx->pipeline(lib_codecs, "ink_linear_i4g64s_mv1");
+        p_mpp_i4_to_f16 = cx->pipeline(lib_codecs, "ink_mpp_i4g64s_to_f16");
         p_lin_i4_mv    = cx->pipeline(lib_codecs, "ink_linear_i4g64s_mv");
         p_attnproj_fused = cx->pipeline(lib_codecs, "ink_attnproj_fused_mv1");
         p_attnproj_fused_mv = cx->pipeline(lib_codecs, "ink_attnproj_fused_mv");
@@ -1352,6 +1354,11 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         int tot = N * K;
                         d.p = &p_mpp_f32_to_f16; d.grid[0] = (uint32_t)((tot + 1023) / 1024); d.tg[0] = 256;
                         d.args = {src_w, mtl::Arg::B(dst_b, byte_off), mtl::Arg::V(tot)};
+                    } else if (ti.fmt == FMT_I4G64S) {
+                        // int4 group-64 symmetric-zneg -> f16 staging: one thread per 64-col group.
+                        const int ng64 = (int)(K / 64);
+                        d.p = &p_mpp_i4_to_f16; d.grid[0] = (uint32_t)(N * ng64); d.tg[0] = 256;
+                        d.args = {src_w, mtl::Arg::B(dst_b, byte_off), mtl::Arg::V(N), mtl::Arg::V(K)};
                     } else if (ti.fmt == FMT_Q8ROW) {
                         d.p = &p_mpp_q8_to_f16; d.grid[0] = (uint32_t)((K + 255) / 256); d.grid[1] = (uint32_t)N; d.tg[0] = 256;
                         d.args = {src_w, mtl::Arg::B(dst_b, byte_off), mtl::Arg::V(N), mtl::Arg::V(K)};
