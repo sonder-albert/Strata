@@ -1,0 +1,63 @@
+# EcoSpec Phase-1 判决：draft-latent 特征通道死刑（2026-12-13）
+
+**判决：DOWNGRADE-chain-heuristic** —— EcoSpec(2607.12696) 的 cost-aware 候选选择机制，
+按本项目的 DSpark 架构**不可移植**。设计档内置回退路径触发：不做候选选择（接受全部
+窗口），无回归。证据链完整，管线无罪，负在特征。
+
+## 实验链路（全部入库，可复用）
+
+| 组件 | 位置 | 状态 |
+|---|---|---|
+| TKD3 per-row verify 标签格式 | engine ink_metal_runner.h (INK_TOPK_DUMP v3) | 生产可用 |
+| DLD1 draft latent 特征格式 | 同 (INK_DRAFT_LATENT_DUMP, chain+tree 两路径) | 生产可用 |
+| 三流对齐捕获 | tools/ecospec_capture.py + chain.sh | batch-1 协议实证 |
+| 反空转验证 G1-G5 | tools/ecospec_capture_validate.py | 全 PASS |
+| join+数据集 | tools/ecospec_build_dataset.py | 22,350 行零残留 |
+| predictor 训练 | tools/ecospec_train_predictor.py | 训练收敛，判决负 |
+
+数据规模：nd(1/3/6) 三轮 × 24 prompts × 256 tokens,join 行 4011/7149/11190，
+latent unconsumed=0（join 口径逐位精确）,top8↔latent 覆盖率 100%。
+
+## 判决证据
+
+**主证：recall@k 全线低于随机基线。** held-out（连续块切分，防窗口内泄漏）：
+
+| nd | recall@8 | recall@16 | recall@32 | 随机基线@8/16/32 |
+|---|---|---|---|---|
+| 1 | 0.218 | 0.355 | 0.548 | 0.403 / 0.656 / 0.900 |
+| 3 | 0.247 | 0.390 | 0.586 | 同上 |
+| 6 | 0.303 | 0.451 | 0.637 | 同上 |
+
+随机基线 = 128 选 k 命中 per-row 8 个真值专家的期望覆盖 1-(1-k/128)^8。
+预测器比掷骰子差——256 维 draft-time latent 对 trunk expert routing **不携带信息**。
+recall@k 曲线随 k 平滑单调上升是典型噪声谱（若含真信号，曲线在真容量附近转折）。
+
+**辅证：marginal 成本标量有部分信号但成分可疑。** marginal MAE 17-18 vs 常数基线
+65（nd3/nd6,~3.8×）。但 nd1 拆解（MAE 12.8 vs 14.2）揭示主要学习的是"窗口深行 reuse
+多"的位置先验而非内容依赖成本。此信号可并入 cost model 常数项，不构成 predictor 立项依据。
+
+## 机理归因
+
+与 q33 翻案互洽：expert 选择由 trunk hidden 决定（同层跨 pass 重叠 4.83/8 sep-1，
+token 身份驱动）。DSpark 的 256 维 Markov RNN latent 是为 **token 预测**压缩的
+bottleneck——routing 决策所需的句法/语义细节在压缩中丢失。EcoSpec 论文原版的
+drafter 是 trunk 的 early-exit 分支，与目标模型**共享表征**；我们的 DSpark 是独立
+小模型，分布偏移防线正确，但特征通道选错了对象。
+
+## 过程中的两个修正（教训记录）
+
+1. **首轮评估语义 bug**：对累计 union 测 recall@8——true set 随窗深膨胀，
+   recall 结构性封顶 ~1/rows，0.7 门数学上不可达。修正为 per-row 目标后重测，
+   结论方向不变且判决力更强（有了随机基线对照）。
+2. **join 窗口丢弃 bug**：row 0（锚行）结构性无 latent，初版直接丢整窗导致
+   nd1 join 率 24%。修正为锚行只喂 union 演化不出训练样本后 join 率 100%、
+   unconsumed=0——口径精确性的实证。
+
+## 后果与开放路线
+
+- **EcoSpec cost-aware 选择：死刑，不追加投资。** chain-only heuristic 为现役行为。
+- marginal 常数项发现并入 verrow cost model（a=31.9+12.8·rows 的行均值修正）。
+- 唯一诚实的重启路径：verify-time trunk hidden 作特征。但这把"预测"变成"测量后
+  重放"——收益结构根本不同（字节已读、成本已付），需要重估它到底还能省什么
+  （也许只剩跨窗 prefetch 排序，价值量级小一个档次）。**未立项，需新 Phase-0。**
+- beam4 lattice 谱系捕获、tree-verify per-row-pos（TKD4）两个引擎侧延期项不变。

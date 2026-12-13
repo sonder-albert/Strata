@@ -11958,3 +11958,16 @@ hit-rate/等价验证处写 witness**——没有 witness 的 kernel 会在 30mi
   M=1 原生 decode 步。两者可能都对：verify 行的混合批路由更分散。**待办：verify-row
   口径的同款测量（需要引擎捕获门扩展到 M>1 行）**——这是下一个排队自由度高的小引擎
   sidecar 改动，与 Phase-1 特征采集通道同批做。
+
+## EcoSpec cost-aware 候选选择：死刑（2026-12-13，draft-latent 特征零信息负结果）
+
+EcoSpec(2607.12696) 的 cost-aware 候选选择机制对 DSpark 架构不可移植。完整证据链
+（三流捕获 22K 行 join 零残留、反空转门全过）下,held-out predictor recall@8/16/32
+= 0.30/0.45/0.64 **全线低于随机基线 0.40/0.66/0.90**——256 维 draft-time latent
+不携带 trunk expert routing 信息。机理：DSpark latent 是 token 预测 bottleneck,
+routing 细节被压缩丢失；论文原版 drafter 与 trunk 共享表征,我们的独立小模型不行。
+按设计档回退 chain-only heuristic（不做选择,无回归）。marginal 成本标量有 ~3.8×
+信号但主要是窗口位置先验,并入 cost model 常数项而非立项。详见
+research/ecospec-phase1-verdict.md。教训存档：① 评估口径必须先做可达性分析
+（累计 union 的 recall@k 结构性封顶）;② join 的结构性无 latent 行（锚行）要
+区分"喂演化"与"出样本";③ 特征通道负结果用随机基线对照才有判决力。
