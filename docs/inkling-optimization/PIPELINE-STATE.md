@@ -1,3 +1,27 @@
+## 2026-12-13 18:35 — EcoSpec Phase-1 改动 2 闭环：latent 通道端到端实证 PASS + 两个规格级缺口揭露
+
+- **端到端冒烟 PASS**（真实 sq10 权重,STRATA_INK_SPEC=block 强制 chain）：58 条 DLD1 记录,
+  path=0,latent 非零维度 256/256,step0-step1 euclid 19.29（跨步确实演化）,keys 正确。
+  二进制确认后 mock 回归 113/113 与基线持平,已 push(ed34637f7)。
+- **关键架构事实（纠正规格假设）**：生产 speculation 路由是 dspark_draft_beam_tree
+  (beam4 并行),不是 chain block8（后者只在 STRATA_INK_SPEC=block 测量模式跑）,
+  unified dspark_draft_tree 当前无生产调用方。规格原文"tree 主干免费读"对 beam 不成立——
+  beam 没有主干,latent 在 bd_beam_st_in（每 depth 4 beam）,beam4 lattice 谱系捕获
+  需要独立设计（per-depth 4 束状态+beam 谱系映射）,**已显式延期**,勿仓促实现。
+- **TKD2 门 M<=8 → M<=16**：生产 beam-tree verify 窗口达 INK_VERIFY_ROW_CAP=16 行,
+  8 上限会把标签流偏置到小窗口。**!is_tree 排除保留**——tree 行 pos 重建 pos[0]+m
+  对非线性树节点是错的,静默捕获会污染 join(v3 per-row-pos 格式是后续工作)。
+- **捕获协议决定**：Phase-1 首轮训练数据捕获走 chain 口径（STRATA_INK_SPEC=block +
+  三 env 齐开 INK_TOPK_DUMP/INK_DRAFT_LATENT_DUMP/INK_DRAFT_TOP8_DUMP）。
+  这是 batch-1 协议的正确配对：chain verify 窗口 M<=8 行内,逐位与生产 greedy 一致
+  （verify 数学与 draft 来源无关）。beam 生产口径的对齐验证列改动 3 之后。
+- 下一步=改动 3（离线 join+predictor 管线,tools/ecospec_predictor/）与
+  ubar_expand_chain 捕获脚本升级双 env——脚本改动 GPU-free,可立即做；
+  实捕 30-40min GPU 需要排程窗口。anti-vacuity 注：首轮 TKD2 冒烟 M 分布
+  {1:9,3:4,4:4,5:7,6:4,7:1,8:3} 含 M>1 证实 verify 行被记录,但 M=6..8 在 nd=4 下
+  超 nd+1——疑似 prefill 余量行混入,M 语义分层（verify vs prefill-chunk）需在
+  分析器侧按 hdr 的 pos 连续性甄别,已列入改动 3 的 join 前提。
+
 ## 2026-12-13 17:30 — EcoSpec Phase-1 改动 1 关闭:TKD2 编译+mock 绿+push,分析器双格式就绪
 
 - 改动 1（TKD1→TKD2 多行捕获）完成闭环（37e8f6cec）：ninja inkling-mac + inkling-mock
