@@ -227,7 +227,7 @@ def main():
     fp2.seek(secs2[1].file_offset + nco['offset'])
     h_out = hashlib.sha256(fp2.read(nco['bytes'])).hexdigest()
     assert h_src == h_out, f'verbatim copy mismatch on {nc["name"]}'
-    print(f'POST-VERIFY PASS: {len(tout)} I4G64A tensors present, verbatim copy byte-identical ({nc["name"]})', flush=True)
+    print(f'POST-VERIFY PASS: {len(tout)} I4G64S tensors present, verbatim copy byte-identical ({nc["name"]})', flush=True)
     print(f'TOTAL elapsed {time.time()-t0:.0f}s', flush=True)
 
 
