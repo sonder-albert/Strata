@@ -512,6 +512,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
     mtl::Buffer b_taps4;                   // [4, max_batch, 2304] for DSpark taps [5, 23, 41, 48]
     mtl::Buffer b_htap;                    // [8, max_batch, 2304] INK_HTAP: hidden-state taps at configurable visits
     mtl::Buffer b_qkvtap;                  // [n_visits, qd+2*kvd] INK_QKV_TAP: raw projection outputs (pre-sconv/pre-clip), M==1 decode only
+    mtl::Buffer b_actcap;                  // [n_visits, 3, 2304] INK_ACTCAP: final normalized attention-projection INPUTS (GPTQ calibration capture), M==1 decode only
 
     // DSpark Block-8 scratch buffers (M=8)
     mtl::Buffer bd_cur, bd_res, bd_h, bd_q, bd_k, bd_v, bd_ao, bd_proj;
@@ -1154,6 +1155,9 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         // INK_QKV_TAP probe buffer: per-visit concatenated raw q/k/v projection outputs (M==1 only).
         // Row 0 suffices because the capture is gated to M==1 (no M_stride indexing).
         b_qkvtap    = cx->alloc((size_t)c.n_visits * ((size_t)c.n_head * c.head_dim + 2 * (size_t)c.n_kv * c.head_dim) * 4);
+        // INK_ACTCAP probe buffer: per-visit [3 slots, D] capture of the final normalized rows
+        // in b_in3 as consumed by the attention projections (M==1 only; row 0 per slot).
+        b_actcap    = cx->alloc((size_t)c.n_visits * 3 * D * 4);
 
         if (use_dspark) {
             const size_t dtkv = 32ul * c.n_kv * c.head_dim * sizeof(uint16_t);
@@ -2558,6 +2562,34 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         // M<=16: production beam-tree verify windows reach INK_VERIFY_ROW_CAP=16 rows.
         const bool topkdump_on = topkdump_fp && trace_experts && !is_tree && M <= 16 && n_active_slots == 1;
 
+        // INK_ACTCAP=<file>: per-step capture of the attention-projection INPUT rows —
+        // the final normalized bytes in b_in3 exactly as consumed by wq/wk/wv (and the
+        // r/sink/gate/sconv projections). Purpose: GPTQ/error-feedback Hessian calibration
+        // for the int4 attention-quantization rescue path — vanilla int4 SNR ~19-21dB is
+        // fixed by the quantizer alone, so input-aware error feedback is the only honest
+        // fallback arm if the H1 quality gate fails (design/trunk-int4-quality-gate-prereg.md).
+        // Layout: per visit [3 slots, D fp32] row-0 captures; slots are q/k/v inputs.
+        // SWA !has_msgs layers genuinely share slot 0 — the slot-1/2 copies then duplicate
+        // slot 0 bytes (documented in the meta sidecar: consumer should dedup by is_swa flag).
+        // INK_RMSFUSE_ATTN (off by default) writes the post-norm bytes back into b_in3,
+        // so the capture is correct in both modes. When unset: zero added dispatches,
+        // zero host work — bitwise-identical default path.
+        static FILE* actcap_fp = [] {
+            const char* p = std::getenv("INK_ACTCAP");
+            return (p && p[0]) ? std::fopen(p, "ab") : nullptr;
+        }();
+        static const char* actcap_path_env = std::getenv("INK_ACTCAP");
+        const bool actcap_on = actcap_fp && !is_tree && M == 1 && n_active_slots == 1;
+        const int actcap_stride = 3 * D;   // floats per visit record
+        if (actcap_on) {
+            static bool actcap_witness = [] {
+                std::fprintf(stderr, "[ink ACTCAP] attention-projection input capture -> %s (M==1 decode only)\n",
+                             std::getenv("INK_ACTCAP"));
+                return true;
+            }();
+            (void)actcap_witness;
+        }
+
         std::vector<int> visit_start;   // ds index where each visit begins, INK_SEGPROF
 
         // INK_ATTN_TAP=<dir>: debug-only attention-probability capture for cross-pass
@@ -2895,6 +2927,19 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             const mtl::Arg in_q = mtl::Arg::B(b_in3, 0);
             const mtl::Arg in_k = (is_swa && !has_msgs) ? mtl::Arg::B(b_in3, 0) : mtl::Arg::B(b_in3, (size_t)M_stride * 4);
             const mtl::Arg in_v = (is_swa && !has_msgs) ? mtl::Arg::B(b_in3, 0) : mtl::Arg::B(b_in3, (size_t)2 * M_stride * 4);
+
+            // INK_ACTCAP: capture the final b_in3 rows AFTER every writer (attn_res_mix_norm,
+            // ctrl_fuse chain, apf_rms fold) and BEFORE the projection dispatches below.
+            // barrier=true copies serialize behind the norm writes; the projections they
+            // precede read the same bytes, so any ordering correct for the projections is
+            // correct for the capture. Probe-only output; default path emits nothing.
+            if (actcap_on && visit >= 0 && visit < c.n_visits) {
+                const size_t voff = (size_t)visit * actcap_stride * 4;
+                for (int j = 0; j < 3; ++j) {
+                    const size_t src_off = (is_swa && !has_msgs) ? 0 : ((size_t)j * M_stride * 4);
+                    push_copy(mtl::Arg::B(b_in3, src_off), mtl::Arg::B(b_actcap, voff + (size_t)j * D * 4), D);
+                }
+            }
 
             // Q, K, V, R, Sinks, GateAttn, k_sconv.weight_proj, v_sconv.weight_proj:
             // Measured exact Apple10 crossover: BF16 mv beats MPP at M<=3, MPP wins at M>=4 (-6.7 ms at M=8!);
@@ -4818,6 +4863,45 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             std::fwrite(hdr, 4, 8, qkvtap_fp);
             std::fwrite(b_qkvtap.as<float>(), sizeof(float), (size_t)c.n_visits * qkvtap_stride, qkvtap_fp);
             std::fflush(qkvtap_fp);
+        }
+        if (actcap_on) {
+            // INK_ACTCAP step record: hdr[8] + n_visits * actcap_stride fp32.
+            // Meta sidecar written once, same visit->(pass,phys_layer) table semantics
+            // as QKVT; visits not executed this step carry stale/zero bytes and consumers
+            // must rely on the executed-pass count exactly like the QKV tap.
+            static bool actcap_meta_done = false;
+            if (!actcap_meta_done) {
+                actcap_meta_done = true;
+                std::string mp = std::string(actcap_path_env ? actcap_path_env : "actcap.bin") + ".meta.json";
+                FILE* mf = std::fopen(mp.c_str(), "w");
+                if (mf) {
+                    const int ncore = c.core_end - c.core_start;
+                    std::fprintf(mf, "{\"format\":1,\"magic\":\"ACTC\",\"dtype\":\"float32\",\"tap\":\"final normalized attention-projection inputs (b_in3 rows, post all norm writers, pre-projection)\",\"dims\":{\"slots\":3,\"D\":%d,\"visit_stride\":%d},\"n_visits\":%d,\"core_start\":%d,\"core_end\":%d,\"num_passes\":%d,\"swa_shared_slot0\":\"for is_swa=1 layers with !has_msgs the q/k/v inputs are identical bytes in slot 0; slots 1/2 are duplicates — dedup offline\",\"visits\":[",
+                                 D, actcap_stride, c.n_visits, c.core_start, c.core_end, c.num_passes);
+                    for (int v = 0; v < c.n_visits; ++v) {
+                        const int ip = c.phys_for_visit(v);
+                        int pass_idx = 0;
+                        if (v >= c.core_start && v < c.core_start + c.num_passes * ncore)
+                            pass_idx = (v - c.core_start) / ncore;
+                        std::fprintf(mf, "%s{\"visit\":%d,\"pass\":%d,\"phys_layer\":%d,\"is_swa\":%d}",
+                                     v ? "," : "", v, pass_idx, ip, c.is_swa[ip] ? 1 : 0);
+                    }
+                    std::fprintf(mf, "]}\n");
+                    std::fclose(mf);
+                }
+            }
+            const int pos = step.pos[0];
+            const int32_t tok = step.tok_ids[0];
+            int32_t hdr[8] = {};
+            hdr[0] = 0x41435443;   // 'ACTC'
+            hdr[1] = 1;            // format version
+            hdr[2] = pos;
+            hdr[3] = tok;
+            hdr[4] = c.n_visits;
+            hdr[5] = actcap_stride;
+            std::fwrite(hdr, 4, 8, actcap_fp);
+            std::fwrite(b_actcap.as<float>(), sizeof(float), (size_t)c.n_visits * actcap_stride, actcap_fp);
+            std::fflush(actcap_fp);
         }
         if (topkdump_on) {
             static bool tk_meta_done = false;

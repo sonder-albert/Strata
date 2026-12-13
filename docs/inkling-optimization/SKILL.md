@@ -12028,3 +12028,26 @@ worst_rel 7.14），正确形态=全局 prequant+缓存。生产接入需引擎 
 三槽 M 变体），是大改。**顺序判决：H1 质量门测量先行**——xq8 噪声（~1%）相对 int4 权重
 噪声从属；若 vanilla H1 失败则需 GPTQ，kernel 投资前提改变。H2 边界算术：完美 kernel
 仅勉强 1.53× > 1.35×，裕度薄。
+
+## 2026-12-14 — INK_ACTCAP 捕获通道落地（GPTQ 救援路径引擎侧就绪，实捕等 GPU 窗口）
+
+H1 质量门 bench 链占 GPU 期间的 GPU-free 工作：int4 量化若 H1 判决失败（bfcl 第一腿
+98.5% 落在 MARGINAL 区间，存亡待四腿齐），唯一诚实的救援臂是 input-aware error
+feedback（GPTQ）——误差探针已证 vanilla int4 的 19-21dB SNR 由量化器独决，变体微调
+救不回。GPTQ 需要 trunk attention 投影的输入统计（Hessian 校准），本次落地的就是
+该捕获通道：
+
+- **INK_ACTCAP=<file>**（ink_metal_runner.h，四处插入）：per-step 捕获 b_in3 的最终
+  归一化字节——正是 wq/wk/wv（及 r/sink/gate/sconv 投影）消费的输入。tap 点在所有
+  norm writer（attn_res_mix_norm / ctrl_fuse 链 / apf_rms fold）之后、投影 dispatch
+  之前；barrier=true copy 串行在 norm 写之后，与投影共享同一正确性序。
+- 布局：per visit [3 slots, 2304 fp32]，48 visits/step ≈ 331KB/step；SWA !has_msgs
+  层三槽共享 slot0，slot1/2 是重复字节（meta sidecar 明确标注 dedup 责任在消费端）。
+  hdr[8] 'ACTC' v1 + pos/tok + meta.json（visit→(pass,phys_layer) 表，与 QKVT 同构）。
+- 默认关：env 未设时零 dispatch 零 host 开销，bitwise-identical 默认路径。
+- 验证状态：mac+mock 编译 PASS，mock 回归 113/113 OK。**实捕验证（smoke decode +
+  非零行校验 + GPTQ 校准管线端到端）等 bench 链间隙的 GPU 窗口**——铁律"同时只能
+  一个权重加载进程"未破，本次只编译不加载权重。
+- 下一步（H1 判决驱动）：H1 过 → actcap 封存备用，全力攻 x-quant 缓存架构（H2 速度门）；
+  H1 败 → bench 链结束后立即实捕 ~2000 step 多样化校准集，GPTQ 量化重跑五件套二轮。
+
