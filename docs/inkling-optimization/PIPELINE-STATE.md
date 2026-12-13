@@ -1,3 +1,18 @@
+## 2026-12-13 18:50 — TKD3 格式升级 + 三流捕获链重启 + join 管线第一件落地
+
+- **v2→v3 纠错（捕获数据作废前拦截）**：chain 部分拒绝破坏跨窗锚点线性,v2 记录无法
+  离线重建 verify 行真实位置。v3 在 header 后插 M 个 int32 pos deltas(pos[m]-pos[0])。
+  冒烟 PASS 并揭示结构事实：verify 窗内位置**构造性线性**（窗内 deltas 恒 [0,1,..,M-1],
+  部分拒绝只移动下一窗锚点）——v3 的精确性是纵深防御,数据本来健康。
+- **三流捕获链已重启**（screen ecospeccap,gpurun 守卫,~40min）：STRATA_INK_SPEC=block
+  对齐口径,nd(1/3/6)×24 prompts×MAXGEN 256,四流齐开 TKD3/DLD1/top8/verrow。
+  第一轮 v2 半成品已归档 (.v2partial.bak)。watcher ecospecwatch 事件触发自动验证。
+- **join 管线第一件**：tools/ecospec_build_dataset.py——latent(apos,i)↔窗 row m=i
+  （按 pos=apos+i 与 pos0+m 构造一致性,与 top8dump 既有口径同源）,标签=marginal
+  new-experts 序列+累计 union multi-hot(48×128 bitpack),prefill 行 M>8 剔除,
+  未消费 latent 计数（反向分布偏移防线）。vacuity 门 800 行。
+- 分析器三格式（TKD1/2/3）兼容,TKD1 回归 771 steps 保真。validator G1-G5 就绪。
+- 待解：beam4 lattice 谱系捕获（显式延期）、改动 3 train_predictor（等数据）。
 ## 2026-12-13 18:35 — EcoSpec Phase-1 改动 2 闭环：latent 通道端到端实证 PASS + 两个规格级缺口揭露
 
 - **端到端冒烟 PASS**（真实 sq10 权重,STRATA_INK_SPEC=block 强制 chain）：58 条 DLD1 记录,
