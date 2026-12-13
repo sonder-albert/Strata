@@ -1,3 +1,9 @@
+## 2026-12-13 21:50 — spec-path 五臂速度扫描判决：batch-1 投机全线亏速（主目标级）
+
+- 第一跑 vacuity（DONE 双格式解析错,ext_gen 带 rid 字段）已修复重测。
+- nodraft 30.29 > beam 28.90 > block-nd2 28.49 > nd4 25.21 > nd6 22.51。
+  机制=roofline 脊线陷阱（字节亚线性×耗时近线性的唯一自洽解释）,详文档已发布。
+- 路线后果入 SKILL.md。spec_adapt 价值实证;CB server/merged-verify 优先级反向加强。
 ## 2026-12-13 21:00 — EcoSpec 终结：token-identity 三臂对照全负，机制结论收紧
 
 - wave97 补扫命中 arXiv 2612.13265（核验真实）：routing 90% 下一 token 可预测

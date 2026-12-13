@@ -11971,3 +11971,14 @@ routing 细节被压缩丢失；论文原版 drafter 与 trunk 共享表征,我�
 research/ecospec-phase1-verdict.md。教训存档：① 评估口径必须先做可达性分析
 （累计 union 的 recall@k 结构性封顶）;② join 的结构性无 latent 行（锚行）要
 区分"喂演化"与"出样本";③ 特征通道负结果用随机基线对照才有判决力。
+
+## spec-path 速度扫描：batch-1 投机全线亏速,roofline 脊线陷阱（2026-12-13）
+
+五臂实测（8×256 batch-1 greedy）：nodraft **30.29** tok/s 最快,beam-default 28.90
+(0.954×亏),block-nd2/4/6 = 28.49/25.21/22.51 单调恶化。机制：verify 字节亚线性
+(0.35×)但耗时近线性——sq10 ~16 FLOP/byte 在 rows 4-8 已抵 M1 Max roofline 脊线
+(~25),memory-bound 滑向混合区。字节侧 unique-expert 去重已在,计算侧 MMA 已死,
+两头都难。后果：不要再为 batch-1 调 nd；spec_adapt 方向正确被实证；大 headroom
+在 verify per-row 固定开销分解与 parallel merged-verify(CB server 论据加强)。
+详见 research/specpath-speed-sweep-verdict.md。边界：高接受内容（json/code 0.69+）
+beam 可能转正,逐请求 adapt 是正确机制。
