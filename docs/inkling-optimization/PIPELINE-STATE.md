@@ -1,3 +1,16 @@
+## 2026-12-13 15:32 — ubar/EcoSpec 扩样捕获点火：93 腿欠产根因修复 + batch-1 原生协议
+
+**根因**：93 腿 parallel-4 运行，而引擎捕获门 `n_active_slots == 1`——并发流量下
+只有收尾独跑槽位被记录（nd6 仅 25 步 vs 反空转门 2000），vf 也只有 263 行。
+**协议修正**：EcoSpec(2607.12696)本来就是 batch-1 经济学，正确捕获协议是
+parallel-1 连续流量（每个 decode step 结构性单槽，无饿死伪影）。
+**已点火**（screen ubarexpand，gpurun 全程守卫）：24 条多样 prompt × MAXGEN 256
+链式提交 × 3 轮 nd(1/3/6)，预期数千至上万 decode-step 记录。捕获 append 到现有
+ubar_topk.bin.ndN（loader 按文件拼接，老 294 步不丢）。完成后自动重跑
+ubar_analysis + ecospec_phase0（chain 尾），报告入 eval-results。watcher armed
+（事件触发+无限地平线）。GPU 预计占用 60-90min。
+**待收割判决**：ecospec Phase-0 oracle headroom（<10% downgrade / ≥20% full-speed /
+中间 moderate）——决定 EcoSpec 是否进 Phase-1 predictor 投资。
 ## 2026-12-13 15:15 — passskip payload 同款 zombiedisc 改装（第三顺位闭环）
 
 train_passskip_cloud.py 改装完成（weights-load 相位 + load-missing-keys 审计 witness +
