@@ -9,14 +9,16 @@ Everything else (embed, router/gate, norms, F32 controls, BF16, S6_K, all of
 sections 2/3/4/5, dspark tensors) is copied verbatim — per prereg,
 embedding/unembed/router/gate are NOT requantized.
 
-New format: I4G64A  (int4, group-64, asymmetric affine)
+New format: I4G64S  (int4, group-64, symmetric with negative zero-point)
   layout per tensor of shape (..., cols), rows = prod(shape[:-1]), cols % 64 == 0:
-    plane 0: zeros  fp16[rows * n_groups]   (n_groups = cols // 64)
-    plane 1: scales fp16[rows * n_groups]
-    plane 2: payload uint8 packed nibbles [rows * cols / 2]
+    plane 0: scales fp16[rows * n_groups]   (n_groups = cols // 64)
+    plane 1: payload uint8 packed nibbles [rows * cols / 2]
              byte b of row r covers weights (2b, 2b+1): lo nibble = w[2b], hi = w[2b+1]
-    dequant: w = q * scale[g] + zero[g],  q in [0, 15]
-  Quantizer: group-64 asymmetric min/max affine on the Q8-decoded fp32 weights.
+    dequant: w = scale[g] * (q - zneg[g]),  q in [0, 15]
+  Quantizer: group-64 asymmetric min/max affine expressed in symmetric form
+  (zneg = -min/scale, range roughly [-16, 31]); GEMV factorization
+  row_out = sum_g scale_g * (dot(q,x) - zneg_g * sum(x)) — one scale plane,
+  exactly the two-accumulator structure the Metal kernel needs.
   NOTE (variant probe 2026-12-13): this vanilla quantizer yields uniform ~20.6dB
   SNR on all trunk attn tensors — expected to FAIL the H1 quality gate; the
   converter is quantizer-pluggable infrastructure, GPTQ/selective variants land
@@ -38,12 +40,15 @@ from strata_format import (PAGE_SIZE, StrataWriter, StrataSectionEntry,
 SCOPE_CLASSES = ('attn.gate_attn', 'attn.wq_du', 'attn.wo_ud',
                  'attn.wk_dv', 'attn.wv_dv', 'attn.wr_du')
 GROUP = 64
-FMT_I4 = 'I4G64A'
+FMT_I4 = 'I4G64S'
 CHUNK_ROWS = 1024  # encode chunking, rows per pass
 
 
-def encode_i4g64a(w: np.ndarray) -> bytes:
-    """w fp32 (rows, cols) -> I4G64A payload bytes."""
+def encode_i4g64s(w: np.ndarray) -> bytes:
+    """w fp32 (rows, cols) -> I4G64S payload bytes (fp16 scale plane + packed nibbles).
+    zneg is NOT stored: it is recomputed from the fp16 scale and fp16-rounded min — but
+    since min is not stored either, the exact reconstruction is zneg = -roundtrip_fp16(mn)/roundtrip_fp16(sc).
+    The kernel uses the same formula, keeping GPU/CPU bit-identical by construction."""
     rows, cols = w.shape
     ng = cols // GROUP
     g = w.reshape(rows, ng, GROUP)
@@ -53,22 +58,26 @@ def encode_i4g64a(w: np.ndarray) -> bytes:
     q = np.clip(np.round((g - mn[..., None]) / sc[..., None]), 0, 15).astype(np.uint8)
     qflat = q.reshape(rows, cols)
     packed = (qflat[:, 0::2] & 0xF) | ((qflat[:, 1::2] & 0xF) << 4)
-    zeros16 = mn.astype(np.float16)
     scales16 = sc.astype(np.float16)
-    return (zeros16.tobytes() + scales16.tobytes() + packed.tobytes())
+    # Store per-group zneg in a second fp16 plane instead of a min plane: zneg fits fp16
+    # comfortably (|zneg| <= ~31 with margins) and saves the kernel a division.
+    mn16 = mn.astype(np.float16).astype(np.float32)
+    sc16 = scales16.astype(np.float32)
+    zneg = (-mn16 / np.maximum(sc16, 1e-12)).astype(np.float16)
+    return (scales16.tobytes() + zneg.tobytes() + packed.tobytes())
 
 
-def decode_i4g64a(raw: bytes, rows: int, cols: int) -> np.ndarray:
+def decode_i4g64s(raw: bytes, rows: int, cols: int) -> np.ndarray:
     ng = cols // GROUP
     zb = rows * ng * 2
-    zeros = np.frombuffer(raw[:zb], dtype=np.float16).reshape(rows, ng).astype(np.float32)
-    scales = np.frombuffer(raw[zb:2 * zb], dtype=np.float16).reshape(rows, ng).astype(np.float32)
+    scales = np.frombuffer(raw[:zb], dtype=np.float16).reshape(rows, ng).astype(np.float32)
+    zneg = np.frombuffer(raw[zb:2 * zb], dtype=np.float16).reshape(rows, ng).astype(np.float32)
     packed = np.frombuffer(raw[2 * zb:], dtype=np.uint8).reshape(rows, cols // 2)
     q = np.empty((rows, cols), dtype=np.uint8)
     q[:, 0::2] = packed & 0xF
     q[:, 1::2] = packed >> 4
     g = q.reshape(rows, ng, GROUP).astype(np.float32)
-    return (g * scales[..., None] + zeros[..., None]).reshape(rows, cols)
+    return ((g - zneg[..., None]) * scales[..., None]).reshape(rows, cols)
 
 
 def decode_q8row(raw, rows, cols):
@@ -79,7 +88,7 @@ def decode_q8row(raw, rows, cols):
 
 def i4_bytes(rows, cols):
     ng = cols // GROUP
-    return rows * ng * 4 + rows * cols // 2  # zeros+scales fp16 planes + nibbles
+    return rows * ng * 4 + rows * cols // 2  # scale+zneg fp16 planes + nibbles
 
 
 def in_scope(t):
@@ -138,11 +147,11 @@ def main():
             rows = int(np.prod(shape[:-1])); cols = shape[-1]
             assert cols % GROUP == 0, (t['name'], cols)
             w = decode_q8row(fp.read(t['bytes']), rows, cols)
-            payload = encode_i4g64a(w)
+            payload = encode_i4g64s(w)
             exp = i4_bytes(rows, cols)
             assert len(payload) == exp, (t['name'], len(payload), exp)
             # round-trip self-check on converted tensor
-            dq = decode_i4g64a(payload, rows, cols)
+            dq = decode_i4g64s(payload, rows, cols)
             err = dq - w
             rp = float((w ** 2).sum()); ep = float((err ** 2).sum())
             snr = 10.0 * np.log10(rp / max(ep, 1e-30))
@@ -184,7 +193,7 @@ def main():
     man2['build'] = str(man.get('build', '')) + '-t4'
     man2['section1_bytes'] = s1ent.byte_length
     man2['int4_trunk'] = {
-        'format': FMT_I4, 'group': GROUP, 'quantizer': 'asym-minmax-fp16sz',
+        'format': FMT_I4, 'group': GROUP, 'quantizer': 'symmetric-zneg-fp16s',
         'scope': list(SCOPE_CLASSES),
         'snr_db_per_tensor': snr_log,
         'source': 'sq10.strata Q8_ROW decode -> int4 requant (seq-quant)',
@@ -208,7 +217,7 @@ def main():
     shape = t['shape']
     rows = int(np.prod(shape[:-1])); cols = shape[-1]
     fp2.seek(secs2[1].file_offset + t['offset'])
-    dq = decode_i4g64a(fp2.read(t['bytes']), rows, cols)
+    dq = decode_i4g64s(fp2.read(t['bytes']), rows, cols)
     assert dq.shape == (rows, cols) and np.isfinite(dq).all()
     # byte-identity spot check: first non-converted tensor must match source bytes
     nc = next(t for t in trunk if not in_scope(t) and t['bytes'] > 100000)

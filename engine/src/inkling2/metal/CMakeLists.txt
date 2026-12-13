@@ -69,6 +69,25 @@ set_source_files_properties("${_ink_eng_root}/metal/src/mtl_rt.mm" PROPERTIES CO
 target_link_libraries(ink_attnproj_bitwise_check PRIVATE
   "-framework Metal" "-framework Foundation")
 
+# Correctness harness for the I4G64S int4-group-64 symmetric-zneg GEMV kernels.
+# CPU-reference epsilon comparison (format-owner kernels, no bitwise replication target).
+# Synthetic fixed-seed tensors only; never loads .strata weights.
+add_executable(ink_i4g64s_check
+  "${CMAKE_CURRENT_SOURCE_DIR}/ink_i4g64s_check.cpp"
+  "${_ink_eng_root}/metal/src/mtl_rt.mm"
+)
+target_include_directories(ink_i4g64s_check PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  "${_ink_eng_root}/metal/src"
+)
+target_compile_options(ink_i4g64s_check PRIVATE -O3)
+target_compile_definitions(ink_i4g64s_check PRIVATE
+  STRATA_GGML_COMMON_DEFAULT=""
+  STRATA_METAL_KERNELS_DEFAULT=""
+)
+target_link_libraries(ink_i4g64s_check PRIVATE
+  "-framework Metal" "-framework Foundation")
+
 # GPU bitwise-equivalence harness for the FMT_BF16X exact-order kernels vs the F32
 # reference kernels (controllers + router BF16 restoration). Synthetic fixed-seed
 # tensors only; never loads .strata weights.

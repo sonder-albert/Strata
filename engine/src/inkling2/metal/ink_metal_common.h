@@ -42,6 +42,9 @@ enum InkFmt : int32_t {
     FMT_SF4   = 15,   // Lossless NVFP4 (E2M1 + F8_E4M3/16w + 4x F32 header)
     FMT_MX8   = 16,   // Lossless MXFP8 (F8_E4M3 + UE8M0/32w)
     FMT_GGUF_RAW = 20,// Native lossless GGUF quant blocks (Q4_K/Q5_K/Q6_K/Q8_0/IQ4_XS/IQ3_XXS/IQ4_NL/Q4_0/Q3_K/Q2_K/MXFP4/BF16/F16/F32)
+    FMT_I4G64S = 99,  // [N*ng fp16 scales][N*ng fp16 zneg][N * K/2 packed nibbles], ng=K/64
+                      // int4 group-64 symmetric-zneg: w = scale*(q - zneg); see
+                      // design/i4g64a-metal-kernel-spec.md + tools/squant/trunk_int4_convert.py
     FMT_Q8ROW = 100,  // [N float32 scales][N * K int8]
     FMT_F32   = 101,
     FMT_BF16  = 102,
@@ -73,6 +76,7 @@ inline int fmt_from_name(const std::string& s) {
     if (s == "BF16X") return FMT_BF16X;
     if (s == "F16" || s == "float16") return FMT_F16;
     if (s == "Q8_ROW") return FMT_Q8ROW;
+    if (s == "I4G64S") return FMT_I4G64S;
     if (s == "S1_25" || s == "S1.25") return FMT_S1_25;
     if (s == "S1_5" || s == "S1.5") return FMT_S1_5;
     if (s == "S2_K") return FMT_S2;
@@ -101,6 +105,7 @@ inline const char* fmt_name(int fmt) {
         case FMT_MX8:   return "MX8";
         case FMT_GGUF_RAW: return "GGUF_RAW";
         case FMT_Q8ROW: return "Q8_ROW";
+        case FMT_I4G64S: return "I4G64S";
         case FMT_F32:   return "F32";
         case FMT_BF16:  return "BF16";
         case FMT_BF16X: return "BF16X";

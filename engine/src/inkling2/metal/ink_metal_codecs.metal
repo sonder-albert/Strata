@@ -1064,6 +1064,184 @@ kernel void ink_argmax_part_reduce_m(
     if (tid == 0) out_ids[m] = sh_i[0];
 }
 
+// --- I4G64S GEMV (int4 group-64 symmetric-zneg) for M==1 ---
+// Format (tools/squant/trunk_int4_convert.py, design/i4g64a-metal-kernel-spec.md):
+//   plane0: scales fp16[N * ng]   (ng = K/64)
+//   plane1: zneg   fp16[N * ng]
+//   plane2: packed nibbles uchar[N * K/2], byte j of row r covers cols (2j, 2j+1),
+//           lo nibble = col 2j. dequant: w = scale * (q - zneg).
+// GEMV factorization per row: out = sum_g scale_g * (sum_c q_c*x_c - zneg_g * sum_c x_c).
+// Two accumulators per lane: accA = sum_g scale_g*dotq_g, accB = sum_g scale_g*zneg_g*xsum_g.
+// Lane unit = exactly one 64-column group (32 payload bytes = 2 x uint4), so group
+// dequant state never crosses lanes. X reads are float4 x16 per group (64 floats).
+// NOTE: accumulation order differs from any CPU reference — this kernel is the sole
+// implementation of I4G64S math (format owner), so intra-pack determinism is what matters;
+// correctness is verified by epsilon-CPU-reference + smoke, per spec section 4.
+kernel void ink_linear_i4g64s_mv1(
+    device const uchar* W [[buffer(0)]],
+    device const float* X [[buffer(1)]],
+    device float* Y       [[buffer(2)]],
+    constant int& N       [[buffer(3)]],
+    constant int& K       [[buffer(4)]],
+    constant int& M       [[buffer(5)]],
+    uint tg   [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    (void)M;
+    const uint sg = tid >> 5, lane = tid & 31;
+    const int row0 = int(tg) * 32 + int(sg) * 4;
+    if (row0 >= N) return;
+    const bool h1 = (row0 + 1) < N, h2 = (row0 + 2) < N, h3 = (row0 + 3) < N;
+    const int ng = K >> 6;
+    const size_t plane_sz = (size_t)N * ng * 2;   // bytes per fp16 plane
+    device const half* scales = (device const half*)W;
+    device const half* znegs  = (device const half*)(W + plane_sz);
+    device const uchar* qbase = W + plane_sz * 2;
+    const int Kp = K >> 1;  // payload bytes per row
+    device const uchar* r0p = qbase + (size_t)row0 * Kp;
+    device const uchar* r1p = qbase + (size_t)(row0 + (h1 ? 1 : 0)) * Kp;
+    device const uchar* r2p = qbase + (size_t)(row0 + (h2 ? 2 : 0)) * Kp;
+    device const uchar* r3p = qbase + (size_t)(row0 + (h3 ? 3 : 0)) * Kp;
+    device const float4* xp = (device const float4*)X;
+    float a0 = 0.f, b0 = 0.f, a1 = 0.f, b1 = 0.f, a2 = 0.f, b2 = 0.f, a3 = 0.f, b3 = 0.f;
+    for (int g = int(lane); g < ng; g += 32) {
+        // x for this group: 16 float4 = 64 floats
+        const int x0i = g * 16;
+        float xs = 0.0f;
+        float4 xv[16];
+        #pragma unroll
+        for (int t = 0; t < 16; ++t) {
+            xv[t] = xp[x0i + t];
+            xs += xv[t].x + xv[t].y + xv[t].z + xv[t].w;
+        }
+        // 4 rows x same group
+        #pragma unroll
+        for (int r = 0; r < 4; ++r) {
+            const bool hr = (r == 0) || (r == 1 && h1) || (r == 2 && h2) || (r == 3 && h3);
+            if (!hr) continue;
+            device const uchar* rp = (r == 0) ? r0p : (r == 1) ? r1p : (r == 2) ? r2p : r3p;
+            device const uint4* pp = (device const uint4*)(rp + g * 32);
+            const uint4 u0 = pp[0], u1 = pp[1];
+            float dq = 0.0f;
+            {
+                // 8 uint32 lanes worth of nibbles = 64 columns, in column order.
+                const uint us[8] = {u0.x, u0.y, u0.z, u0.w, u1.x, u1.y, u1.z, u1.w};
+                #pragma unroll
+                for (int wi = 0; wi < 8; ++wi) {
+                    const uint uu = us[wi];
+                    #pragma unroll
+                    for (int nib = 0; nib < 8; ++nib) {
+                        const float qv = float((uu >> (nib * 4)) & 15u);
+                        const int col = wi * 8 + nib;   // within group
+                        const float4 x4 = xv[col >> 2];
+                        const float xc = (col & 3) == 0 ? x4.x : (col & 3) == 1 ? x4.y : (col & 3) == 2 ? x4.z : x4.w;
+                        dq += qv * xc;
+                    }
+                }
+            }
+            const int row = row0 + r;
+            const float sc = float(scales[(size_t)row * ng + g]);
+            const float zn = float(znegs[(size_t)row * ng + g]);
+            const float contrib_a = sc * dq;
+            const float contrib_b = sc * zn * xs;
+            if (r == 0) { a0 += contrib_a; b0 += contrib_b; }
+            else if (r == 1) { a1 += contrib_a; b1 += contrib_b; }
+            else if (r == 2) { a2 += contrib_a; b2 += contrib_b; }
+            else { a3 += contrib_a; b3 += contrib_b; }
+        }
+    }
+    const float v0 = simd_sum(a0) - simd_sum(b0); if (lane == 0) Y[row0] = v0;
+    if (h1) { const float v1 = simd_sum(a1) - simd_sum(b1); if (lane == 0) Y[row0 + 1] = v1; }
+    if (h2) { const float v2 = simd_sum(a2) - simd_sum(b2); if (lane == 0) Y[row0 + 2] = v2; }
+    if (h3) { const float v3 = simd_sum(a3) - simd_sum(b3); if (lane == 0) Y[row0 + 3] = v3; }
+}
+
+// --- I4G64S GEMV for M=1..8 (2 rows/SG, mirroring ink_linear_q8row_mv structure) ---
+kernel void ink_linear_i4g64s_mv(
+    device const uchar* W [[buffer(0)]],
+    device const float* X [[buffer(1)]],
+    device float* Y       [[buffer(2)]],
+    constant int& N       [[buffer(3)]],
+    constant int& K       [[buffer(4)]],
+    constant int& M       [[buffer(5)]],
+    uint tg   [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    const uint sg = tid >> 5, lane = tid & 31;
+    const int row0 = int(tg) * 16 + int(sg) * 2;
+    if (row0 >= N) return;
+    const bool has1 = (row0 + 1) < N;
+    const int ng = K >> 6;
+    const size_t plane_sz = (size_t)N * ng * 2;
+    device const half* scales = (device const half*)W;
+    device const half* znegs  = (device const half*)(W + plane_sz);
+    device const uchar* qbase = W + plane_sz * 2;
+    const int Kp = K >> 1;
+    device const uchar* r0p = qbase + (size_t)row0 * Kp;
+    device const uchar* r1p = qbase + (size_t)(row0 + (has1 ? 1 : 0)) * Kp;
+
+    float a0[8], b0[8], a1[8], b1[8];
+    #pragma unroll
+    for (int i = 0; i < 8; ++i) { a0[i] = 0.f; b0[i] = 0.f; a1[i] = 0.f; b1[i] = 0.f; }
+    for (int g = int(lane); g < ng; g += 32) {
+        const int x0i = g * 16;
+        // per-M x tiles and sums
+        float xs[8];
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) xs[i] = 0.0f;
+        // load q nibbles for both rows first (shared across M)
+        device const uint4* p0 = (device const uint4*)(r0p + g * 32);
+        device const uint4* p1 = (device const uint4*)(r1p + g * 32);
+        const uint4 u00 = p0[0], u01 = p0[1];
+        const uint4 u10 = p1[0], u11 = p1[1];
+        const uint us0[8] = {u00.x, u00.y, u00.z, u00.w, u01.x, u01.y, u01.z, u01.w};
+        const uint us1[8] = {u10.x, u10.y, u10.z, u10.w, u11.x, u11.y, u11.z, u11.w};
+        float dq0 = 0.0f, dq1 = 0.0f;
+        // NOTE: q dot x must be per-M — we cannot share dq across different x rows!
+        // Restructure: loop M inside, recompute q dot per M (q unpack shared in registers).
+        for (int i = 0; i < M; ++i) {
+            device const float4* xp = (device const float4*)(X + (size_t)i * K);
+            float xv4s[64];
+            float xsum = 0.0f;
+            #pragma unroll
+            for (int t = 0; t < 16; ++t) {
+                const float4 x4 = xp[x0i + t];
+                xv4s[t * 4 + 0] = x4.x; xv4s[t * 4 + 1] = x4.y;
+                xv4s[t * 4 + 2] = x4.z; xv4s[t * 4 + 3] = x4.w;
+                xsum += x4.x + x4.y + x4.z + x4.w;
+            }
+            xs[i] = xsum;
+            float dq0i = 0.0f, dq1i = 0.0f;
+            #pragma unroll
+            for (int wi = 0; wi < 8; ++wi) {
+                #pragma unroll
+                for (int nib = 0; nib < 8; ++nib) {
+                    const int col = wi * 8 + nib;
+                    dq0i += float((us0[wi] >> (nib * 4)) & 15u) * xv4s[col];
+                    if (has1) dq1i += float((us1[wi] >> (nib * 4)) & 15u) * xv4s[col];
+                }
+            }
+            const float sc0v = float(scales[(size_t)row0 * ng + g]);
+            const float zn0v = float(znegs[(size_t)row0 * ng + g]);
+            a0[i] += sc0v * dq0i;
+            b0[i] += sc0v * zn0v * xsum;
+            if (has1) {
+                const float sc1v = float(scales[(size_t)(row0 + 1) * ng + g]);
+                const float zn1v = float(znegs[(size_t)(row0 + 1) * ng + g]);
+                a1[i] += sc1v * dq1i;
+                b1[i] += sc1v * zn1v * xsum;
+            }
+        }
+        (void)dq0; (void)dq1;
+    }
+    for (int i = 0; i < M; ++i) {
+        const float v0 = simd_sum(a0[i]) - simd_sum(b0[i]);
+        if (lane == 0) Y[(size_t)i * N + row0] = v0;
+        if (has1) {
+            const float v1 = simd_sum(a1[i]) - simd_sum(b1[i]);
+            if (lane == 0) Y[(size_t)i * N + row0 + 1] = v1;
+        }
+    }
+}
+
 // --- Q8_ROW GEMV for M=1..8 (single DRAM weight pass, ZERO barriers, exact FP32 activations!)
 // Fused attention projections (wq, wr, sinks, gate, wk, wv, [k/v sconv dyn]) in ONE dispatch.
 // All share K=2304 and read x from b_in3 (q/k/v rows stacked with M_stride). Weights are byte

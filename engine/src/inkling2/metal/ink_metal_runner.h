@@ -165,6 +165,7 @@ struct InkMetalRunner {
     // Pipelines
     mtl::Pipeline p_lin_bf16_mv1, p_lin_bf16_mv, p_lin_bf16_mm8, p_lin_bf16_mm;
     mtl::Pipeline p_lin_q8_mv1, p_lin_q8_mv, p_lin_q8_mm8, p_lin_q8_mm;
+    mtl::Pipeline p_lin_i4_mv1, p_lin_i4_mv;
     mtl::Pipeline p_attnproj_fused;
     mtl::Pipeline p_attnproj_fused_mv;
     mtl::Pipeline p_attnproj_fused_norm_mv1;
@@ -614,6 +615,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         p_lin_bf16_mm8 = cx->pipeline(lib_codecs, "ink_linear_bf16_mm8");
         p_lin_bf16_mm  = cx->pipeline(lib_codecs, "ink_linear_bf16_mm");
         p_lin_q8_mv1   = cx->pipeline(lib_codecs, "ink_linear_q8row_mv1");
+        p_lin_i4_mv1   = cx->pipeline(lib_codecs, "ink_linear_i4g64s_mv1");
+        p_lin_i4_mv    = cx->pipeline(lib_codecs, "ink_linear_i4g64s_mv");
         p_attnproj_fused = cx->pipeline(lib_codecs, "ink_attnproj_fused_mv1");
         p_attnproj_fused_mv = cx->pipeline(lib_codecs, "ink_attnproj_fused_mv");
         p_attnproj_fused_norm_mv1 = cx->pipeline(lib_codecs, "ink_attnproj_fused_norm_mv1");
@@ -1894,6 +1897,18 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 d.grid[1] = (uint32_t)((M + 31) / 32);
                 d.tg[0] = 256;
             }
+        } else if (ti.fmt == FMT_I4G64S) {
+            // int4 group-64 symmetric-zneg: GEMV tiering mirrors Q8 (mv1 / mv); no GEMM in v1
+            // per design/i4g64a-metal-kernel-spec.md — M>8 falls to the mv kernel (correct, slower).
+            if (M == 1 && (K & 63) == 0) {
+                d.p = &p_lin_i4_mv1;
+                d.grid[0] = (uint32_t)((N + 31) / 32);
+                d.tg[0] = 256;
+            } else {
+                d.p = &p_lin_i4_mv;
+                d.grid[0] = (uint32_t)((N + 15) / 16);
+                d.tg[0] = 256;
+            }
         } else if (ti.fmt == FMT_F32) {
             if (M > 8 && !exact_f32) {
                 d.p = &p_lin_f32_mm;
@@ -2666,6 +2681,9 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                 const int apf_nproj = is_swa ? 6 : 8;
                 for (int i = 0; apf_fused && i < apf_nproj; ++i) {
                     const auto& ti = mod->man.get(p + apf_names[i]);
+                    // NOTE(i4g64s): FMT_I4G64S intentionally NOT whitelisted here yet —
+                    // fused-kernel fmt-3 branch is the v2 follow-up (spec §2.3); until then
+                    // attention projections take the unfused push_linear path (correct, slower).
                     const bool okfmt = (ti.fmt == FMT_Q8ROW || ti.fmt == FMT_F32 || ti.fmt == FMT_SF4);
                     if (!okfmt || (int)ti.cols() != D || (ti.rows() % 4) != 0) apf_fused = false;
                     if (apf_fuse_mv && ti.fmt == FMT_SF4) apf_fused = false;
