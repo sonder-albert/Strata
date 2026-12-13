@@ -11982,3 +11982,11 @@ research/ecospec-phase1-verdict.md。教训存档：① 评估口径必须先做
 在 verify per-row 固定开销分解与 parallel merged-verify(CB server 论据加强)。
 详见 research/specpath-speed-sweep-verdict.md。边界：高接受内容（json/code 0.69+）
 beam 可能转正,逐请求 adapt 是正确机制。
+
+## byte-economics 主模型（2026-12-13 综合）：tok/s = BW_eff/bytes,硬约束下唯一够大的杠杆是 trunk 量化
+
+综合 12-08 探针与 12-13 扫描的决策模型（research/byte-economics-master-model.md）：
+每 token 2077MB DRAM 流,loop trunk Q8 占 66%;kernel 达成 52-103% roofline 无重写杠杆;
+batch-1 投机全线亏速且 EcoSpec 特征死刑。**30→45-60 tok/s 唯一现实路径=trunk int4/nvfp4
+量化+主流 bench 质量门**（1365→680MB 且 232MB/pass 进 SLC 双重收益）,其次是
+CB server merged-verify 的 parallel 摊薄。投资顺序以此为准,勿在 ±10-20% 量级方向恋战。

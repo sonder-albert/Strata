@@ -1,3 +1,11 @@
+## 2026-12-13 22:15 — byte-economics 主模型发布：投资排序终审
+
+research/byte-economics-master-model.md 综合落地：12-08 kernel 探针系列与
+12-13 EcoSpec/速度扫描统一为单方程决策模型。关键确认：12-08 §10 已有相同结论
+（kernel 非杠杆、字节流硬约束）——本模型新增的是 12-13 两条实证链的封口
+（batch-1 投机死刑、EcoSpec 特征死刑）使 trunk 量化成为**唯一**结构级路径。
+SKILL.md 已入。下一步候选：① nvfp4 PR 用户点头后开;② 量化质量门实验设计
+（GPU-free 可先写预注册）;③ CB server 设计文档更新。
 ## 2026-12-13 21:50 — spec-path 五臂速度扫描判决：batch-1 投机全线亏速（主目标级）
 
 - 第一跑 vacuity（DONE 双格式解析错,ext_gen 带 rid 字段）已修复重测。
