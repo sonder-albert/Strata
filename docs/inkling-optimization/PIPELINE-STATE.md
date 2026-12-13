@@ -1,3 +1,12 @@
+## 2026-12-13 16:00 — EcoSpec Phase-0 收割落地：FULL-SPEED + q33 先验翻案
+
+链式捕获 14 分钟跑完三轮（batch-1 协议正确性实证：对比 93 腿小时的欠产），
+2276 steps 到位。判决与翻案细节已入 SKILL.md 尾部。要点：oracle headroom 0.285
+过 ≥0.20 门 → Phase-1 predictor 管线立项（draft-time M_eff rank-256 特征采集
+sidecar 是下一个引擎改动）；q33 跨 pass 重叠先验翻案（4.83/8 sep-1 vs random），
+DuoMI-anneal 收益下修、dedup 上界上修。verrow vf=0 为结构性预期（merged-verify
+需 ≥2 并发 drafted slot，batch-1 永不触发），vf 成本曲线沿用 93 腿老数据
+（a=31.9+b·rows, R²=0.89）。watcher 链已自然退出。GPU 已释放。
 ## 2026-12-13 15:32 — ubar/EcoSpec 扩样捕获点火：93 腿欠产根因修复 + batch-1 原生协议
 
 **根因**：93 腿 parallel-4 运行，而引擎捕获门 `n_active_slots == 1`——并发流量下

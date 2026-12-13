@@ -11931,3 +11931,30 @@ eager/compiled 只差 5%）而是 **T4 的 bf16 GEMM 比 fp16 慢 25.6×**（1.5
 已改装并编译验证。规则：**今后一切新训练 payload 必须 import zombiedisc 并在
 hit-rate/等价验证处写 witness**——没有 witness 的 kernel 会在 30min 后自杀，
 这是特性不是 bug（v13 的 7-9h 配额就是这么烧掉的）。
+
+
+## 2026-12-13 EcoSpec Phase-0 判决 FULL-SPEED + q33 跨 pass 重叠先验翻案（batch-1 原生捕获）
+
+93 腿欠产根因（parallel-4 与 n_active_slots==1 捕获门互斥）修复后，parallel-1 连续流量
+扩样捕获 2276 decode steps（nd1/3/6 各 ~750），ecospec_phase0 + 补充分离序分析落地：
+
+**EcoSpec Phase-0 判决：FULL-SPEED（headroom_proxy 0.285 ≥ 0.20 门）**
+- 窗口字节曲线：ratio(1)=0.682 → ratio(4)=0.397 → ratio(8)=0.291；
+  4 行窗口的自然吸收 41.8% 已经是免费的（统一内存/窗口效应），EcoSpec oracle
+  空间 = 把 ratio(4) 继续压向地板。每行 union 中位数 262/384 slots 满载。
+- **下一步按 design doc：Phase-1 predictor 管线立项**（draft-time M_eff rank-256 特征
+  采集的引擎 sidecar 写通道，已预注册为 Phase-0 判决后的第一个引擎改动）。
+
+**q33 跨 pass expert 重叠翻案（重大先验修正）**：
+- q33 老数字 p01=0.65/8 ≈ random 被判"复用增益弱"。新捕获同层跨 pass 重叠：
+  **sep-1 = 4.83/8（60%）、sep-2 = 3.97/8**，Jaccard p1v2=0.468/p2v3=0.429/p1v3=0.341，
+  对随机地板 0.062 是 5-7 倍。对照轴：pass 内相邻层 0.58/8 = 随机（routing 确实
+  per-layer 独立，排除测量伪影）。
+- 机制解读：**expert 选择主要由 token 身份驱动，pass 的加扰是二阶效应**。
+- 后果重估：① training-free dedup 上界**上修**——但自然重叠越高，predictor 的增量
+  空间越小， EcoSpec 价值按设计档的 union-压缩率学习框架不变（学的就是谁不一致）；
+  ② DuoMI-anneal 训练收益**下修**（免费的东西已经很多）；③ 与 q33 数字的张力未完全
+  裁决——q33 是 verifyheavy parallel8 流量（verify 行为主），本捕获是 parallel-1
+  M=1 原生 decode 步。两者可能都对：verify 行的混合批路由更分散。**待办：verify-row
+  口径的同款测量（需要引擎捕获门扩展到 M>1 行）**——这是下一个排队自由度高的小引擎
+  sidecar 改动，与 Phase-1 特征采集通道同批做。
