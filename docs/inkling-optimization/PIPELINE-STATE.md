@@ -1,3 +1,18 @@
+## 2026-12-13 17:30 — EcoSpec Phase-1 改动 1 关闭:TKD2 编译+mock 绿+push,分析器双格式就绪
+
+- 改动 1（TKD1→TKD2 多行捕获）完成闭环（37e8f6cec）：ninja inkling-mac + inkling-mock
+  编译干净,test_shared_prefix **113/113 PASS**（改动前基线持平）。门 M==1→M<=8,
+  hdr[7]=M,每 visit 写 M*top_k int32(flat [row][k] 天然连续,wave29 遗产核验无需 kernel 工作)。
+- 分析器双格式升级完成（52d4e55b7）：ubar_analysis.py / ecospec_phase0_analysis.py 的
+  load_topk 同时吃 v1 定长/v2 变长流,row-0 提取保持窗口/并集语义跨版本不变。
+  round-trip 四项全过:TKD1 回归 771/733/772 steps 不变、合成 TKD2 M=3 row0 提取 PASS、
+  截断尾停 PASS、双 loader TKD1 一致 PASS。
+- **剩余 Phase-1 工作**：改动 2（INK_DRAFT_LATENT_DUMP 特征通道,chain mrnn 后插
+  p_copy_f32 + host JSONL/binary 写出,规格在 design/ecospec-phase1-implementation-spec.md）
+  未动工——这是下一个 GPU-free 实现任务；改动 1+2 齐后 batch-1 捕获协议重跑
+  （ubar_expand_chain.sh 改双 env,30-40min GPU）产三流对齐数据,然后是离线 join+predictor。
+- GPU 仍空闲;云车道无变化（Kaggle 死至 12-19 08:00,百度滑块/魔搭 token 等用户）。
+
 ## 2026-12-13 16:30 — EcoSpec Phase-1 实现规格冻结 + M>1 路由逐行性核验关闭
 
 design/ecospec-phase1-implementation-spec.md 落地（Phase-0 FULL-SPEED 判决的动工令）。
