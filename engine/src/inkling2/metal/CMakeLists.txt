@@ -88,6 +88,22 @@ target_compile_definitions(ink_i4g64s_check PRIVATE
 target_link_libraries(ink_i4g64s_check PRIVATE
   "-framework Metal" "-framework Foundation")
 
+add_executable(ink_i4g64s_race
+  "${CMAKE_CURRENT_SOURCE_DIR}/ink_i4g64s_race.cpp"
+  "${_ink_eng_root}/metal/src/mtl_rt.mm"
+)
+target_include_directories(ink_i4g64s_race PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  "${_ink_eng_root}/metal/src"
+)
+target_compile_options(ink_i4g64s_race PRIVATE -O3)
+target_compile_definitions(ink_i4g64s_race PRIVATE
+  STRATA_GGML_COMMON_DEFAULT=""
+  STRATA_METAL_KERNELS_DEFAULT=""
+)
+target_link_libraries(ink_i4g64s_race PRIVATE
+  "-framework Metal" "-framework Foundation")
+
 # GPU bitwise-equivalence harness for the FMT_BF16X exact-order kernels vs the F32
 # reference kernels (controllers + router BF16 restoration). Synthetic fixed-seed
 # tensors only; never loads .strata weights.

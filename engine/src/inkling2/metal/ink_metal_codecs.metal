@@ -1190,6 +1190,204 @@ kernel void ink_linear_i4g64s_mv1(
     if (h3) { const float v3 = simd_sum(a3) - simd_sum(b3); if (lane == 0) Y[row0 + 3] = v3; }
 }
 
+// --- x int8 quantization prekernel for the I4G64S xq8 GEMV path ---
+// Symmetric row-level quantization over the whole K: qs = amax/127, xq = round(x/qs).
+// One threadgroup reduces amax in shared memory, then quantizes; K is small (<= few K).
+kernel void ink_i4_xquant_row(
+    device const float* X [[buffer(0)]],
+    device char* XQ       [[buffer(1)]],
+    device float* QS      [[buffer(2)]],
+    constant int& K       [[buffer(3)]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint tcount [[threads_per_threadgroup]]) {
+    threadgroup float red[32];
+    float am = 0.0f;
+    for (int c = int(tid); c < K; c += int(tcount)) am = max(am, abs(X[c]));
+    am = simd_max(am);
+    if ((tid & 31u) == 0) red[tid >> 5] = am;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid < 32) {
+        float v = (tid < (tcount >> 5)) ? red[tid] : 0.0f;
+        v = simd_max(v);
+        if (tid == 0) red[0] = v;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float qs = max(red[0] / 127.0f, 1e-12f);
+    if (tid == 0) QS[0] = qs;
+    const float inv_qs = 1.0f / qs;
+    for (int c = int(tid); c < K; c += int(tcount))
+        XQ[c] = (char)clamp((int)round(X[c] * inv_qs), -127, 127);
+}
+
+// --- I4G64S xq8-prequant GEMV (M==1): integer dot over pre-quantized activations ---
+// XQ/QS come from ink_i4_xquant_row. contrib = sc*qs*(idot - zn*isum).
+kernel void ink_linear_i4g64s_mv1_xq8p(
+    device const uchar* W [[buffer(0)]],
+    device const char* XQ [[buffer(1)]],
+    device float* Y       [[buffer(2)]],
+    constant int& N       [[buffer(3)]],
+    constant int& K       [[buffer(4)]],
+    constant int& M       [[buffer(5)]],
+    device const float* QS [[buffer(6)]],
+    uint tg   [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    (void)M;
+    const uint sg = tid >> 5, lane = tid & 31;
+    const int row0 = int(tg) * 32 + int(sg) * 4;
+    if (row0 >= N) return;
+    const bool h1 = (row0 + 1) < N, h2 = (row0 + 2) < N, h3 = (row0 + 3) < N;
+    const int ng = K >> 6;
+    const size_t plane_sz = (size_t)N * ng * 2;
+    device const half* scales = (device const half*)W;
+    device const half* znegs  = (device const half*)(W + plane_sz);
+    device const uchar* qbase = W + plane_sz * 2;
+    const int Kp = K >> 1;
+    device const uchar* r0p = qbase + (size_t)row0 * Kp;
+    device const uchar* r1p = qbase + (size_t)(row0 + (h1 ? 1 : 0)) * Kp;
+    device const uchar* r2p = qbase + (size_t)(row0 + (h2 ? 2 : 0)) * Kp;
+    device const uchar* r3p = qbase + (size_t)(row0 + (h3 ? 3 : 0)) * Kp;
+    const float qs = QS[0];
+    float a0 = 0.f, a1 = 0.f, a2 = 0.f, a3 = 0.f;
+    for (int g = int(lane); g < ng; g += 32) {
+        // load this group's xq (64 int8 = 4 x char16-ish; use char4 x16 for vector loads)
+        device const char4* xq4 = (device const char4*)(XQ + g * 64);
+        char xc[64];
+        int isum = 0;
+        #pragma unroll
+        for (int t = 0; t < 16; ++t) {
+            const char4 v = xq4[t];
+            xc[t * 4 + 0] = v.x; xc[t * 4 + 1] = v.y; xc[t * 4 + 2] = v.z; xc[t * 4 + 3] = v.w;
+            isum += int(v.x) + int(v.y) + int(v.z) + int(v.w);
+        }
+        #pragma unroll
+        for (int r = 0; r < 4; ++r) {
+            const bool hr = (r == 0) || (r == 1 && h1) || (r == 2 && h2) || (r == 3 && h3);
+            if (!hr) continue;
+            device const uchar* rp = (r == 0) ? r0p : (r == 1) ? r1p : (r == 2) ? r2p : r3p;
+            device const uint4* pp = (device const uint4*)(rp + g * 32);
+            const uint4 u0 = pp[0], u1 = pp[1];
+            const uint us[8] = {u0.x, u0.y, u0.z, u0.w, u1.x, u1.y, u1.z, u1.w};
+            int idot = 0;
+            #pragma unroll
+            for (int wi = 0; wi < 8; ++wi) {
+                const uint ue = us[wi] & 0x0F0F0F0Fu;
+                const uint uo = (us[wi] >> 4) & 0x0F0F0F0Fu;
+                const uchar4 qbe = as_type<uchar4>(ue);
+                const uchar4 qbo = as_type<uchar4>(uo);
+                idot += int(qbe.x) * int(xc[wi * 8 + 0]) + int(qbo.x) * int(xc[wi * 8 + 1])
+                      + int(qbe.y) * int(xc[wi * 8 + 2]) + int(qbo.y) * int(xc[wi * 8 + 3])
+                      + int(qbe.z) * int(xc[wi * 8 + 4]) + int(qbo.z) * int(xc[wi * 8 + 5])
+                      + int(qbe.w) * int(xc[wi * 8 + 6]) + int(qbo.w) * int(xc[wi * 8 + 7]);
+            }
+            const int row = row0 + r;
+            const float sc = float(scales[(size_t)row * ng + g]);
+            const float zn = float(znegs[(size_t)row * ng + g]);
+            const float contrib = sc * qs * (float(idot) - zn * float(isum));
+            if (r == 0) a0 += contrib;
+            else if (r == 1) a1 += contrib;
+            else if (r == 2) a2 += contrib;
+            else a3 += contrib;
+        }
+    }
+    const float v0 = simd_sum(a0); if (lane == 0) Y[row0] = v0;
+    if (h1) { const float v1 = simd_sum(a1); if (lane == 0) Y[row0 + 1] = v1; }
+    if (h2) { const float v2 = simd_sum(a2); if (lane == 0) Y[row0 + 2] = v2; }
+    if (h3) { const float v3 = simd_sum(a3); if (lane == 0) Y[row0 + 3] = v3; }
+}
+
+// --- I4G64S xq8 experimental variant: int8-quantized activation integer-dot GEMV (M==1) ---
+// design: x quantized symmetric per-row ONCE (inline per lane, K small) is wasteful;
+// instead the kernel re-quantizes x per GROUP inside the lane loop — each lane owns
+// whole groups, so the quant cost is per-lane-local and exact-reusable within the group:
+//   qs_g = amax_g/127, xq = round(x/qs), then int dot q*xq accumulated in int32.
+// contrib = sc*qs*(idot - zn*isum) — see /tmp/i4kernel_note.md (design note 2026-12-14).
+// Accuracy: x int8 noise ~0.4% RMS, small vs int4 weight noise; H1 gate arbitrates.
+// Env-gated comparison kernel — production dispatch still uses ink_linear_i4g64s_mv1.
+kernel void ink_linear_i4g64s_mv1_xq8(
+    device const uchar* W [[buffer(0)]],
+    device const float* X [[buffer(1)]],
+    device float* Y       [[buffer(2)]],
+    constant int& N       [[buffer(3)]],
+    constant int& K       [[buffer(4)]],
+    constant int& M       [[buffer(5)]],
+    uint tg   [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    (void)M;
+    const uint sg = tid >> 5, lane = tid & 31;
+    const int row0 = int(tg) * 32 + int(sg) * 4;
+    if (row0 >= N) return;
+    const bool h1 = (row0 + 1) < N, h2 = (row0 + 2) < N, h3 = (row0 + 3) < N;
+    const int ng = K >> 6;
+    const size_t plane_sz = (size_t)N * ng * 2;
+    device const half* scales = (device const half*)W;
+    device const half* znegs  = (device const half*)(W + plane_sz);
+    device const uchar* qbase = W + plane_sz * 2;
+    const int Kp = K >> 1;
+    device const uchar* r0p = qbase + (size_t)row0 * Kp;
+    device const uchar* r1p = qbase + (size_t)(row0 + (h1 ? 1 : 0)) * Kp;
+    device const uchar* r2p = qbase + (size_t)(row0 + (h2 ? 2 : 0)) * Kp;
+    device const uchar* r3p = qbase + (size_t)(row0 + (h3 ? 3 : 0)) * Kp;
+    device const float4* xp = (device const float4*)X;
+    float a0 = 0.f, a1 = 0.f, a2 = 0.f, a3 = 0.f;
+    for (int g = int(lane); g < ng; g += 32) {
+        // quantize this group's x (64 floats) to int8 in registers
+        const int x0i = g * 16;
+        float amax = 0.0f;
+        float4 xv[16];
+        #pragma unroll
+        for (int t = 0; t < 16; ++t) {
+            xv[t] = xp[x0i + t];
+            amax = max(amax, max(max(abs(xv[t].x), abs(xv[t].y)), max(abs(xv[t].z), abs(xv[t].w))));
+        }
+        const float qs = max(amax / 127.0f, 1e-12f);
+        const float inv_qs = 1.0f / qs;
+        char xq[64];
+        int isum = 0;
+        #pragma unroll
+        for (int t = 0; t < 16; ++t) {
+            xq[t * 4 + 0] = (char)clamp((int)round(xv[t].x * inv_qs), -127, 127);
+            xq[t * 4 + 1] = (char)clamp((int)round(xv[t].y * inv_qs), -127, 127);
+            xq[t * 4 + 2] = (char)clamp((int)round(xv[t].z * inv_qs), -127, 127);
+            xq[t * 4 + 3] = (char)clamp((int)round(xv[t].w * inv_qs), -127, 127);
+            isum += int(xq[t * 4 + 0]) + int(xq[t * 4 + 1]) + int(xq[t * 4 + 2]) + int(xq[t * 4 + 3]);
+        }
+        #pragma unroll
+        for (int r = 0; r < 4; ++r) {
+            const bool hr = (r == 0) || (r == 1 && h1) || (r == 2 && h2) || (r == 3 && h3);
+            if (!hr) continue;
+            device const uchar* rp = (r == 0) ? r0p : (r == 1) ? r1p : (r == 2) ? r2p : r3p;
+            device const uint4* pp = (device const uint4*)(rp + g * 32);
+            const uint4 u0 = pp[0], u1 = pp[1];
+            const uint us[8] = {u0.x, u0.y, u0.z, u0.w, u1.x, u1.y, u1.z, u1.w};
+            int idot = 0;
+            #pragma unroll
+            for (int wi = 0; wi < 8; ++wi) {
+                const uint ue = us[wi] & 0x0F0F0F0Fu;
+                const uint uo = (us[wi] >> 4) & 0x0F0F0F0Fu;
+                const uchar4 qbe = as_type<uchar4>(ue);
+                const uchar4 qbo = as_type<uchar4>(uo);
+                // columns inside this 8-col tile: e0 o0 e1 o1 e2 o2 e3 o3, base col = wi*8
+                idot += int(qbe.x) * int(xq[wi * 8 + 0]) + int(qbo.x) * int(xq[wi * 8 + 1])
+                      + int(qbe.y) * int(xq[wi * 8 + 2]) + int(qbo.y) * int(xq[wi * 8 + 3])
+                      + int(qbe.z) * int(xq[wi * 8 + 4]) + int(qbo.z) * int(xq[wi * 8 + 5])
+                      + int(qbe.w) * int(xq[wi * 8 + 6]) + int(qbo.w) * int(xq[wi * 8 + 7]);
+            }
+            const int row = row0 + r;
+            const float sc = float(scales[(size_t)row * ng + g]);
+            const float zn = float(znegs[(size_t)row * ng + g]);
+            const float contrib = sc * qs * (float(idot) - zn * float(isum));
+            if (r == 0) a0 += contrib;
+            else if (r == 1) a1 += contrib;
+            else if (r == 2) a2 += contrib;
+            else a3 += contrib;
+        }
+    }
+    const float v0 = simd_sum(a0); if (lane == 0) Y[row0] = v0;
+    if (h1) { const float v1 = simd_sum(a1); if (lane == 0) Y[row0 + 1] = v1; }
+    if (h2) { const float v2 = simd_sum(a2); if (lane == 0) Y[row0 + 2] = v2; }
+    if (h3) { const float v3 = simd_sum(a3); if (lane == 0) Y[row0 + 3] = v3; }
+}
+
 // --- I4G64S GEMV for M=1..8 (2 rows/SG, mirroring ink_linear_q8row_mv structure) ---
 kernel void ink_linear_i4g64s_mv(
     device const uchar* W [[buffer(0)]],

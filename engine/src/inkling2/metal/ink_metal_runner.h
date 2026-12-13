@@ -166,6 +166,7 @@ struct InkMetalRunner {
     mtl::Pipeline p_lin_bf16_mv1, p_lin_bf16_mv, p_lin_bf16_mm8, p_lin_bf16_mm;
     mtl::Pipeline p_lin_q8_mv1, p_lin_q8_mv, p_lin_q8_mm8, p_lin_q8_mm;
     mtl::Pipeline p_lin_i4_mv1, p_lin_i4_mv;
+    mtl::Pipeline p_lin_i4_mv1_xq8;   // experimental int8-activation variant (env INK_I4XQ8=1)
     mtl::Pipeline p_mpp_i4_to_f16;
     mtl::Pipeline p_attnproj_fused;
     mtl::Pipeline p_attnproj_fused_mv;
@@ -617,6 +618,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         p_lin_bf16_mm  = cx->pipeline(lib_codecs, "ink_linear_bf16_mm");
         p_lin_q8_mv1   = cx->pipeline(lib_codecs, "ink_linear_q8row_mv1");
         p_lin_i4_mv1   = cx->pipeline(lib_codecs, "ink_linear_i4g64s_mv1");
+        p_lin_i4_mv1_xq8 = cx->pipeline(lib_codecs, "ink_linear_i4g64s_mv1_xq8");
         p_mpp_i4_to_f16 = cx->pipeline(lib_codecs, "ink_mpp_i4g64s_to_f16");
         p_lin_i4_mv    = cx->pipeline(lib_codecs, "ink_linear_i4g64s_mv");
         p_attnproj_fused = cx->pipeline(lib_codecs, "ink_attnproj_fused_mv1");
@@ -1908,7 +1910,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             // int4 group-64 symmetric-zneg: GEMV tiering mirrors Q8 (mv1 / mv); no GEMM in v1
             // per design/i4g64a-metal-kernel-spec.md — M>8 falls to the mv kernel (correct, slower).
             if (M == 1 && (K & 63) == 0) {
-                d.p = &p_lin_i4_mv1;
+                static const bool i4xq8 = std::getenv("INK_I4XQ8") != nullptr;
+                d.p = i4xq8 ? &p_lin_i4_mv1_xq8 : &p_lin_i4_mv1;
                 d.grid[0] = (uint32_t)((N + 31) / 32);
                 d.tg[0] = 256;
             } else {

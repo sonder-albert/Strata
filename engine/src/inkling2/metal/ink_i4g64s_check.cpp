@@ -119,6 +119,7 @@ int run_case(mtl::Context& cx, int lib, int rows, int K, int M) {
     std::memset(yb.ptr, 0xCD, (size_t)M * rows * 4);
 
     const char* kname = (M == 1) ? "ink_linear_i4g64s_mv1" : "ink_linear_i4g64s_mv";
+    if (getenv("I4CHECK_XQ8") && M == 1) kname = "ink_linear_i4g64s_mv1_xq8";
     mtl::Pipeline p = cx.pipeline(lib, kname);
     mtl::Dispatch d;
     d.barrier = true;
@@ -143,7 +144,8 @@ int run_case(mtl::Context& cx, int lib, int rows, int K, int M) {
         const float diff = std::fabs(got[e] - ref);
         const float rel = diff / std::max(std::fabs(ref), 1e-3f);
         worst_rel = std::max(worst_rel, rel);
-        if (rel > 1e-4f && diff > 1e-4f) {
+        const float tol = (getenv("I4CHECK_XQ8") && M == 1) ? 3e-2f : 1e-4f;
+        if (rel > tol && diff > tol) {
             if (bad < 5)
                 printf("  MISMATCH elem %zu: got %.9g ref %.9g rel %.3g\n", e, got[e], ref, rel);
             ++bad;
