@@ -1,3 +1,18 @@
+## 2026-12-13 13:10 — engram fp16 v13 死亡验尸：12h cap 空转零产物，Kaggle 训练线本周关闭
+
+收割完成（cancelAcknowledged，12h session cap 杀死，非配额墙——配额 10:31 台北已撞穿，
+平台宽限 ~2h 未即时强杀）。**判决：全面报废**——日志 t=314s 永久停止于
+build_train_data 收尾（parquet 生成器清理异常），此后 12h 无一行输出；
+无 hit-rate 验证、无 step 0 loss、无 checkpoint，输出包无任何 adapter blob。
+训练从未进入第一步（或进入即死），约 7-9h 配额烧在僵尸 kernel 上。
+机制形态：子进程死亡但 wrapper 存活 → 平台 status 永远 running → 终态监听无效。
+教训（已入 SKILL.md）：训练 kernel 必须 10-15min 落 progress marker，marker 年龄 >30min
+判死；训前验证证据必须先 flush；"死亡点检查"窗口必须覆盖到第一个 step 行出现。
+附带损失：depthkv v8 的 hit-rate 0.297 判别证据（engram 同 loader 表现）不复存在，
+该疑点移交 12-19 后 hfcapture/codec probe 的 forward-only 验证路径。
+engram 线下一次尝试按 stepattrib 裁决必须去 bf16 原生卡（魔搭/百度），T4 训练时代零产出收场。
+详档：research/engram-v13-zombie-postmortem.md。12-19 点火序不变：hfcapture 1h → codec probe 2h。
+
 ## 2026-12-13 05:45 — depthkv v8 死亡验尸:双重门拒训(gate 设计缺陷嫌疑),stepattrib 探针点火
 
 **现场**:depthkv-adapt-v2 RUNNING 仅 ~1h 即 COMPLETE——不是训练完成,是训前两门齐杀:

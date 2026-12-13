@@ -11883,3 +11883,23 @@ eager/compiled 只差 5%）而是 **T4 的 bf16 GEMM 比 fp16 慢 25.6×**（1.5
 - engram fp16 跑完为止（沉没成本），不在 T4 重推任何训练 kernel；loom v6 六臂无限期冻结，
   V100 解锁后重估（步时或落到 10-20s/step,64h+ → 单周可行）。
 - 12-19 Kaggle 配额用途重排：codec probe 2h + hfcapture 1h（均 forward-only，受 H1 影响小）。
+
+## 2026-12-13 engram fp16 v13 死亡验尸：僵尸 kernel 空转 12h，零产物——Kaggle T4 训练时代关闭
+
+收割（cancelAcknowledged，12h session cap）。**训练从未进入第一步**：日志在 t=314s
+（build_train_data 收尾）永久停止，此后 12h 零输出；无 hit-rate 验证、无 step 0、
+无 checkpoint，输出包无任何 adapter blob。约 7-9h 周配额烧在僵尸 kernel 上。
+详档 research/engram-v13-zombie-postmortem.md。判决与教训：
+
+- **僵尸 kernel 是真实事故形态**：子进程死亡/挂起但 wrapper 存活时，平台 status 永远
+  running，终态 watcher 完全失明。今后训练 kernel 强制三件套：
+  (a) 每 10-15min 写 progress marker 文件（step+timestamp）到 /kaggle/working，
+      harvest 侧以 marker 年龄 >30min 判死，不看 kernel status；
+  (b) hit-rate/weights-load 验证证据必须在进训练循环前 flush 落盘，30min 无证据自杀；
+  (c) data-build 完成打印显式 DONE 标记，无 DONE + 无 step 行 = 数据期死亡。
+- **"点火后死亡点检查"窗口定义修正**：必须覆盖到第一个 step 行出现，不是覆盖到环境就绪
+  ——本次死亡发生在环境检查通过之后、训练开始之前，检查窗内一切正常。
+- engram 线下次尝试必须去 bf16 原生卡（魔搭/百度，stepattrib 迁移令）；Kaggle 12-19
+  配额只投 hfcapture 1h + codec probe 2h（forward-only 短任务，僵尸形态结构性免疫）。
+- depthkv v8 hit-rate 0.297 的判别证据（engram 同 loader 表现）随 v13 报废而丢失，
+  该疑点移交 hfcapture/codec probe 的 forward-only 验证路径判别。
