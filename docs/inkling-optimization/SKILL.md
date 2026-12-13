@@ -12019,3 +12019,12 @@ vanilla 量化器 H1 也预期失败——该臂双重封顶，边际投资停�
 正确口径=每 token 流量：trunk attn 1365MB/2077MB=66%，int4 后上限 1.49×>H2 可达。
 实测持平 Q8 的真因=kernel 算术瓶颈（nibble 展开+fp32 点积），非字节流。
 路线恢复：int4 臂成立，关键路径=mv1 算术优化。教训：流量口径 vs 物理口径必须显式标注。
+
+## 2026-12-14 i4 kernel 竞速判决：xq8-prequant 方向确认，H1 质量测量先行
+
+稳态链式 dispatch 竞速（3072x2304, 60 iter）：fp32-x 0.138ms → xq8-pergroup 0.088ms →
+**xq8-prequant 0.065ms（2.1×）**。但 xq8-pergroup 精度 FAIL（per-group amax 饿死小列，
+worst_rel 7.14），正确形态=全局 prequant+缓存。生产接入需引擎 x-quant 缓存架构（b_in3
+三槽 M 变体），是大改。**顺序判决：H1 质量门测量先行**——xq8 噪声（~1%）相对 int4 权重
+噪声从属；若 vanilla H1 失败则需 GPTQ，kernel 投资前提改变。H2 边界算术：完美 kernel
+仅勉强 1.53× > 1.35×，裕度薄。
