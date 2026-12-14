@@ -12185,3 +12185,26 @@ npz 键契约/容器字节长/zero-Hessian 不 NaN 全过。**但第一轮测试
   3 类 × 24 层 ≈ 3GB 内存峰值可接受；actcap_hessian 流式无全量驻留。
 - 未验证项（显式 deferred）：真实激活统计分布、H1 二轮 bench 效果——那是 GPU 窗口后的
   正式判决。wo_ud 的 actcap 覆盖缺口仍是 documented gap。
+
+## 2026-12-14 11:04 — H1 正式宣判：vanilla int4 REJECT（五件套齐，预注册任一件条款触发）
+
+math500 最后一腿落地（84.8min，cov1.0）：**93.8 vs 基线 94.4 = 保留率 99.36% PASS**。
+五件套终局（i4t4 vs run10-step16 同口径）：
+
+| bench | int4 | 基线 | 保留率 | 判读 |
+|---|---|---|---|---|
+| bfcl | 78.0 | 79.17 | 98.5% | MARGINAL |
+| lcb | 29.0 | 24.0 | +5pp | 噪声带内零劣化 |
+| ruler4k | 87.86 | 87.39 | 100.5% | 零劣化 |
+| gpqa | 42.86 | 49.75 | **86.1%** | **<0.97 REJECT 级** |
+| math500 | 93.8 | 94.4 | 99.36% | PASS |
+
+预注册原文（design/trunk-int4-quality-gate-prereg.md §3）："任一件 <0.97 → H1 失败 REJECT"。
+**gpqa 单件破线即锁定死刑，math500 的 PASS 不能洗去——H1 vanilla int4 正式 REJECT。**
+损伤图谱有价值：四件零/微劣化 + gpqa 一件重伤 = 高阶推理链特异的语义性损伤
+（activation outlier 误差沿推理链放大），恰好是 GPTQ input-aware error feedback
+的设计靶区；bfcl 的 MARGINAL 为格式性不同族。GPTQ 救援链随即启动：
+INK_ACTCAP 实捕（sq10.strata，20 条多样 prompt，≥3000 step 地板）→ actcap_hessian →
+gptq 转换 run10-step16-t4-gptq.strata → 五件套二轮同门复测。
+诚实边界已预声明：GPTQ 救不回 gpqa 13pp 量级损伤的可能性真实存在——二轮若仍破线，
+int4 trunk 线按预注册关闭，转向 nvfp4 expert 路径或 CB server，不搬门。
