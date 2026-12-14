@@ -845,3 +845,47 @@ batch-1 投机在 M1 Max sq10 上全线亏速，机制=roofline 脊线陷阱（�
 trunk attn 字节流 1365→680MB/token 将改变 expert 阶段在总成本中的相对权重
 （MoE routing entropy 瓶颈占比上升）——tier 表/成本常数必须按 wave28d 第 3 条
 纪律重新实测标定，禁止沿用旧 ms 常数。
+
+
+## Amendment 2026-12-14: int4-trunk 关闭后的成本模型回退 + 验收口径修正 + byte-economics 终审约束
+
+### 1. int4 前提撤销——成本常数维持 sq10 现状标定
+
+int4 trunk 量化线 12-14 正式关闭（research/gptq-rescue-verdict.md：vanilla gpqa 0.861 +
+GPTQ bfcl 0.505 双形态死刑；社区 grant-ai EXL3 V2 独立佐证 dense attention 必须 FP8）。
+**上一节"int4 通过则成本常数重测"的条件分支永久不触发**——tier 表/成本常数
+按 sq10 字节流（~2.8GB/token）标定即为终态，除非 nvfp4 expert 路径未来落地
+（那时动的也是 expert 段不是 trunk attn）。verify_row_cap 的 rows=8 锚定
+（12-07 LOON item2）不受量化线影响，维持。
+
+### 2. 验收口径修正：跨调度逐位 → per-request 串行基线逐位（bpdiag-v2 归因结论）
+
+文档头部 invariant "greedy output byte-identical vs sequential serving, any schedule"
+按 12-07 bpdiag-v2 证据**操作性重述**：
+- vmerge catastrophic（截断/空产出）默认 OFF 升级实锤，永不默认开启；
+- sbp 温和发散（3/7 first_diff 142-345）证明行组成随调度变 ⇒ MoE kernel 派发随 M 变
+  ⇒ **跨调度变体间的逐位一致在结构上不可达成**；
+- 正确验收口径：每个 request 的输出必须逐位等于"该 request 单独串行跑串行稠密路径"
+  的结果（per-request 口径）。调度器改变的是行间资源分配，不是单 request 的数值环境——
+  这一口径对 CB 的含义：**merged-verify 的合法前提是组成它的每个 slot 的行在该 pass 里
+  经历的数值路径与串行一致**（M-dependent kernel 派发是它的主要威胁，
+  batch-invariance 探针立项依据，排队在 attnproj-bitwise 后）。
+
+### 3. verify 窗成本结构实测并入 fair-share 分配设计（EcoSpec 遗产）
+
+12-13 marginal 成本曲线（修正 join 后干净口径）：
+- 窗内 marginal：首 draft 行 137 → 第 6 行 64（递减 2.1×），锚行 ~262；
+- nd6 全窗 distinct (phys,expert) ~951 vs 线性估计 2688（0.35×）；
+- 跨窗 marginal diversity 与窗深弱相关（nd1/3/6 = 192/255/335，深度 6× 只换 1.7×）。
+设计含义：**verify 槽位分配的正确成本函数是 acceptance yield × 实测 marginal 曲线，
+不是线性窗深**。survival-score 全局分配（LoopSeer 吸收项）实现时，
+per-row cost 查表应用 VERROW 实测常数，首行最贵的设计直觉是错的——
+深行边际成本递减但 acceptance 也递减，最优 nd 在两条曲线的交点，
+这正是 survival 估计要在线学的对象。
+
+### 4. x-quant int-dot 基元归档可用性说明
+
+int4 trunk 关闭使 x-quant cache 的投资前提消失，但 harness 验证过的
+int8×int4 integer-dot kernel 基元（ink_attnproj_fused_mv1_xq8p，rel 7.3e-08）
+保留在库：若 nvfp4 expert 路径或未来 SF4 dense 采用同形态预量化激活，
+可直接复用。INK_NO_XQ8P  unset 默认不启用，无生产路径风险。
