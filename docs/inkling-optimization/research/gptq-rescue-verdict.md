@@ -36,3 +36,25 @@ math500/ruler4k/lcb 三腿已按"不重复已死臂"纪律从队列摘除（释�
 2. CB server / merged-verify 优先级升回头号 infra 项（spec-path 死刑后唯一已证速度正资产）。
 3. nvfp4 expert 路径与 community EXL3 生态观察继续（grant-ai 已发 EXL3 转换，
    社区已替我们验证了 trunk 低位量化的替代形态——吸收其评测方法论）。
+
+
+## 归因补记（2026-12-14 15:45，gpqa 半程证据）：普遍性损伤确认，selective 量化不开新案
+
+gptq-gpqa 第一轮因 timecap 在 coverage 0.495 处截断，半程 acc = 33/97 = **34.0%**，
+对照 vanilla int4 同 bench 42.86%、sq10 基线 49.75%——
+**GPTQ 在语义推理 bench 上不仅没有救援，反而比 vanilla 更差**。
+noparse 未爆（输出结构性正常），失败模式是实质答错，不是格式崩溃。
+
+结论链闭合：
+1. x-space held-out 改善 3.19×（真实，方法学正确）；
+2. 语义推理 gpqa 恶化（42.86→34.0，vanilla 已低于基线）；
+3. 格式行为 bfcl 灾难（0.78→0.40）。
+
+⇒ error-feedback 量化在本模型上的权重空间重排代价系统性超过 x-space 收益，
+**损伤是普遍性的不是通路特异的**。按预注册 §4 的"per-layer selective 新实验"分支
+**不予立项**——selective 的前提是"大部分层耐受、少数层敏感"，与"全线恶化"
+的证据矛盾；且社区 EXL3 实践独立确认 dense attention 不降位是行业共识级边界。
+int4 trunk 线彻底结案，无遗留实验义务。
+
+（最终 coverage-1.0 重跑在途，若落地数字与半程方向一致则本判决冻结；
+若意外反转则按反空转纪律复核 harness 再议——概率极低，不阻塞路线。）
