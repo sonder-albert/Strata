@@ -12268,3 +12268,17 @@ error feedback——若按原样转完，二轮 bench 测的是"半 GPTQ"，判�
   struct-free probe → per-lane 累加 dump → 排列鉴定（行 r 读行 r-1 权重，sc/zn 行号正确）。
   通则：多行 GEMV kernel 的正确性 harness 必须逐 r 槽位验证；"前几行对"不构成证据。
 - 剩余：smoke + specpath A/B 速度腿 + H1 组合态。前置闸门=GPTQ 二轮 gpqa。
+
+
+## 2026-12-14 GPTQ 救援判决：int4 trunk 量化线正式关闭（bfcl 0.505 保留率 REJECT）
+
+- GPTQ bfcl 240/600=0.40 vs 基线 0.7917，undecodable 346/600（57.7%）vs 基线 35（5.8%）——
+  格式/工具调用通路灾难性崩溃，远超 0.97 REJECT 线。vanilla（gpqa 0.861）+ GPTQ（bfcl 0.505）
+  双形态全死，int4 trunk 线关闭无第三候选。
+- 机制分层：GPTQ 把激活空间噪声压下去了（held-out 3.19×）但权重空间误差放大 1.9× 恰好
+  砸在格式通路上——**input-aware 量化的 x-space 改善不保证行为保持**，nd/路由敏感通路需要
+  独立验收。b训后格式化行为（RL 塑形）比语义推理对量化噪声脆弱一个量级。
+- 判后归因：gpqa 独腿在跑（若显著超 vanilla 42.86 → per-layer selective 可新立项）；
+  math500/ruler4k/lcb 已按已死臂纪律摘队。x-quant kernel 归档保留（int-dot 基元可供 nvfp4 复用）。
+- 递补路线：CB server/merged-verify 回头号 infra 位；社区 grant-ai EXL3 已验证 trunk 低位
+  替代形态，吸收其 eval 方法。详档 research/gptq-rescue-verdict.md。
