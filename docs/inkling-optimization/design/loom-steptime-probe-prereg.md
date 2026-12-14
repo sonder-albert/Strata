@@ -55,3 +55,19 @@ V1 若 fp16 trunk 改变数值路径，仅用于计时探针，**不进训练臂
 
 - research/loom-steptime-attribution-verdict.md（归因分解表 + v7 预算数学）。
 - 若 V2 有效：payload patch（cache 实现 + bit-exactness 对照证据）随判决一并提交。
+
+
+## 实现状态（2026-12-14 16:50）：payload 落地，blob 全量验证 PASS
+
+- `~/dageno-modelbench/kaggle-steptime/`：kernel.py（gzip+base64 四 payload 全验证）+
+  kernel-metadata.json（canhun2026/inkling-steptime-probe，三 dataset mount 同 loom v6）。
+- 变体进程隔离（STEPTIME_VARIANT env + subprocess）：v0→v1→v2→v4→v3（profiler 殿后）。
+  每变体付一次 ~15-20min 装载税；总预算 ~2.2h 单 session，中途死亡已完成变体不丢
+  （stdout 先行打印）。输出契约 `PROBE_VARIANT <v> step_times [...] mean <f>`。
+- V2 wcache 实现要点：monkey-patch depthkv_common.ExpertLinear，forward 保留 dequant
+  w 供 backward 复用（dequant 确定性 ⇒ bit-exact）；V1 fp16 cast 仅计时用不进训练臂。
+- 变体裁剪说明：原预注册 V3 conv 替换与 V5 cProfile 合并为 v3 profiler 诊断格——
+  先量化再决定是否值得手写 conv 替换（避免为不可测瓶颈预付实现成本）。
+- **点火顺位确认**：12-19 配额窗 hfcapture（~1h）→ **steptime 本探针（~2.2h）** →
+  codecprobe（~2h）→ loom v7 缩编臂（按本探针归因定）→ depthkv/engram 余量。
+  watchdog 待配额窗临近时按 hfcapture 同款 quota-window 模式武装。
