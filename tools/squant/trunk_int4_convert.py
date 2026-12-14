@@ -99,9 +99,20 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--src', default=os.path.expanduser('~/dageno-modelbench/sq10.strata'))
     ap.add_argument('--out', default=os.path.expanduser('~/dageno-modelbench/sq10t4.strata'))
+    ap.add_argument('--gptq-hessians', default='',
+                    help='npz from actcap_hessian.py; enables GPTQ error-feedback encoding '
+                         '(pre-registered H1 rescue arm). Keys Hq/Hk/Hv_layer<ip> selected '
+                         'per tensor class: wq/wr/sink/gate use Hq, wk uses Hk, wv uses Hv. '
+                         'wo_ud reads attention OUTPUT not b_in3 — falls back to vanilla '
+                         'with a loud warning unless the tensor is absent from scope.')
     args = ap.parse_args()
 
     assert not os.path.exists(args.out), f'{args.out} exists; refusing to overwrite'
+    hess = None
+    if args.gptq_hessians:
+        hess = np.load(args.gptq_hessians)
+        from gptq_i4g64s import encode_i4g64s_gptq
+        print(f'GPTQ mode: hessians from {args.gptq_hessians}', flush=True)
     t0 = time.time()
     fp = open(args.src, 'rb')
     fl, prof, secs, engram_sha = parse_header_frame(fp.read(PAGE_SIZE))
@@ -147,7 +158,25 @@ def main():
             rows = int(np.prod(shape[:-1])); cols = shape[-1]
             assert cols % GROUP == 0, (t['name'], cols)
             w = decode_q8row(fp.read(t['bytes']), rows, cols)
-            payload = encode_i4g64s(w)
+            if hess is not None and '.wo_ud.' not in t['name']:
+                # layer index from tensor name: model.llm.layers.<ip>.attn.<cls>.weight
+                ip = int(t['name'].split('layers.')[1].split('.')[0])
+                if '.wk_dv.' in t['name']:
+                    hk = f'Hk_layer{ip}'
+                elif '.wv_dv.' in t['name']:
+                    hk = f'Hv_layer{ip}'
+                else:
+                    hk = f'Hq_layer{ip}'
+                if hk in hess:
+                    payload = encode_i4g64s_gptq(w, hess[hk])
+                else:
+                    print(f'  WARN {t["name"]}: no hessian key {hk} — vanilla fallback', flush=True)
+                    payload = encode_i4g64s(w)
+            else:
+                if hess is not None and '.wo_ud.' in t['name']:
+                    print(f'  WARN {t["name"]}: wo reads attention output (not b_in3); '
+                          f'actcap does not cover it — vanilla encode (documented gap)', flush=True)
+                payload = encode_i4g64s(w)
             exp = i4_bytes(rows, cols)
             assert len(payload) == exp, (t['name'], len(payload), exp)
             # round-trip self-check on converted tensor
