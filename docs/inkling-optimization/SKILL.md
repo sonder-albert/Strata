@@ -12168,3 +12168,20 @@ design/xquant-cache-architecture.md 落地：竞速已证的 xq8-prequant 形态
 ④ H1 复测必须在 x-quant 开启态独立成臂（x-noise 归因分离），fp32-x 过门而 xq8 破线
 则 x-quant 死、H2 随之死——如实记录双门结局。投资前提：H1 有活路才实施。
 点火顺序：math500 收割 → GPTQ 实捕转换 → GPTQ 二轮 bench 期间写 kernel → 速度腿 → 组合态复测。
+
+## 2026-12-14 — GPTQ 救援链端到端验证 PASS + 标定样本量生死线（GPU-free，反空转实战）
+
+tools/squant/gptq_chain_endtoend_test.py 全绿：ACTC 流解析/SWA dedup/pass-collapse/
+npz 键契约/容器字节长/zero-Hessian 不 NaN 全过。**但第一轮测试当场抓住致命设计缺陷**：
+
+- **小样本 Hessian 下 GPTQ 反向劣化**（x-space error 比值）：n=12 rows/layer 0.963×、
+  n=96 0.835×、n=384 0.596×（lam0）——噪声 Hessian 让 error feedback 过拟合到采样噪声，
+  比 vanilla minmax 还差。exact-H oracle 对照 1.888× 证明实现正确、问题纯在标定统计。
+- **生产口径标定线**：n=4000 rows/layer（=2000 steps × 2 pass-visits，pass-collapse 语义下）
+  lam0 1.467-1.537×；n=8000 达 1.68-1.70×。对角收缩 lam=0.05-0.1 在小样本有帮助、
+  n≥4000 后中性。**实捕纪律修订：校准集从 ~2000 step 提升到 ≥3000-4000 step 多样化文本
+  （Hq 每 layer ≈6000-8000 rows），禁止用 bench 短跑的几百 step 残渣凑合。**
+- capture 成本核算：331KB/step × 4000 step ≈ 1.3GB actcap bin，hessian 累加 fp64
+  3 类 × 24 层 ≈ 3GB 内存峰值可接受；actcap_hessian 流式无全量驻留。
+- 未验证项（显式 deferred）：真实激活统计分布、H1 二轮 bench 效果——那是 GPU 窗口后的
+  正式判决。wo_ud 的 actcap 覆盖缺口仍是 documented gap。
