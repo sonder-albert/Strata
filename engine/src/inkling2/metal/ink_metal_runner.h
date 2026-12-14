@@ -388,6 +388,30 @@ int pass_override = 0;            // 0 = model config; 1..num_passes forces loop
     // KV storage instead of pass-0 (Floodgates Figure-4 r=R arm). Writes still go to
     // pass-0 storage, so deep cache written by an earlier full-depth pass is not corrupted.
     int gateb_deep = 0;
+    // INK_CODA_MIRROR=1/2 (design/coda-mirror-kv-prereg.md): coda visits for phys layers
+    // 18..22 (visits core_start + alloc_passes*core_len + 0..4) read the mirrored prelude
+    // visit's KV (phys 5-i, i = ip-18) instead of their own, and skip their own KV store.
+    // Phys 23 (the only full-attn coda layer) is NOT mirrored — SWA/full window mismatch.
+    // Mode 1 = mirrored pairing (18+i <- 5-i), mode 2 = deepest-uniform (all <- phys 5).
+    // KV memory is unchanged in this probe (buffers still allocated); savings are a
+    // structural corollary measured, not implemented here. Tree-verify commits into
+    // mirrored coda buffers are harmless garbage in rows the coda never reads.
+    int coda_mirror = 0;   // 0=off (default), 1=mirrored, 2=uniform
+    // mirror source visit for a coda visit, or -1 if not mirrored. Requires the
+    // prelude/coda symmetry n_phys-core_end == core_start (6==6 for Inkling-2-Mini).
+    int coda_mirror_src(int visit) const {
+        if (!coda_mirror) return -1;
+        const auto& c = mod->man.c;
+        const int clen = c.core_end - c.core_start;
+        const int coda0 = c.core_start + c.alloc_passes * clen;
+        if (visit < coda0 || visit >= c.n_visits) return -1;
+        const int ip = c.phys_for_visit(visit);
+        const int i = ip - c.core_end;              // coda layer index 0..5
+        if (i < 0 || i >= c.core_start - 1) return -1;   // only phys 18..22 (i 0..4); phys 23 (i=5) excluded
+        const int src_phys = (coda_mirror == 2) ? (c.core_start - 1) : (c.core_start - 1 - i);
+        return src_phys;  // prelude visits are pass-0 visits 0..core_start-1, indexed by phys directly
+    }
+
 float early_exit_tau = 0.0f;      // INK_EE env or set directly: if >0, decode M=1 can exit the loop core early
 long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (run/pass granularity)
     int max_batch = 512;  // max tokens per forward_batch chunk
@@ -595,6 +619,25 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     "but acceptance is meaningless in this configuration. Disable draft (--draft off) "
                     "for pass-reduction experiments, or implement pass-aware tap indexing first.\n",
                     reduced, m.man.c.num_passes);
+            }
+        }
+
+        // INK_CODA_MIRROR=1/2 (design/coda-mirror-kv-prereg.md): see member comment.
+        if (const char* cm = std::getenv("INK_CODA_MIRROR")) {
+            coda_mirror = std::atoi(cm);
+            if (coda_mirror < 0 || coda_mirror > 2) coda_mirror = 0;
+            if (coda_mirror) {
+                const auto& cc = m.man.c;
+                const int clen = cc.core_end - cc.core_start;
+                if (cc.n_phys - cc.core_end != cc.core_start) {
+                    std::fprintf(stderr, "[ink coda-mirror] DISABLED: prelude/coda asymmetry (%d-%d vs %d) — probe is Inkling-2-Mini-specific\n",
+                                 cc.n_phys, cc.core_end, cc.core_start);
+                    coda_mirror = 0;
+                } else {
+                    std::fprintf(stderr, "[ink coda-mirror] mode=%d active: phys 18-22 read %s prelude KV, own KV store skipped (phys 23 excluded)\n",
+                                 coda_mirror, coda_mirror == 2 ? "uniform deepest (phys 5)" : "mirrored (18+i <- 5-i)");
+                }
+                (void)clen;
             }
         }
 
@@ -2669,6 +2712,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
             const bool lb_dec = has_loopbridge && !pure_prefill_step && ip >= 6;
             // INK_GATEB deep-cache read remap: shallow pass-0 attention reads final-pass KV.
             int vread = visit;
+            const int mirror_src = coda_mirror_src(visit);
+            if (mirror_src >= 0) vread = mirror_src;
             if (gateb_deep && pass_idx == 0 &&
                 visit >= c.core_start && visit < c.core_start + c.alloc_passes * (c.core_end - c.core_start)) {
                 const int clen = c.core_end - c.core_start;
@@ -3317,7 +3362,9 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     dkv.args = {mtl::Arg::B(b_k), mtl::Arg::B(b_v),
                                 mtl::Arg::B(tree_k[visit]), mtl::Arg::B(tree_v[visit])};
                     ds.push_back(std::move(dkv));
-                } else {
+                } else if (mirror_src < 0) {
+                    // coda-mirror probe: mirrored coda layers do not write their own KV —
+                    // attention below reads the prelude mirror source (vread) instead.
                     mtl::Dispatch dkv;
                     dkv.barrier = true;
                     dkv.p = &p_kv_store_f16;
