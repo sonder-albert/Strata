@@ -57,30 +57,52 @@ def main():
 
     Hq, Hk, Hv = {}, {}, {}
     nq, nk, nv_ = {}, {}, {}
+    # Batched GEMM accumulation: per-row np.outer is memory-bandwidth suicide
+    # (42MB temporary per row x ~283k rows, measured >30min cpu). Instead collect
+    # rows per (phys_layer, slot) over a batch of steps, then one X^T X GEMM per
+    # key per batch — level-3 BLAS, seconds-scale total.
+    BATCH = 150  # steps per batch: 150*48*3*2304*4B = ~500MB fp32 slab
+    batch_rows = {}   # (ip, slot) -> list of row arrays for this batch
+    keymeta = {}      # (ip, slot) -> which dict
+    slotmap = {0: (Hq, nq), 1: (Hk, nk), 2: (Hv, nv_)}
+
+    def flush_batch():
+        for (ip, slot), rows_list in batch_rows.items():
+            if not rows_list:
+                continue
+            X = np.stack(rows_list).astype(np.float32)  # [n, D]
+            H, nn = slotmap[slot]
+            if ip not in H:
+                H[ip] = np.zeros((D, D), dtype=np.float64)
+                nn[ip] = 0
+            H[ip] += (X.T @ X).astype(np.float64)
+            nn[ip] += X.shape[0]
+        batch_rows.clear()
+
     nsteps = 0
+    nbatch = 0
     for pos, tok, rows in iter_steps(args.actcap, meta):
         nsteps += 1
         if args.max_steps and nsteps > args.max_steps:
             break
+        nbatch += 1
         for vinfo in visits:
             v = vinfo['visit']
             ip = vinfo['phys_layer']
-            x = rows[v].astype(np.float64)  # [3, D]
             swa = vinfo['is_swa']
-            for slot, H, nn in ((0, Hq, nq), (1, Hk, nk), (2, Hv, nv_)):
+            x = rows[v]
+            for slot in (0, 1, 2):
                 if swa and slot > 0:
                     continue  # duplicates of slot0, documented in meta
                 r = x[slot]
                 if not np.any(r):
                     continue  # visit not executed this step
-                key = ip
-                if key not in H:
-                    H[key] = np.zeros((D, D), dtype=np.float64)
-                    nn[key] = 0
-                H[key] += np.outer(r, r)
-                nn[key] += 1
-        if nsteps % 200 == 0:
+                batch_rows.setdefault((ip, slot), []).append(r)
+        if nbatch >= BATCH:
+            flush_batch()
+            nbatch = 0
             print(f'{nsteps} steps accumulated', flush=True)
+    flush_batch()
 
     out = {}
     for name, H, nn in (('Hq', Hq, nq), ('Hk', Hk, nk), ('Hv', Hv, nv_)):

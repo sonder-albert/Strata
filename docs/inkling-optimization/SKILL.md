@@ -12208,3 +12208,25 @@ INK_ACTCAP 实捕（sq10.strata，20 条多样 prompt，≥3000 step 地板）�
 gptq 转换 run10-step16-t4-gptq.strata → 五件套二轮同门复测。
 诚实边界已预声明：GPTQ 救不回 gpqa 13pp 量级损伤的可能性真实存在——二轮若仍破线，
 int4 trunk 线按预注册关闭，转向 nvfp4 expert 路径或 CB server，不搬门。
+
+## 2026-12-14 12:20 — GPTQ 救援链生产数据验证：held-out x-space 改善 3.19×（过拟合防线立功）
+
+实捕链全程落地（总耗时 ~1h）：actcap_calibration_capture.py 5895 steps/20 多样 prompt
+（gsm8k+math500+code+openr1，214s GPU，7.3GB ACTC 流，48 visits 全覆盖，行非零率 1.0）
+→ actcap_hessian 分批 GEMM 重写（原 per-row outer 是内存带宽灾难，30min cpu 未完成；
+重写后 ~3min）→ 32 Hessian fp64 入库 → GPTQ 转换在跑（~60-80min CPU）。
+
+**关键统计验证（layer0 wq，production 数据）**：
+- in-sample x-space 改善 23× 是**过拟合假象**——Hessian 由 ~5900 行估计、2304 维，
+  GPTQ error feedback 会把量化误差精确躲进标定集的低能量方向。
+- **held-out 交叉验证（前半 capture 量化、后半评估）：vanilla 20.16 vs GPTQ 6.32，
+  改善 3.19×**——泛化真实存在但量级必须按 held-out 口径报。
+- 反向指标：weight-space 相对误差 vanilla 0.0082 vs gptq 0.0155（GPTQ 权重空间更差，
+  x-space 更好——这是 error feedback 的设计行为非 bug）。
+- 教训入库：**任何 input-aware 量化的改善宣称必须 held-out**；in-sample 数字只能当
+  sanity check 下限。这也解释了为什么标定集必须多样——Hessian 的有效秩决定反馈
+  能躲多少误差，窄分布标定=自欺。
+
+二轮判决门不变：gpqa 86.1% → 需回到 ≥48.25（0.97×49.75）。3.19× x-space 改善能否
+转化为 +5.6pp gpqa 是未知的（质量门回答的是行为不是误差）——但方向上这是唯一的
+诚实救援路径，结果等二轮五件套。
