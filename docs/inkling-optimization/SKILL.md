@@ -12242,3 +12242,17 @@ error feedback——若按原样转完，二轮 bench 测的是"半 GPTQ"，判�
 训诫条款：**文档化的 gap 警告（documented gap）不等于正确的 gap**——第一轮设计时把
 "没有 Hk/Hv"当成了数据缺失，实际它是引擎布局的正确结果。fallback 路径必须逐例审
 语义正确性，不能只审存在性。
+
+## 2026-12-14 12:50 — pass-collapse 假设验证：merge 合理但 pass0 边界性偏高（实测非假设）
+
+生产 actcap 数据检验"pass 维合并 Hessian"的关键假设（layer12 q 输入，2000 行/pass）：
+- 跨 pass top-64 子空间重叠：p0p1=0.756、p1p2=0.850、**p0p2=0.696**——
+  pass0 与 pass2 的激活方向结构有真实漂移（越深越收敛，p1p2 接近同一分布）。
+- 幅度结构：rms 0.535/0.506/0.503、diag_mean 0.286/0.256/0.253——pass0 能量高 ~12%，
+  与跨 pass K cos01 0.810→cos12 0.882 单调上升的收缩盆证据互洽（12-14 TwoHops 复核）。
+- **判决：merge 不是完美假设但是正确选择**——三 pass 共享同一权重，GPTQ 需要的是
+  权重输入分布的 union measure；按 pass 拆分只会各自样本量 1/3 且判决对象不存在
+  （权重无法按 pass 区分量化）。pass0 的偏高能量意味着它在 merged Hessian 中权重略大，
+  方向保守（误差反馈优先保护最吵的分布区）。
+- 边界：若二轮 gpqa 改善不足，per-pass 加权 Hessian（pass0 降权）是可试的精修臂，
+  预登记不预投资。
