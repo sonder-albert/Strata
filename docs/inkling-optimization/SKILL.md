@@ -12157,3 +12157,14 @@ gpqa 病灶特征有意义:高阶推理（多步链式）正是 activation outli
 允许的诚实结局。**
 math500 在跑（最后一腿,~2-4h）。gpqa 103min 完成(比预期 6-9h 快,原因:
 parallel=4 协议下 n196 实际吞吐高于保守估计——时长估计口径教训入库)。
+
+## 2026-12-14 — x-quant 缓存架构设计冻结（H2 速度门关键路径，GPU-free）
+
+design/xquant-cache-architecture.md 落地：竞速已证的 xq8-prequant 形态（2.1×）生产化设计。
+核心决策：① 激活 int8 量化按消费点缓存（b_xq/b_xqs 三槽对齐 b_in3），prequant 成本
+被 6-8 投影摊薄到近零，SWA !has_msgs 层三槽合一再省 2/3；② fused attnproj xq8p
+是必需非可选——H2 裕度仅 13%（上界 1.53× vs 门 1.35×），unfused 多 dispatch 气泡
+会吃掉全部裕度；③ MPP/prefill 路径不做、per-group x 量化不做、跨 visit 缓存不做；
+④ H1 复测必须在 x-quant 开启态独立成臂（x-noise 归因分离），fp32-x 过门而 xq8 破线
+则 x-quant 死、H2 随之死——如实记录双门结局。投资前提：H1 有活路才实施。
+点火顺序：math500 收割 → GPTQ 实捕转换 → GPTQ 二轮 bench 期间写 kernel → 速度腿 → 组合态复测。
