@@ -12256,3 +12256,15 @@ error feedback——若按原样转完，二轮 bench 测的是"半 GPTQ"，判�
   方向保守（误差反馈优先保护最吵的分布区）。
 - 边界：若二轮 gpqa 改善不足，per-pass 加权 Hessian（pass0 降权）是可试的精修臂，
   预登记不预投资。
+
+
+## 2026-12-14 x-quant cache kernel 验收（copy-paste 行指针缺陷修复，harness 全 PASS）
+
+- ink_xquant_rows + fused mv1/mv xq8p 三 kernel 实现并入 ink_metal_codecs.metal；
+  runner use_xq8p = all_i4 && !INK_NO_XQ8P && !apf_rms。
+- harness ink_xq8p_check 四测全绿：quantizer 位级一致、fused mv1 rel 7.3e-08、mv(M=3) rel 7.8e-08。
+- **抓到的致命缺陷模式**：多行 kernel 行指针 `(hN ? N : 0)` copy-paste 写成 `(hN ? 1 : 0)`——
+  行 0/1 正确、行 2/3 静默错读行 1 权重。鉴定路径= unfused 隔离 → 行级 pattern →
+  struct-free probe → per-lane 累加 dump → 排列鉴定（行 r 读行 r-1 权重，sc/zn 行号正确）。
+  通则：多行 GEMV kernel 的正确性 harness 必须逐 r 槽位验证；"前几行对"不构成证据。
+- 剩余：smoke + specpath A/B 速度腿 + H1 组合态。前置闸门=GPTQ 二轮 gpqa。

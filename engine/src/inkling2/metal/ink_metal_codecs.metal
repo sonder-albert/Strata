@@ -7189,3 +7189,284 @@ kernel void ink_unembed_topk_merge(
     device ulong* o = out + ((size_t)row * (uint)groups + g) * 128u;
     for (uint i = tid; i < 128u; i += 256u) o[i] = s_key[i];
 }
+
+// ============================================================================
+// x-quant cache kernels (design/xquant-cache-architecture.md, 2026-12-14)
+// Activation int8 row-quantization + I4G64S xq8p fused attention projections.
+// Contract: X/XQ/QS are dense row-major [n_rows, 2304]; row r of X is quantized
+// into row r of XQ with scale QS[r]. The SAME XQ/QS rows serve every projection
+// that reads the slot — quantization cost amortizes across 6-8 projections.
+// ============================================================================
+
+// Rowwise symmetric int8 quantizer: one threadgroup per row (grid = n_rows).
+// qs = max(amax/127, 1e-12); xq[c] = clamp(round(x[c]/qs), -127, 127).
+kernel void ink_xquant_rows(
+    device const float* X  [[buffer(0)]],
+    device char* XQ        [[buffer(1)]],
+    device float* QS       [[buffer(2)]],
+    constant int& K        [[buffer(3)]],
+    uint row [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint tcount [[threads_per_threadgroup]]) {
+    device const float* xr = X + (size_t)row * (uint)K;
+    device char* xqr = XQ + (size_t)row * (uint)K;
+    threadgroup float red[32];
+    float am = 0.0f;
+    for (int c = int(tid); c < K; c += int(tcount)) am = max(am, abs(xr[c]));
+    am = simd_max(am);
+    if ((tid & 31u) == 0) red[tid >> 5] = am;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid < 32) {
+        float v = (tid < (tcount >> 5)) ? red[tid] : 0.0f;
+        v = simd_max(v);
+        if (tid == 0) red[0] = v;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float qs = max(red[0] / 127.0f, 1e-12f);
+    if (tid == 0) QS[row] = qs;
+    const float inv_qs = 1.0f / qs;
+    for (int c = int(tid); c < K; c += int(tcount))
+        xqr[c] = (char)clamp((int)round(xr[c] * inv_qs), -127, 127);
+}
+
+// I4G64S xq8p fused attention projections, M==1 (decode path).
+// Same flattened-row-space structure as ink_attnproj_fused_mv1, but the activation
+// side is pre-quantized int8: XQ replaces X (same float-unit offsets now in BYTES),
+// QS per-row scale. Integer dot per 64-col group, exactly like
+// ink_linear_i4g64s_mv1_xq8p: contrib = sc * qs * (float(idot) - zn * float(isum)).
+// HOST GUARANTEE: every active projection is I4G64S (is_f32[pi]==3) — the host
+// falls back to the fp32 fused kernel otherwise, so this kernel asserts nothing.
+kernel void ink_attnproj_fused_mv1_xq8p(
+    device const uchar* W   [[buffer(0)]],
+    device const char* XQ   [[buffer(1)]],   // dense rows, byte offsets = x_off4 (K units)
+    device float* Yq        [[buffer(2)]],
+    device float* Yk        [[buffer(3)]],
+    device float* Yv        [[buffer(4)]],
+    device float* Yr        [[buffer(5)]],
+    device float* Ysinks    [[buffer(6)]],
+    device float* Ygate     [[buffer(7)]],
+    device float* Yksc      [[buffer(8)]],
+    device float* Yvsc      [[buffer(9)]],
+    constant InkAttnProjFusedParams& P [[buffer(10)]],
+    device const float* QS  [[buffer(11)]],  // per-row quant scales, same row index space as XQ
+    uint tg   [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    const uint sg = tid >> 5, lane = tid & 31;
+    const int flat = int(tg) * 32 + int(sg) * 4;
+    if (flat >= int(P.total_rows)) return;
+    int pi = 0;
+    while (pi + 1 < int(P.nproj) && flat >= int(P.rowbase[pi + 1])) ++pi;
+    if (P.n_rows[pi] == 0) return;
+    const int row0 = flat - int(P.rowbase[pi]);
+    const uint Np = P.n_rows[pi];
+    if (row0 >= int(Np)) return;
+    const bool h1 = (row0 + 1) < int(Np), h2 = (row0 + 2) < int(Np), h3 = (row0 + 3) < int(Np);
+    constexpr int K = 2304;
+    device const uchar* wbase = W + P.w_off[pi];
+    device const char* xq0 = XQ + P.x_off4[pi];   // x_off4 == row index * K for M==1
+    const float qs = QS[P.x_off4[pi] / K];        // dense row space: row = off/K exactly
+
+    const int ng = K >> 6;
+    const size_t plane_sz = (size_t)Np * ng * 2;
+    device const half* scales = (device const half*)wbase;
+    device const half* znegs  = (device const half*)(wbase + plane_sz);
+    device const uchar* qbase = wbase + plane_sz * 2;
+    const int Kp = K >> 1;
+    device const uchar* r0p = qbase + (size_t)row0 * Kp;
+    device const uchar* r1p = qbase + (size_t)(row0 + (h1 ? 1 : 0)) * Kp;
+    device const uchar* r2p = qbase + (size_t)(row0 + (h2 ? 2 : 0)) * Kp;
+    device const uchar* r3p = qbase + (size_t)(row0 + (h3 ? 3 : 0)) * Kp;
+    float a0i = 0.f, a1i = 0.f, a2i = 0.f, a3i = 0.f;
+    for (int g = int(lane); g < ng; g += 32) {
+        device const char4* xq4 = (device const char4*)(xq0 + g * 64);
+        char xc[64];
+        int isum = 0;
+        #pragma unroll
+        for (int t = 0; t < 16; ++t) {
+            const char4 v = xq4[t];
+            xc[t * 4 + 0] = v.x; xc[t * 4 + 1] = v.y; xc[t * 4 + 2] = v.z; xc[t * 4 + 3] = v.w;
+            isum += int(v.x) + int(v.y) + int(v.z) + int(v.w);
+        }
+        #pragma unroll
+        for (int r = 0; r < 4; ++r) {
+            const bool hr = (r == 0) || (r == 1 && h1) || (r == 2 && h2) || (r == 3 && h3);
+            if (!hr) continue;
+            device const uchar* rp = (r == 0) ? r0p : (r == 1) ? r1p : (r == 2) ? r2p : r3p;
+            device const uint4* pp = (device const uint4*)(rp + g * 32);
+            const uint4 u0 = pp[0], u1 = pp[1];
+            const uint us[8] = {u0.x, u0.y, u0.z, u0.w, u1.x, u1.y, u1.z, u1.w};
+            int idot = 0;
+            #pragma unroll
+            for (int wi = 0; wi < 8; ++wi) {
+                const uint ue = us[wi] & 0x0F0F0F0Fu;
+                const uint uo = (us[wi] >> 4) & 0x0F0F0F0Fu;
+                const uchar4 qbe = as_type<uchar4>(ue);
+                const uchar4 qbo = as_type<uchar4>(uo);
+                idot += int(qbe.x) * int(xc[wi * 8 + 0]) + int(qbo.x) * int(xc[wi * 8 + 1])
+                      + int(qbe.y) * int(xc[wi * 8 + 2]) + int(qbo.y) * int(xc[wi * 8 + 3])
+                      + int(qbe.z) * int(xc[wi * 8 + 4]) + int(qbo.z) * int(xc[wi * 8 + 5])
+                      + int(qbe.w) * int(xc[wi * 8 + 6]) + int(qbo.w) * int(xc[wi * 8 + 7]);
+            }
+            const int row = row0 + r;
+            const float sc = float(scales[(size_t)row * ng + g]);
+            const float zn = float(znegs[(size_t)row * ng + g]);
+            const float contrib = sc * qs * (float(idot) - zn * float(isum));
+            if (r == 0) a0i += contrib;
+            else if (r == 1) a1i += contrib;
+            else if (r == 2) a2i += contrib;
+            else a3i += contrib;
+        }
+    }
+    const float v0s = simd_sum(a0i);
+    const float v1s = simd_sum(a1i);
+    const float v2s = simd_sum(a2i);
+    const float v3s = simd_sum(a3i);
+    device float* youtq = Yq;
+    switch (P.out_idx[pi]) {
+        case 0: youtq = Yq; break;
+        case 1: youtq = Yk; break;
+        case 2: youtq = Yv; break;
+        case 3: youtq = Yr; break;
+        case 4: youtq = Ysinks; break;
+        case 5: youtq = Ygate; break;
+        case 6: youtq = Yksc; break;
+        default: youtq = Yvsc; break;
+    }
+    youtq = (device float*)((device uchar*)youtq + P.out_off[pi]);
+    if (lane == 0) {
+        youtq[row0] = v0s;
+        if (h1) youtq[row0 + 1] = v1s;
+        if (h2) youtq[row0 + 2] = v2s;
+        if (h3) youtq[row0 + 3] = v3s;
+    }
+}
+
+// I4G64S xq8p fused attention projections, M in [2,16] (verify windows).
+// Row-pair structure mirroring ink_attnproj_fused_mv; per-batch-row xq reads use the
+// dense-row layout XQ[(rowbase + i) * K] where rowbase = x_off4[pi]/K.
+kernel void ink_attnproj_fused_mv_xq8p(
+    device const uchar* W   [[buffer(0)]],
+    device const char* XQ   [[buffer(1)]],
+    device float* Yq        [[buffer(2)]],
+    device float* Yk        [[buffer(3)]],
+    device float* Yv        [[buffer(4)]],
+    device float* Yr        [[buffer(5)]],
+    device float* Ysinks    [[buffer(6)]],
+    device float* Ygate     [[buffer(7)]],
+    device float* Yksc      [[buffer(8)]],
+    device float* Yvsc      [[buffer(9)]],
+    constant InkAttnProjFusedParams& P [[buffer(10)]],
+    device const float* QS  [[buffer(11)]],
+    constant int& M         [[buffer(12)]],
+    uint tg   [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]]) {
+    const uint sg = tid >> 5, lane = tid & 31;
+    const int flat = int(tg) * 16 + int(sg) * 2;
+    if (flat >= int(P.total_rows)) return;
+    int pi = 0;
+    while (pi + 1 < int(P.nproj) && flat >= int(P.rowbase[pi + 1])) ++pi;
+    if (P.n_rows[pi] == 0) return;
+    const int row0 = flat - int(P.rowbase[pi]);
+    const uint Np = P.n_rows[pi];
+    if (row0 >= int(Np)) return;
+    const bool has1 = (row0 + 1) < int(Np);
+    constexpr int K = 2304;
+    device const uchar* wbase = W + P.w_off[pi];
+    device const char* xq0 = XQ + P.x_off4[pi];
+    const int qrow0 = int(P.x_off4[pi]) / K;
+
+    device float* yout = Yq;
+    switch (P.out_idx[pi]) {
+        case 0: yout = Yq; break;
+        case 1: yout = Yk; break;
+        case 2: yout = Yv; break;
+        case 3: yout = Yr; break;
+        case 4: yout = Ysinks; break;
+        case 5: yout = Ygate; break;
+        case 6: yout = Yksc; break;
+        default: yout = Yvsc; break;
+    }
+    yout = (device float*)((device uchar*)yout + P.out_off[pi]);
+
+    const int ng = K >> 6;
+    const size_t plane_sz = (size_t)Np * ng * 2;
+    device const half* scales = (device const half*)wbase;
+    device const half* znegs  = (device const half*)(wbase + plane_sz);
+    device const uchar* qbase = wbase + plane_sz * 2;
+    const int Kp = K >> 1;
+    device const uchar* r0p = qbase + (size_t)row0 * Kp;
+    device const uchar* r1p = qbase + (size_t)(row0 + (has1 ? 1 : 0)) * Kp;
+    float a0i[16], a1i[16];
+    #pragma unroll
+    for (int i = 0; i < 16; ++i) { a0i[i] = 0.f; a1i[i] = 0.f; }
+    for (int g = int(lane); g < ng; g += 32) {
+        device const uint4* p0 = (device const uint4*)(r0p + g * 32);
+        device const uint4* p1 = (device const uint4*)(r1p + g * 32);
+        const uint4 u00 = p0[0], u01 = p0[1];
+        const uint4 u10 = p1[0], u11 = p1[1];
+        const uint us0[8] = {u00.x, u00.y, u00.z, u00.w, u01.x, u01.y, u01.z, u01.w};
+        const uint us1[8] = {u10.x, u10.y, u10.z, u10.w, u11.x, u11.y, u11.z, u11.w};
+        // expand weight nibbles once per group; shared across all M rows
+        uchar qe0[64], qo0[64], qe1[64], qo1[64];
+        #pragma unroll
+        for (int wi = 0; wi < 8; ++wi) {
+            const uint ue0 = us0[wi] & 0x0F0F0F0Fu;
+            const uint uo0 = (us0[wi] >> 4) & 0x0F0F0F0Fu;
+            const uchar4 be0 = as_type<uchar4>(ue0), bo0 = as_type<uchar4>(uo0);
+            qe0[wi * 8 + 0] = (uchar)be0.x; qo0[wi * 8 + 0] = (uchar)bo0.x;
+            qe0[wi * 8 + 1] = (uchar)be0.y; qo0[wi * 8 + 1] = (uchar)bo0.y;
+            qe0[wi * 8 + 2] = (uchar)be0.z; qo0[wi * 8 + 2] = (uchar)bo0.z;
+            qe0[wi * 8 + 3] = (uchar)be0.w; qo0[wi * 8 + 3] = (uchar)bo0.w;
+            const uint ue1 = us1[wi] & 0x0F0F0F0Fu;
+            const uint uo1 = (us1[wi] >> 4) & 0x0F0F0F0Fu;
+            const uchar4 be1 = as_type<uchar4>(ue1), bo1 = as_type<uchar4>(uo1);
+            qe1[wi * 8 + 0] = (uchar)be1.x; qo1[wi * 8 + 0] = (uchar)bo1.x;
+            qe1[wi * 8 + 1] = (uchar)be1.y; qo1[wi * 8 + 1] = (uchar)bo1.y;
+            qe1[wi * 8 + 2] = (uchar)be1.z; qo1[wi * 8 + 2] = (uchar)bo1.z;
+            qe1[wi * 8 + 3] = (uchar)be1.w; qo1[wi * 8 + 3] = (uchar)bo1.w;
+            // replicate to the full 64 columns: even cols interleave qe, odd qo
+        }
+        for (int i = 0; i < M; ++i) {
+            device const char4* xq4 = (device const char4*)(xq0 + (size_t)i * K + g * 64);
+            char xc[64];
+            int isum = 0;
+            #pragma unroll
+            for (int t = 0; t < 16; ++t) {
+                const char4 v = xq4[t];
+                xc[t * 4 + 0] = v.x; xc[t * 4 + 1] = v.y; xc[t * 4 + 2] = v.z; xc[t * 4 + 3] = v.w;
+                isum += int(v.x) + int(v.y) + int(v.z) + int(v.w);
+            }
+            const float qs_i = QS[qrow0 + i];
+            int idot0 = 0, idot1 = 0;
+            #pragma unroll
+            for (int c = 0; c < 64; ++c) {
+                const int tilebase = (c >> 3) * 8;
+                const int pos = c & 7;
+                const int wq0 = (pos & 1) ? int(qo0[tilebase + (pos >> 1)]) : int(qe0[tilebase + (pos >> 1)]);
+                const int wq1 = (pos & 1) ? int(qo1[tilebase + (pos >> 1)]) : int(qe1[tilebase + (pos >> 1)]);
+                idot0 += wq0 * int(xc[c]);
+                idot1 += wq1 * int(xc[c]);
+            }
+            const float sc0v = float(scales[(size_t)row0 * ng + g]);
+            const float zn0v = float(znegs[(size_t)row0 * ng + g]);
+            a0i[i] += sc0v * qs_i * (float(idot0) - zn0v * float(isum));
+            if (has1) {
+                const float sc1v = float(scales[(size_t)(row0 + 1) * ng + g]);
+                const float zn1v = float(znegs[(size_t)(row0 + 1) * ng + g]);
+                a1i[i] += sc1v * qs_i * (float(idot1) - zn1v * float(isum));
+            }
+        }
+    }
+    for (int i = 0; i < M; ++i) {
+        const float v0 = simd_sum(a0i[i]);
+        if (lane == 0) yout[(size_t)i * Np + row0] = v0;
+        if (has1) {
+            const float v1 = simd_sum(a1i[i]);
+            if (lane == 0) yout[(size_t)i * Np + row0 + 1] = v1;
+        }
+    }
+}
+
+
+
+

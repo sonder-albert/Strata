@@ -119,3 +119,31 @@ M 分派（与既有三档对齐）：
    **这是本架构的真实成本大头，点火前确认 GPU 队列预算**。
 顺序建议：math500 收割 → GPTQ 实捕/转换（GPU 间隙 CPU 重活）→
 GPTQ 二轮 bench 排队期间写 kernel → kernel 就绪后插速度腿 → H1 组合态复测排最后。
+
+
+---
+
+## 2026-12-14 实现落地 + kernel 级验证（harness 全 PASS）
+
+**实现**：三 kernel 入 ink_metal_codecs.metal（ink_xquant_rows / ink_attnproj_fused_mv1_xq8p /
+ink_attnproj_fused_mv_xq8p），runner 接线 use_xq8p = all_i4 && !INK_NO_XQ8P && !apf_rms；
+MPP/prefill 不做；混合格式回退 fp32 fused。
+
+**验证（ink_xq8p_check，GPU 实测）**：
+- test1 ink_xquant_rows int8 位级一致 0/6912 mismatch、qs rel 0.0 → PASS
+- test1b unfused xq8p 参考 kernel rel 7.29e-08 → PASS（数学与 packing 契约正确性锚点）
+- test2 fused mv1 xq8p 双投影 rel 7.29e-08/4.54e-08 → PASS
+- test3 fused mv xq8p（M=3 verify 窗路径）rel 7.82e-08 → PASS
+
+**验收过程抓到的致命 copy-paste 缺陷（已修复）**：
+初版 fused mv1 xq8p 的 r2p/r3p 行指针写成 `(h2?1:0)`/`(h3?1:0)`（应为 2/3）——
+行 2/3 静默错读行 1 权重。数值法医鉴定路径：unfused PASS（隔离 math/packing）→
+行级 pattern（每 simdgroup 前两行对后两行错）→ struct-free probe（地址算术逐字节正确）→
+per-lane 累加 dump（row0 全 lane 精确、row2 全 lane 偏离）→ 排列鉴定命中
+"gpu row2 = row1 权重 × row2 sc/zn"（max dev < 0.005）→ 源码复核定位。
+教训：多行 kernel 的行指针守卫写法 `(hN ? N : 0)` 是 copy-paste 高危区，
+正确性 harness 必须覆盖到每个 r 槽位（行 0/1 通过不能推断 2/3）。
+此缺陷若带进 bench，H1 会拿到假阴性判决——quantizer 无罪而 kernel 有罪。
+
+**剩余验证项**：smoke + specpath nodraft A/B 速度腿（INK_NO_XQ8P 对照）+ H1 组合态复测。
+投资前提不变：H1 二轮 GPTQ 判决是前置闸门。

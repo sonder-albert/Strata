@@ -170,6 +170,9 @@ struct InkMetalRunner {
     mtl::Pipeline p_mpp_i4_to_f16;
     mtl::Pipeline p_attnproj_fused;
     mtl::Pipeline p_attnproj_fused_mv;
+    mtl::Pipeline p_attnproj_fused_xq8p;
+    mtl::Pipeline p_attnproj_fused_mv_xq8p;
+    mtl::Pipeline p_xquant_rows;
     mtl::Pipeline p_attnproj_fused_norm_mv1;
     mtl::Pipeline p_attnproj_fused_norm_mv;
     mtl::Pipeline p_lin_q8_mv1_wide;
@@ -513,6 +516,7 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
     mtl::Buffer b_htap;                    // [8, max_batch, 2304] INK_HTAP: hidden-state taps at configurable visits
     mtl::Buffer b_qkvtap;                  // [n_visits, qd+2*kvd] INK_QKV_TAP: raw projection outputs (pre-sconv/pre-clip), M==1 decode only
     mtl::Buffer b_actcap;                  // [n_visits, 3, 2304] INK_ACTCAP: final normalized attention-projection INPUTS (GPTQ calibration capture), M==1 decode only
+    mtl::Buffer b_xq, b_xqs;               // x-quant cache: int8 rows + fp32 scales, dense [3*MB, 2304] (design/xquant-cache-architecture.md)
 
     // DSpark Block-8 scratch buffers (M=8)
     mtl::Buffer bd_cur, bd_res, bd_h, bd_q, bd_k, bd_v, bd_ao, bd_proj;
@@ -624,6 +628,9 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         p_lin_i4_mv    = cx->pipeline(lib_codecs, "ink_linear_i4g64s_mv");
         p_attnproj_fused = cx->pipeline(lib_codecs, "ink_attnproj_fused_mv1");
         p_attnproj_fused_mv = cx->pipeline(lib_codecs, "ink_attnproj_fused_mv");
+        p_attnproj_fused_xq8p = cx->pipeline(lib_codecs, "ink_attnproj_fused_mv1_xq8p");
+        p_attnproj_fused_mv_xq8p = cx->pipeline(lib_codecs, "ink_attnproj_fused_mv_xq8p");
+        p_xquant_rows = cx->pipeline(lib_codecs, "ink_xquant_rows");
         p_attnproj_fused_norm_mv1 = cx->pipeline(lib_codecs, "ink_attnproj_fused_norm_mv1");
         p_attnproj_fused_norm_mv = cx->pipeline(lib_codecs, "ink_attnproj_fused_norm_mv");
         p_lin_q8_mv1_wide = cx->pipeline(lib_codecs, "ink_linear_q8row_mv1_wide");
@@ -1158,6 +1165,8 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
         // INK_ACTCAP probe buffer: per-visit [3 slots, D] capture of the final normalized rows
         // in b_in3 as consumed by the attention projections (M==1 only; row 0 per slot).
         b_actcap    = cx->alloc((size_t)c.n_visits * 3 * D * 4);
+        b_xq        = cx->alloc((size_t)3 * MB * D);        // int8 bytes
+        b_xqs       = cx->alloc((size_t)3 * MB * 4);        // fp32 scales
 
         if (use_dspark) {
             const size_t dtkv = 32ul * c.n_kv * c.head_dim * sizeof(uint16_t);
@@ -3028,6 +3037,34 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                     }
                     fp.nproj = (uint32_t)nproj;
                     fp.total_rows = rb;
+                    // x-quant cache (design/xquant-cache-architecture.md): when every
+                    // projection in scope is I4G64S, prequantize the b_in3 rows once per
+                    // visit (1 or 3 rows at M==1) and run the xq8p fused kernel — int8x4
+                    // integer dot replaces fp32 activation math (race-measured 2.1x at
+                    // kernel level). Env INK_NO_XQ8P disables for A/B. Activation int8
+                    // noise is real: this path is NOT bitwise vs the fp32 fused kernel,
+                    // and the H1 gate arbitrates it as an independent arm.
+                    static const bool xq8p_disabled = std::getenv("INK_NO_XQ8P") != nullptr;
+                    bool all_i4 = can_fuse;
+                    if (all_i4) {
+                        for (int i = 0; i < nproj; ++i) {
+                            const std::string nm = p + ap_names[i];
+                            if (mod->man.get(nm).fmt != FMT_I4G64S) { all_i4 = false; break; }
+                        }
+                    }
+                    const bool use_xq8p = all_i4 && !xq8p_disabled && !apf_rms;
+                    if (use_xq8p) {
+                        const bool shared_qkv = (is_swa && !has_msgs);
+                        const int nqrows = (shared_qkv ? 1 : 3) * M;
+                        mtl::Dispatch dxq;
+                        dxq.barrier = true;
+                        dxq.p = &p_xquant_rows;
+                        dxq.grid[0] = (uint32_t)nqrows;
+                        dxq.tg[0] = 256;
+                        int kd = D;
+                        dxq.args = {mtl::Arg::B(b_in3, 0), mtl::Arg::B(b_xq, 0), mtl::Arg::B(b_xqs, 0), mtl::Arg::V(kd)};
+                        ds.push_back(std::move(dxq));
+                    }
                     if (can_fuse) {
                         mtl::Dispatch d;
                         d.barrier = true;
@@ -3043,15 +3080,19 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                         mtl::Arg nw2 = is_swa ? nw0 : mod->tw(p + ".v_input_norm.weight");
                         int mm = M;
                         if (fuse_m1) {
-                            d.p = apf_rms ? &p_attnproj_fused_norm_mv1 : &p_attnproj_fused;
+                            d.p = use_xq8p ? &p_attnproj_fused_xq8p : (apf_rms ? &p_attnproj_fused_norm_mv1 : &p_attnproj_fused);
                             d.grid[0] = (rb + 31) / 32;
                             d.tg[0] = 256;
-                            d.args = {mtl::Arg::B(*wbuf, 0), xbase,
+                            d.args = {mtl::Arg::B(*wbuf, 0), use_xq8p ? mtl::Arg::B(b_xq, 0) : xbase,
                                       mtl::Arg::B(*out_bufs[0]), mtl::Arg::B(*out_bufs[1]), mtl::Arg::B(*out_bufs[2]),
                                       mtl::Arg::B(*out_bufs[3]), mtl::Arg::B(*out_bufs[4]), mtl::Arg::B(*out_bufs[5]),
                                       mtl::Arg::B(*out_bufs[6]), mtl::Arg::B(*out_bufs[7]),
                                       mtl::Arg::V(fp), mtl::Arg::V(xst)};
-                            if (apf_rms) {
+                            if (use_xq8p) {
+                                // xq8p mv1 signature: buffer(11) = QS, no x_stride tail
+                                d.args.pop_back();
+                                d.args.push_back(mtl::Arg::B(b_xqs, 0));
+                            } else if (apf_rms) {
                                 d.args.push_back(mtl::Arg::B(b_in3, 0));
                                 d.args.push_back(nw0);
                                 d.args.push_back(nw1);
@@ -3059,15 +3100,21 @@ long ee_fired = 0, ee_total = 0, ee_passes_run = 0;   // early-exit counters (ru
                                 d.args.push_back(mtl::Arg::V(mm));
                             }
                         } else {
-                            d.p = apf_rms ? &p_attnproj_fused_norm_mv : &p_attnproj_fused_mv;
+                            d.p = use_xq8p ? &p_attnproj_fused_mv_xq8p : (apf_rms ? &p_attnproj_fused_norm_mv : &p_attnproj_fused_mv);
                             d.grid[0] = (rb + 15) / 16;
                             d.tg[0] = 256;
-                            d.args = {mtl::Arg::B(*wbuf, 0), xbase,
+                            d.args = {mtl::Arg::B(*wbuf, 0), use_xq8p ? mtl::Arg::B(b_xq, 0) : xbase,
                                       mtl::Arg::B(*out_bufs[0]), mtl::Arg::B(*out_bufs[1]), mtl::Arg::B(*out_bufs[2]),
                                       mtl::Arg::B(*out_bufs[3]), mtl::Arg::B(*out_bufs[4]), mtl::Arg::B(*out_bufs[5]),
                                       mtl::Arg::B(*out_bufs[6]), mtl::Arg::B(*out_bufs[7]),
                                       mtl::Arg::V(fp), mtl::Arg::V(xst), mtl::Arg::V(mm)};
-                            if (apf_rms) {
+                            if (use_xq8p) {
+                                // xq8p mv signature: buffer(11) = QS, buffer(12) = M — replace x_stride slot
+                                d.args.pop_back();  // mm
+                                d.args.pop_back();  // xst
+                                d.args.push_back(mtl::Arg::B(b_xqs, 0));
+                                d.args.push_back(mtl::Arg::V(mm));
+                            } else if (apf_rms) {
                                 d.args.push_back(mtl::Arg::B(b_in3, 0));
                                 d.args.push_back(nw0);
                                 d.args.push_back(nw1);
