@@ -167,6 +167,14 @@ def main():
                     hk = f'Hv_layer{ip}'
                 else:
                     hk = f'Hq_layer{ip}'
+                if hk not in hess and ('.wk_dv.' in t['name'] or '.wv_dv.' in t['name']):
+                    # SWA !has_msgs layers: k/v inputs are byte-identical to the q input
+                    # (slot0 shared — engine layout verified in ink_metal_runner.h:2926-2929).
+                    # Hk/Hv exist only for the 4 non-SWA layers (5/11/17/23); for every
+                    # other layer Hq IS the correct input-distribution Hessian, not a
+                    # fallback approximation. Using vanilla here would silently discard
+                    # error feedback on exactly the layers that dominate the trunk.
+                    hk = f'Hq_layer{ip}'
                 if hk in hess:
                     payload = encode_i4g64s_gptq(w, hess[hk])
                 else:

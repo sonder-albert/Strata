@@ -12230,3 +12230,15 @@ int4 trunk 线按预注册关闭，转向 nvfp4 expert 路径或 CB server，不
 二轮判决门不变：gpqa 86.1% → 需回到 ≥48.25（0.97×49.75）。3.19× x-space 改善能否
 转化为 +5.6pp gpqa 是未知的（质量门回答的是行为不是误差）——但方向上这是唯一的
 诚实救援路径，结果等二轮五件套。
+
+## 2026-12-14 12:35 — Hessian 映射修正：SWA 层 k/v 用 Hq 才是正确语义（启动后热修复）
+
+转换第一轮启动 30min 处被抓到系统性映射错误：Hk/Hv 只在 4 个非 SWA 层（5/11/17/23）
+存在，其余 20 层的 wk/wv 全部 vanilla fallback——**但 SWA !has_msgs 层的 k/v 输入与 q
+输入字节完全相同**（b_in3 slot0 共享，ink_metal_runner.h:2926-2929 布局），Hq 就是正确
+的输入分布 Hessian，不是近似。fallback 等于在 trunk 主体的 20/24 层上静默丢弃
+error feedback——若按原样转完，二轮 bench 测的是"半 GPTQ"，判决无效（经典 vacuity 变体）。
+已修正映射并重启转换（沉没成本 ~30min CPU，比错误判决便宜得多）。
+训诫条款：**文档化的 gap 警告（documented gap）不等于正确的 gap**——第一轮设计时把
+"没有 Hk/Hv"当成了数据缺失，实际它是引擎布局的正确结果。fallback 路径必须逐例审
+语义正确性，不能只审存在性。
